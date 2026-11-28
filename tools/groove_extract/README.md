@@ -56,7 +56,7 @@ Useful options:
 | `--subdivisions 3` | triplet grid (the groove then needs 1/12 steps in Ostinato, via `ostinato_set_length`) |
 | `--anchor beats\|downbeat\|none` | removes a constant offset: the on-beat positions average 0, or position 1 is 0. `auto` (the default) uses `beats` with the librosa fallback (its beats lag the onsets by about 10 ms) and `none` with Beat This! |
 | `--ref-highpass/--ref-lowpass` | reference mode, below |
-| `--beats-out b.txt --onsets-out o.txt` | write beats and onsets for checking in Sonic Visualiser (File → Import Annotation Layer) |
+| `--beats-out b.csv --onsets-out o.csv` | write the beats used (labelled with their beat in the cycle) and the onsets on the grid (labelled with position and deviation, e.g. `3.5 -26%`) as `time,label` CSV, in the whole file's times. In Sonic Visualiser: File → Import Annotation Layer, each row "a point in time", columns Time and Label |
 | `--tracker librosa` | force the fallback |
 
 Test (synthetic clicks at 120 BPM: every second 16th +10%, beat 2 +5%; must come back within 2% of a step):

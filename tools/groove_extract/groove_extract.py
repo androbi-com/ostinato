@@ -102,15 +102,16 @@ class Cleaning:
     inserted: list[float] = field(default_factory=list)  # missing beats filled in (s)
     uncertain: list[tuple[float, float, float]] = field(default_factory=list)  # (start s, length s, in beats)
 
-    def text(self) -> str:
+    def text(self, t0: float = 0) -> str:
+        """t0: added to every time (the excerpt's start, so the times are the whole file's)."""
         def ts(xs, n=8):
-            return ", ".join(f"{x:.2f}" for x in xs[:n]) + (" ..." if len(xs) > n else "")
+            return ", ".join(f"{x + t0:.2f}" for x in xs[:n]) + (" ..." if len(xs) > n else "")
         out = [f"beat cleaning: {len(self.dropped)} extra beats dropped"
                + (f" (at {ts(self.dropped)} s)" if self.dropped else "")
                + f", {len(self.inserted)} missing beats filled in"
                + (f" (at {ts(self.inserted)} s)" if self.inserted else "")]
         for t, d, k in self.uncertain:
-            out.append(f"uncertain interval at {t:.2f} s: {d:.2f} s = {k:.2f} beats, counted as {max(1, round(k))}; "
+            out.append(f"uncertain interval at {t + t0:.2f} s: {d:.2f} s = {k:.2f} beats, counted as {max(1, round(k))}; "
                        f"the cycle count after it may be off (listen, and restart it with --first-downbeat)")
         return out[0] + "".join("\nNote: " + u for u in out[1:])
 
@@ -321,6 +322,9 @@ class Result:
     beats: Beats
     notes: list[str] = field(default_factory=list)
     reference: str = "beat grid"
+    grid_beats: np.ndarray = field(default_factory=lambda: np.array([]))  # the (cleaned, smoothed) beats used
+    beat_labels: list[str] = field(default_factory=list)  # each grid beat's beat in the cycle: "1".."cycle"
+    onset_labels: list[str] = field(default_factory=list)  # each assigned onset: "3.5 -12%"
 
 
 def fold(grid: Grid, a: Assigned, cycle_beats: int, start: "int | np.ndarray", step_ms: float,
@@ -382,7 +386,9 @@ def analyse(y: np.ndarray, sr: int, *, n_sub: int = 4, cycle_beats: int = 4, sta
             max_dev: float = 0.4, smooth: int = 8, tempo_factor: float = 1.0, tracker: str = "auto",
             backtrack: bool = True, delta: float = 0.07, ref_highpass: float | None = None,
             ref_lowpass: float | None = None, beats: Beats | None = None, anchor: str = "auto",
-            first_downbeat: float | list[float] | None = None, clean: bool = True) -> Result:
+            first_downbeat: float | list[float] | None = None, clean: bool = True,
+            t0: float = 0) -> Result:
+    """t0: where the audio starts in the whole file (s); only for the times in the notes."""
     notes = []
     b = beats if beats is not None else track_beats(y, sr, tracker)
     if b.note:
@@ -391,7 +397,7 @@ def analyse(y: np.ndarray, sr: int, *, n_sub: int = 4, cycle_beats: int = 4, sta
     if clean:
         cleaned, cl = clean_beats(b.beats)
         b = Beats(cleaned, b.downbeats, b.tracker, b.note)
-        notes.append(cl.text())
+        notes.append(cl.text(t0))
         breaks = [t for t, _, _ in cl.uncertain]
     b = change_tempo(b, tempo_factor)
     if len(b.beats) < cycle_beats + 2:
@@ -410,7 +416,7 @@ def analyse(y: np.ndarray, sr: int, *, n_sub: int = 4, cycle_beats: int = 4, sta
         start = np.array([max([f for f in firsts if f <= i], default=firsts[0]) + start_offset
                           for i in range(len(sm))])
         how = ("cycle starts at the given downbeat" + ("s" if len(firsts) > 1 else "") + " (beats at "
-               + ", ".join(f"t={sm[f]:.2f}s ({(sm[f] - t) * 1000:+.0f} ms)" for f, t in zip(firsts, times))
+               + ", ".join(f"t={sm[f] + t0:.2f}s ({(sm[f] - t) * 1000:+.0f} ms)" for f, t in zip(firsts, times))
                + ")" + (f" + {start_offset} beats" if start_offset else ""))
     else:
         start, how = cycle_start(sm, b.downbeats, start_offset)
@@ -433,7 +439,13 @@ def analyse(y: np.ndarray, sr: int, *, n_sub: int = 4, cycle_beats: int = 4, sta
     if anchor != "none":
         what = "on-beat positions" if anchor == "beats" else "first position"
         reference += f"; anchored to the {what} (shifted by {-bias:+.1f}% of a step)"
-    return Result(tempo, step_ms, n_sub, cycle_beats, positions, a, b, notes, reference)
+    st = start if isinstance(start, np.ndarray) else np.full(len(sm), start)
+    in_cycle = (np.arange(len(sm)) - st) % cycle_beats
+    beat_labels = [str(int(k) + 1) for k in in_cycle]
+    onset_labels = [f"{position_label(int(in_cycle[grid.beat[k]]), int(grid.sub[k]), n_sub)} {d * 100:+.0f}%"
+                    for k, d in zip(a.point, a.dev)]
+    return Result(tempo, step_ms, n_sub, cycle_beats, positions, a, b, notes, reference, sm, beat_labels,
+                  onset_labels)
 
 
 # ---------------------------------------------------------------------------------------------------- output
@@ -495,6 +507,13 @@ def report(r: Result, min_count: int = 3, band: str = "full band") -> str:
     return "\n".join(lines)
 
 
+def write_labels(path: str, times: np.ndarray, labels: list[str]) -> None:
+    """time,label per line (CSV), as Sonic Visualiser imports and exports a labelled time instants layer."""
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        for t, lab in zip(times, labels):
+            f.write(f"{t:.4f},{lab}\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.ArgumentDefaultsHelpFormatter)
@@ -530,8 +549,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tracker", choices=["auto", "beat_this", "librosa"], default="auto")
     ap.add_argument("--no-backtrack", action="store_true", help="onset at the envelope peak, not backtracked")
     ap.add_argument("--delta", type=float, default=0.07, help="onset peak-picking threshold")
-    ap.add_argument("--beats-out", help="also write the (smoothed) beats as a .txt for Sonic Visualiser")
-    ap.add_argument("--onsets-out", help="also write the onsets on the grid as a .txt for Sonic Visualiser")
+    ap.add_argument("--beats-out", help="also write the beats used (cleaned, smoothed) for Sonic Visualiser: "
+                                        "time,beat in the cycle (CSV)")
+    ap.add_argument("--onsets-out", help="also write the onsets on the grid for Sonic Visualiser: "
+                                         "time,\"position deviation\" (CSV)")
     args = ap.parse_args(argv)
 
     import librosa
@@ -552,16 +573,16 @@ def main(argv: list[str] | None = None) -> int:
                 backtrack=not args.no_backtrack, delta=args.delta, ref_highpass=args.ref_highpass,
                 ref_lowpass=args.ref_lowpass, anchor=args.anchor, beats=beats,
                 first_downbeat=None if args.first_downbeat is None else [t - args.start for t in args.first_downbeat],
-                clean=not args.no_clean_beats)
+                clean=not args.no_clean_beats, t0=args.start)
     span = f"{args.start:g}-{args.start + len(y) / sr:g} s, " if args.start or args.duration else ""
     rel = "; times below are from the excerpt's start" if span else ""
     print(f"File: {args.audio} ({span}{len(y) / sr:.1f} s{rel})")
     print(report(r, args.min_count, band_text(args.highpass, args.lowpass)))
+    # (Sonic Visualiser: File > Import Annotation Layer, a time instants layer; times in the whole file)
     if args.beats_out:
-        sm = smooth_beats(r.beats.beats, args.smooth_beats)  # (r.beats has the tempo factor applied already)
-        np.savetxt(args.beats_out, sm + args.start, fmt="%.4f")  # (times in the whole file)
+        write_labels(args.beats_out, r.grid_beats + args.start, r.beat_labels)
     if args.onsets_out:
-        np.savetxt(args.onsets_out, r.assigned.time + args.start, fmt="%.4f")
+        write_labels(args.onsets_out, r.assigned.time + args.start, r.onset_labels)
     return 0
 
 
