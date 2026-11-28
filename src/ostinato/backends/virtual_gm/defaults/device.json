@@ -1,16 +1,106 @@
 {
-  "_doc": "The virtual device (no hardware, General MIDI sounds). Keys starting with _ are comments.",
+  "_doc": "The virtual device (no hardware: General MIDI sounds of this computer, or an external instrument such as a DAW, a sampler or a synth). Keys starting with _ are comments.",
   "output": "auto",
-  "_output": "The MIDI output it plays on. auto: a General MIDI synth of this computer (on Windows the Microsoft GS Wavetable Synth); none: silent; or a port. Used from the next start of the playback.",
+  "_output": "The MIDI output it plays on. auto: a General MIDI synth of this computer (on Windows the Microsoft GS Wavetable Synth); none: silent; or a port (e.g. loopMIDI to a DAW). Used from the next start of the playback.",
   "root": "C",
   "_root": "The key's root note.",
   "scale": "major",
   "_scale": "The key's scale: the algorithms stay in it, staffs get its key signature. chromatic: no key.",
+  "sound": "general midi",
+  "_sound": "general midi: sounds chosen here, sent as program changes, the drums on channel 10. external: notes only, on the channels below; the sounds are chosen on the instrument (a DAW's tracks, an MPC's programs...).",
+  "channels": {
+    "track_1": 1,
+    "track_2": 2,
+    "track_3": 3,
+    "track_4": 10
+  },
+  "_channels": "External sound: each track's MIDI channel (1-16).",
+  "mix_cc": false,
+  "_mix_cc": "External sound: send the tracks' level and pan as MIDI volume (CC 7) and pan (CC 10). Off: the instrument's own mixer sets them (levels made for General MIDI would make it quieter).",
+  "drum_preset": "General MIDI",
+  "_drum_preset": "External sound: the preset the drum keys were loaded from (its pad or slot names and layout); they may have been changed since.",
+  "drum_keys": {
+    "_open": true,
+    "_empty_ok": true,
+    "35": "KICK 2",
+    "36": "KICK",
+    "37": "RIM",
+    "38": "SNARE",
+    "39": "CLAP",
+    "40": "SNARE 2",
+    "41": "LOW FLOOR TOM",
+    "42": "HAT",
+    "43": "LOW TOM",
+    "44": "PEDAL",
+    "45": "LOW MID TOM",
+    "46": "OPEN HAT",
+    "47": "MID TOM",
+    "48": "HI TOM",
+    "49": "CRASH",
+    "50": "HIGH TOM",
+    "51": "RIDE",
+    "52": "CHINA",
+    "53": "RIDE BELL",
+    "54": "TAMBOURINE",
+    "55": "SPLASH",
+    "56": "COWBELL",
+    "57": "CRASH 2",
+    "58": "VIBRASLAP",
+    "59": "RIDE 2",
+    "60": "HI BONGO",
+    "61": "LOW BONGO",
+    "62": "MUTE CONGA",
+    "63": "CONGA",
+    "64": "LOW CONGA",
+    "65": "HI TIMBALE",
+    "66": "LOW TIMBALE",
+    "67": "HI AGOGO",
+    "68": "LOW AGOGO",
+    "69": "CABASA",
+    "70": "SHAKER",
+    "71": "SHORT WHISTLE",
+    "72": "LONG WHISTLE",
+    "73": "SHORT GUIRO",
+    "74": "LONG GUIRO",
+    "75": "CLAVES",
+    "76": "HI WOOD BLOCK",
+    "77": "LOW WOOD BLOCK",
+    "78": "MUTE CUICA",
+    "79": "OPEN CUICA",
+    "80": "MUTE TRIANGLE",
+    "81": "OPEN TRIANGLE"
+  },
+  "_drum_keys": "External sound: the drum voice each key (MIDI note) of track 4 plays, e.g. a drum rack's or an MPC's pads; a voice on no key is not played. Choose a preset, or a voice per key. Notes are named with 60 = C4 (Ableton Live and the MPC call 36 C1).",
+  "clock": "internal",
+  "_clock": "internal: its own tempo and Play button. external: follows the MIDI clock of the clock input (start, stop, continue, song position, tempo); the playback is started and stopped there.",
+  "clock_input": "",
+  "_clock_input": "External clock: the MIDI input it comes from (e.g. loopMIDI from a DAW that sends clock to it).",
+  "latency_ms": 0,
+  "_latency_ms": "External clock: notes are sent this much early, so that they sound with the DAW's own tracks (its output latency).",
   "_ui": {
     "choices": {
       "output": ["auto", "none"],
       "root": ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"],
-      "scale": ["major", "chromatic"]
-    }
+      "scale": ["major", "chromatic"],
+      "sound": ["general midi", "external"],
+      "clock": ["internal", "external"],
+      "clock_input": [""]
+    },
+    "ranges": {
+      "latency_ms": [0, 500, 1]
+    },
+    "selects": {
+      "channels.*": "channel"
+    },
+    "layout": {
+      "channels": "row"
+    },
+    "labels": {
+      "sound": {"general midi": "General MIDI"}
+    },
+    "widgets": {
+      "drum_keys": "drum-keys"
+    },
+    "hidden": ["drum_preset"]
   }
 }

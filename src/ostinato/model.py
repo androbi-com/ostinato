@@ -269,6 +269,7 @@ class MixValue:
     text: str  # as the device shows it ("-18.0dB", "+25%")
     db_zero: int | None = None  # a level in dB: the value of 0 dB...
     db_step: float | None = None  # ...and dB per unit (value <= min: off); None: no dB scale
+    inactive: str | None = None  # why it is not used now (e.g. not sent to an external instrument); None: it is
 
     def to_db(self, v: int | None = None) -> float | None:
         v = self.value if v is None else v

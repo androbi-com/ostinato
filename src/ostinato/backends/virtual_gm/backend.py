@@ -19,10 +19,11 @@ from typing import Any, Callable
 from ...config import backend_dir
 from ...midi import Transport
 from ...model import (DeviceEvent, Event, Grid, Key, MixValue, Sequence, TrackInfo, WriteLimits, WriteReport)
-from ...music import scales as SC
 from ...setup import Setup
 from ...states import same_notes, seq_from_dict, seq_to_dict
 from ..base import Backend
+from ...music import scales as SC
+from . import drummaps as DM
 from . import gm
 from .link import PlayerGone, PlayerLink
 
@@ -52,23 +53,134 @@ class DeviceSetup(Setup):
         if cfg["scale"] not in SC.SCALES:
             notes.append(f"scale: not one of {', '.join(SC.SCALES)}; using major")
             cfg["scale"] = "major"
+        for k, ok in (("sound", ("general midi", "external")), ("clock", ("internal", "external"))):
+            if cfg[k] not in ok:
+                notes.append(f"{k}: one of {', '.join(ok)}; using {ok[0]}")
+                cfg[k] = ok[0]
+        for k, v in cfg["channels"].items():
+            if not isinstance(v, int) or not 1 <= v <= 16:
+                notes.append(f"channels.{k}: a channel is 1-16; using {cls.defaults()['channels'][k]}")
+                cfg["channels"][k] = cls.defaults()["channels"][k]
+        keys = DM.check(cfg["drum_keys"], notes)
+        cfg["drum_keys"] = DM.as_setting(keys)
+        cfg["drum_preset"] = DM.which(keys, cfg["drum_preset"])  # (the preset they come from: its labels, pads)
+        if not 0 <= cfg["latency_ms"] <= 500:
+            notes.append("latency_ms: 0-500")
+            cfg["latency_ms"] = max(0, min(500, int(cfg["latency_ms"])))
+        cfg["latency_ms"] = int(cfg["latency_ms"])
+        cfg["clock_input"] = cfg["clock_input"].strip()
+        if cfg["sound"] == "external" and cfg["output"] == "auto":
+            notes.append("output: an external sound needs its MIDI port (auto is General MIDI's)")
+        if cfg["clock"] == "external" and not cfg["clock_input"]:
+            notes.append("clock_input: an external clock needs its MIDI input")
         return cfg
 
     @classmethod
+    def load_config(cls, override: dict | None = None):
+        cls._migrate()
+        return super().load_config(override)
+
+    @classmethod
+    def _migrate(cls) -> None:
+        """An older drum map (voice -> note) in the user's file becomes the drum keys (note -> voice)."""
+        import json
+
+        path = cls.user_path()
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(d, dict) or "drum_map" not in d:
+            return
+        old = d.pop("drum_map")
+        d.pop("_drum_map", None)
+        if "drum_keys" not in d and isinstance(old, dict):
+            keys: dict[int, str] = {}
+            for v, n in sorted(old.items(), key=lambda x: gm.NOTES.get(x[0], 999)):
+                if v in gm.NOTES and isinstance(n, int) and 0 <= n <= 127 and n not in keys:
+                    keys[n] = v
+            d["drum_keys"] = DM.as_setting(keys)
+        try:
+            path.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+        except OSError as e:
+            log.warning("%s: %s", path, e)
+
+    @classmethod
     def describe(cls) -> dict:
-        """With the choices there are now: this computer's MIDI outputs, the scales."""
+        """With the choices there are now: this computer's MIDI ports; the drum maps' presets and voices."""
         from ...midi import base_name, list_ports
 
         d = super().describe()
         try:
-            ports = [base_name(n) for n in list_ports()["outputs"]]
+            found = list_ports()
+            ports, ins = [base_name(n) for n in found["outputs"]], [base_name(n) for n in found["inputs"]]
         except Exception as e:
-            log.info("listing the MIDI outputs: %s", e)
-            ports = []
+            log.info("listing the MIDI ports: %s", e)
+            ports, ins = [], []
         choices = d["schema"]["_ui"]["choices"]
         choices["output"] = list(dict.fromkeys(["auto", "none", *ports, d["values"]["output"]]))
+        choices["clock_input"] = list(dict.fromkeys(["", *ins, d["values"]["clock_input"]]))
         choices["scale"] = list(SC.SCALES)
+        ui = d["schema"]["_ui"]
+        ui["presets"] = {"drum_keys": {name: {"keys": DM.as_setting(p["keys"]),
+                                              "labels": {str(n): x for n, x in p["labels"].items()},
+                                              "pads": list(p["pads"]), "cols": p["cols"]}
+                                       for name, p in DM.presets().items()}}
+        ui["voices"] = {"drum_keys": [v for _, v in sorted(gm.DRUMS.items())]}
+        d["notes"] = d["notes"] + [f"drum map presets: {p}" for p in DM.load()[1]]
         return d
+
+
+def drum_map(preset: str | None = None, assign: dict | None = None) -> str:
+    """Read or change the drum keys of the settings: load a preset, then give keys their voices.
+    -> the map in words (and what could not be done)."""
+    c = DeviceSetup.load_config().values
+    base = c["drum_preset"]
+    keys = {int(n): v for n, v in c["drum_keys"].items()}
+    notes: list[str] = []
+    ps = DM.presets()
+    if preset:
+        want = preset.strip().lower()
+        name = next((p for p in ps if p.lower() == want), None) or \
+            next((p for p in ps if want in p.lower()), None)
+        if name is None:
+            raise ValueError(f"no preset {preset!r} (presets: {', '.join(ps)})")
+        base, keys = name, dict(ps[name]["keys"])
+    labels = ps.get(base, {}).get("labels", {})
+    for spec, voice in (assign or {}).items():
+        try:
+            n = DM.parse_key(spec, labels)
+            v = DM.parse_voice(voice) if voice and str(voice).strip() not in ("-", "—", "none", "off") else None
+        except ValueError as e:
+            notes.append(str(e))
+            continue
+        keys = {k: x for k, x in keys.items() if k != n and x != v}  # (a voice on one key at most)
+        if v:
+            keys[n] = v
+    if preset or assign:
+        conf = DeviceSetup.save({**c, "drum_keys": DM.as_setting(keys), "drum_preset": base})
+        notes += conf.notes
+        c = conf.values
+        base, keys = c["drum_preset"], {int(n): v for n, v in c["drum_keys"].items()}
+    p = ps.get(base, {})
+    shown = sorted(set(keys) | set(p.get("labels", {})))
+    name = lambda n: f"{SC.note_name(n)} ({n})"
+    lines = [f"Drum keys from preset {base!r}" + (", changed" if DM.edited(keys, base) else "")
+             + f": {len(keys)} of {len(gm.DRUMS)} drum voices on keys (a voice on no key is not played)."]
+    for n in shown:
+        lab = p.get("labels", {}).get(n)
+        lines.append(f"  {name(n)}" + (f" {lab}" if lab else "") + f": {keys.get(n, '-')}")
+    if c["sound"] != "external":
+        lines.append("(The drum keys are used with an external sound; the sound is General MIDI now.)")
+    return "\n".join(lines + [f"Note: {x}" for x in notes])
+
+
+def player_config(c: dict) -> dict:
+    """The settings, as the player takes them."""
+    return {"output": c["output"], "sound": c["sound"],
+            "channels": [c["channels"][f"track_{t}"] - 1 for t in range(1, NTRK + 1)], "mix_cc": c["mix_cc"],
+            "drum_map": DM.to_player({int(n): v for n, v in c["drum_keys"].items()}),
+            "clock": c["clock"], "clock_input": c["clock_input"], "latency_ms": c["latency_ms"]}
 
 
 def _norm(s: str) -> str:
@@ -109,7 +221,8 @@ class _Device:
             link = PlayerLink(backend_dir("virtual_gm") / "project.json", conf["output"],
                               self._on_event, lambda: self._on_end(link))
             try:
-                st = link.request("state", timeout=30)
+                link.request("state", timeout=30)
+                st = link.request("config", **player_config(conf))
             except Exception:
                 link.close()
                 raise
@@ -126,6 +239,17 @@ class _Device:
             link.close()
 
     def _on_event(self, d: dict) -> None:
+        if d["event"] == "transport":  # (the external clock started or stopped it)
+            with self.lock:
+                if self.state is not None:
+                    self.state["playing"] = bool(d.get("playing"))
+            self.emit(DeviceEvent("transport", None, d.get("text", ""), d))
+            return
+        if d["event"] == "clock":  # (its tempo)
+            with self.lock:
+                if self.state is not None and self.state.get("clock"):
+                    self.state["clock"]["tempo"] = d.get("tempo")
+            return
         self.emit(DeviceEvent("connection", None, d.get("text") or d["event"]))
 
     def _on_end(self, link) -> None:
@@ -144,8 +268,24 @@ class _Device:
 
     # ---- requests
     def _take(self, st: dict) -> None:
-        self.state = {k: st.get(k) for k in ("project", "playing", "output", "output_error", "warning")}
+        self.state = {k: st.get(k) for k in ("project", "playing", "output", "output_error", "warning", "sound",
+                                              "mix_cc", "channels", "clock")}
         self._seqs.clear()
+
+    @property
+    def external(self) -> bool:
+        return bool(self.state and self.state.get("sound") == "external")
+
+    @property
+    def mix_off(self) -> str | None:
+        """Why level and pan are not used (an external sound without mix_cc), else None."""
+        if self.external and not self.state.get("mix_cc"):
+            return "level and pan are the instrument's own (Settings, virtual device: mix cc is off)"
+        return None
+
+    @property
+    def follows(self) -> bool:
+        return bool(self.state and (self.state.get("clock") or {}).get("mode") == "external")
 
     def rq(self, cmd: str, **args) -> dict:
         link = self.link
@@ -187,9 +327,15 @@ class _Device:
             return v
 
     def sync_output(self) -> None:
-        """The output of the settings, if it was changed there."""
+        """The sound and clock of the settings, if they were changed there."""
         with self.lock:
-            self._take(self.rq("output", output=DeviceSetup.load_config().values["output"]))
+            self._take(self.rq("config", **player_config(DeviceSetup.load_config().values)))
+
+    def audition(self, note: int, channel: int, velocity: int = 100) -> str | None:
+        """One note to listen to (channel 1-16). -> the output it was played on."""
+        with self.lock:
+            self.sync_output()
+            return self.rq("note", note=int(note), channel=int(channel) - 1, velocity=int(velocity)).get("output")
 
     def play(self, on: bool) -> bool:
         with self.lock:
@@ -222,7 +368,8 @@ class _Connection(_Part):
         d = self.dev
         st = d.state or {}
         out = st.get("output")
-        return {"connected": d.connected, "port": out or "no sound output", "firmware": VirtualBackend.firmware,
+        firmware = ("External sound" if d.external else VirtualBackend.firmware) +             (", external clock" if d.follows else "")
+        return {"connected": d.connected, "port": out or "no sound output", "firmware": firmware,
                 "sync": "ready" if d.connected else "the virtual device's process ended" if d.wanted
                 else "not started", "output_error": st.get("output_error")}
 
@@ -232,17 +379,30 @@ class _Connection(_Part):
             return NOT_OPEN
         with d.lock:
             p = d.state["project"]
-            lines = [("Sounds through " + d.state["output"]) if d.state["output"] else
-                     "No General MIDI synth found (or output none): it plays silently. Settings, virtual device: output.",
-                     f"Tempo {p['tempo']:g} BPM, {'playing' if d.state['playing'] else 'stopped'}"
-                     + _key_text()]
+            clock = d.state.get("clock") or {}
+            out = d.state["output"]
+            if d.external:
+                lines = [f"External sound through {out}: notes only, each track on its channel; the sounds are "
+                         "chosen on the instrument" if out else
+                         "External sound, but no MIDI output chosen: it plays silently. Settings, virtual device: output."]
+            else:
+                lines = [("Sounds through " + out) if out else "No General MIDI synth found (or output none): it "
+                         "plays silently. Settings, virtual device: output."]
+            if d.follows:
+                tempo = f"tempo {clock['tempo']:g} BPM" if clock.get("tempo") else "tempo of the clock"
+                lines.append(f"Follows the external clock of {clock.get('input') or '(no input)'} ({tempo}), "
+                             f"{'playing' if d.state['playing'] else 'stopped'}: started and stopped there")
+            else:
+                lines.append(f"Tempo {p['tempo']:g} BPM, {'playing' if d.state['playing'] else 'stopped'}")
             if d.state.get("output_error"):
                 lines.append(f"Output: {d.state['output_error']}")
+            if clock.get("error"):
+                lines.append(f"Clock: {clock['error']}")
             for t in range(1, NTRK + 1):
                 x, seq = p["tracks"][t - 1], d.seq(t)
-                lines.append(f"Track {t} ({seq.kind}): {_instrument(x, t)}; {seq.grid.steps} steps of {seq.grid.name}, "
-                             f"{len(seq.sounding())} notes/hits; level {_level(x['level']).text}, "
-                             f"pan {_pan(x['pan']).text}" + (" (muted)" if x["muted"] else ""))
+                mix = "level and pan on the instrument" if d.mix_off else                     f"level {_level(x['level']).text}, pan {_pan(x['pan']).text}"
+                lines.append(f"Track {t} ({seq.kind}): {_instrument(x, t, d)}; {seq.grid.steps} steps of {seq.grid.name}, "
+                             f"{len(seq.sounding())} notes/hits; {mix}" + (" (muted)" if x["muted"] else ""))
             if not d.connected:
                 lines.append("(Not running: the last known state; ostinato_connect starts it again.)")
             return "\n".join(lines)
@@ -256,12 +416,11 @@ class _Connection(_Part):
         return None
 
 
-def _key_text() -> str:
-    c = DeviceSetup.load_config().values
-    return "" if c["scale"] == "chromatic" else f", key {SC.key_name(Key(SC.NOTE_NAMES.index(c['root']), c['scale']))}"
 
-
-def _instrument(x: dict, track: int) -> str:
+def _instrument(x: dict, track: int, dev: "_Device | None" = None) -> str:
+    if dev is not None and dev.external:
+        chans = (dev.state or {}).get("channels") or [0, 1, 2, 9]  # (the player's, 0-based: not the file again)
+        return f"{'DRUMS ' if track == DRUMS else ''}external, channel {chans[track - 1] + 1}"
     if track == DRUMS:
         name = next((n for p, n in gm.KITS if p == x["program"]), f"{x['program']}")
         return f"DRUMS kit {name}"
@@ -273,7 +432,9 @@ class _Tracks(_Part):
         d = self.dev
         if d.state is None:
             return []
-        return [TrackInfo(t, f"Track {t}", d.seq(t).kind, _instrument(d.track(t), t)) for t in range(1, NTRK + 1)]
+        # (the kind from the mirror as it is: no copy of the pattern; the page asks for this list often)
+        return [TrackInfo(t, f"Track {t}", d.track(t)["seq"]["kind"], _instrument(d.track(t), t, d))
+                for t in range(1, NTRK + 1)]
 
 
 class _Reader(_Part):
@@ -360,14 +521,21 @@ class _Keys(_Part):
 
 class _Instruments(_Part):
     def instrument(self, track: int) -> str | None:
-        return _instrument(self.dev.track(track), track)
+        return _instrument(self.dev.track(track), track, self.dev)
 
 
 class _Sounds(_Part):
+    def fixed(self, track: int) -> str | None:
+        """Why the sound cannot be chosen here now (an external sound), else None."""
+        return "the sound is chosen on the external instrument" if self.dev.external else None
+
     def sounds(self, track: int) -> list[tuple[str, str]]:
         return [("KIT", n) for _, n in gm.KITS] if track == DRUMS else list(gm.SOUNDS)
 
     def set_sound(self, track: int, name: str, group: str | None = None) -> str:
+        if self.dev.external:
+            raise ValueError("the sound is external: it is chosen on the instrument (a DAW's track, an MPC's "
+                             "program...), not here; the virtual device's settings switch to General MIDI")
         choices = self.sounds(track)
         key, g = _norm(name), _norm(group) if group else None
         hits = [i for i, (gr, n) in enumerate(choices)
@@ -382,14 +550,14 @@ class _Sounds(_Part):
         return _instrument(self.dev.set_track(track, program=program), track)
 
 
-def _level(v: int) -> MixValue:
+def _level(v: int, inactive: str | None = None) -> MixValue:
     from .player import LEVEL_0DB
 
-    return MixValue(v, 0, 127, "OFF" if v <= 0 else f"{(v - LEVEL_0DB) * 0.5:.1f}dB", LEVEL_0DB, 0.5)
+    return MixValue(v, 0, 127, "OFF" if v <= 0 else f"{(v - LEVEL_0DB) * 0.5:.1f}dB", LEVEL_0DB, 0.5, inactive)
 
 
-def _pan(v: int) -> MixValue:
-    return MixValue(v, -100, 100, "C" if v == 0 else f"L{-v}" if v < 0 else f"R{v}")
+def _pan(v: int, inactive: str | None = None) -> MixValue:
+    return MixValue(v, -100, 100, "C" if v == 0 else f"L{-v}" if v < 0 else f"R{v}", inactive=inactive)
 
 
 class _Mixer(_Part):
@@ -400,21 +568,32 @@ class _Mixer(_Part):
         return bool(self.dev.set_track(track, muted=bool(muted))["muted"])
 
     def level(self, track: int) -> MixValue:
-        return _level(self.dev.track(track)["level"])
+        return _level(self.dev.track(track)["level"], self.dev.mix_off)
 
     def set_level(self, track: int, value: int) -> MixValue:
+        self._refuse()
         return _level(self.dev.set_track(track, level=int(value))["level"])
 
     def pan(self, track: int) -> MixValue | None:
-        return _pan(self.dev.track(track)["pan"])
+        return _pan(self.dev.track(track)["pan"], self.dev.mix_off)
 
     def set_pan(self, track: int, value: int) -> MixValue:
+        self._refuse()
         return _pan(self.dev.set_track(track, pan=int(value))["pan"])
+
+    def _refuse(self) -> None:
+        if self.dev.mix_off:
+            raise ValueError(f"not sent: {self.dev.mix_off}")
 
 
 class _Tempo(_Part):
     def tempo(self) -> float | None:
-        return float(self.dev.state["project"]["tempo"]) if self.dev.state else None
+        if not self.dev.state:
+            return None
+        if self.dev.follows:
+            v = (self.dev.state.get("clock") or {}).get("tempo")
+            return float(v) if v else None
+        return float(self.dev.state["project"]["tempo"])
 
     def time_signature(self) -> tuple[int, int]:
         return (4, 4)
@@ -428,7 +607,7 @@ class _Tempo(_Part):
         return float(self.dev.set_tempo(bpm))
 
     def tempo_note(self) -> str | None:
-        return None
+        return "the external clock's tempo (set it there)" if self.dev.follows else None
 
 
 class _Transport(_Part):
@@ -443,7 +622,7 @@ class _Transport(_Part):
 
     def details(self) -> dict:
         st = self.dev.state or {}
-        return {"playing": self.playing(), "output": st.get("output")}
+        return {"playing": self.playing(), "output": st.get("output"), "clock": st.get("clock")}
 
 
 class _Changes(_Part):
@@ -457,9 +636,7 @@ class _States(_Part):
     def capture(self) -> dict:
         with self.dev.lock:
             self.dev._take(self.dev.rq("state"))
-            c = DeviceSetup.load_config().values
-            return {"format": 1, "project": copy.deepcopy(self.dev.state["project"]),
-                    "key": {"root": c["root"], "scale": c["scale"]}}
+            return {"format": 1, "project": copy.deepcopy(self.dev.state["project"])}
 
     def compatible(self, data: dict) -> str | None:
         if data.get("format") != 1 or len((data.get("project") or {}).get("tracks") or []) != NTRK:
@@ -487,11 +664,6 @@ class _States(_Part):
             done = []
             if p["tempo"] != self.dev.state["project"]["tempo"]:
                 done.append(f"tempo {self.dev.set_tempo(p['tempo']):g}")
-            k = data.get("key")
-            conf = DeviceSetup.load_config().values
-            if k and (k["root"], k["scale"]) != (conf["root"], conf["scale"]):
-                DeviceSetup.save({**conf, **k})
-                done.append("key")
             out.append("globals: " + (", ".join(done) if done else "already as saved"))
         return out
 
@@ -513,7 +685,8 @@ class VirtualBackend(Backend):
     firmware = "General MIDI"
     virtual = True
     instructions = """\
-The virtual device is in use: no hardware, this computer plays it with General MIDI sounds. Tracks 1-3 are melodic,
+The virtual device is in use: no hardware, this computer plays it with General MIDI sounds (or, set to an external
+sound, sends the notes to an instrument of the user's: a DAW, a sampler, a synth). Tracks 1-3 are melodic,
 track 4 is the drums; every pattern is up to 64 steps on a grid (1/16 by default; 1/8 gives 8 bars of 4/4 in 64
 steps), a step holds up to 4 notes started together. Its patterns are kept on this computer."""
 
@@ -541,6 +714,21 @@ steps), a step holds up to 4 notes started together. Its patterns are kept on th
     def setups(self) -> list:
         return [DeviceSetup]
 
+    def audition(self, note: int, channel: int, velocity: int = 100) -> str | None:
+        """A note to listen to, e.g. from the drum map in the settings."""
+        return self.dev.audition(note, channel, velocity)
+
+    def drum_lanes(self, track: int) -> list[dict] | None:
+        """With an external sound, the drum track's sounds as the drum map has them: [{pitch (the voice's General
+        MIDI note, as the patterns hold it), name, key (the note sent), label (the key's pad or slot name)}], in key
+        order. None: no drum map in use (General MIDI sound, or not the drum track)."""
+        if track != DRUMS or not self.dev.external:
+            return None
+        c = DeviceSetup.load_config().values
+        labels = DM.presets().get(c["drum_preset"], {}).get("labels", {})
+        return [{"pitch": gm.NOTES[v], "name": v, "key": int(n), "label": labels.get(int(n))}
+                for n, v in sorted(c["drum_keys"].items(), key=lambda kv: int(kv[0]))]
+
     def extra_tools(self) -> list[tuple[Callable, dict]]:
         import anyio
         from mcp.types import ToolAnnotations
@@ -565,5 +753,32 @@ steps), a step holds up to 4 notes started together. Its patterns are kept on th
             text = "No key (chromatic)." if k.scale == "chromatic" else f"Key: {SC.key_name(k)} ({SC.scale_notes(k)})."
             return text + "".join(f" Note: {n}." for n in conf.notes)
 
+        async def ostinato_drum_map(preset: str | None = None, assign: dict[str, str] | None = None) -> str:
+            """The virtual device's drum keys for an external sound (a DAW's drum rack or sampler, an MPC): which drum
+            voice of the drum track each key (MIDI note) of the instrument plays. Without arguments: the map.
+            preset: load one first: "General MIDI", "MPC classic (bank A)", "MPC chromatic C1 (bank A)", "Live
+            Impulse (C3-C4)" (its 8 slots start empty: ask the user what each slot holds).
+            assign: {key: voice}; key = a MIDI note (36), a note name (C2; 60 = C4, Ableton calls it C3) or a key's
+            name in the preset ("A01", "Slot 1"); voice = a drum voice ("KICK", "muted conga", "hi-hat") or "" to
+            leave the key empty. A voice is on one key at most. Saved in the settings and used at once."""
+            def run():
+                text = drum_map(preset, assign)
+                if (preset or assign) and backend.dev.connected:
+                    backend.dev.sync_output()
+                    backend.dev.emit(DeviceEvent("parameter", None, "drum keys set"))
+                return text
+            try:
+                return await anyio.to_thread.run_sync(run)
+            except ValueError as e:
+                return f"Not changed: {e}"
+
         return [(ostinato_set_key, {"name": "ostinato_set_key", "annotations": ToolAnnotations(
+            readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)}),
+                (ostinato_drum_map, {"name": "ostinato_drum_map", "annotations": ToolAnnotations(
             readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)})]
+
+    def setup_changed(self, cls) -> None:
+        """The settings were saved: the sound and clock from now on."""
+        if cls is DeviceSetup and self.dev.connected:
+            self.dev.sync_output()
+            self.dev.emit(DeviceEvent("parameter", None, "settings applied"))

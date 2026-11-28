@@ -4,7 +4,8 @@ A Setup subclass names its defaults file (`defaults_dir / <name>.json`, which is
 have the default's JSON type) and where the user's copy lives (`<setup folder>/<folder>/<name>.json`). A missing or
 broken user file means the defaults; a wrong value means that value's default; the notes say what was ignored.
 Keys starting with `_` are comments. A dict whose default has `"_open": true` is a table whose keys are data
-(e.g. probabilities by count): a user's or call's table replaces it whole.
+(e.g. probabilities by count): a user's or call's table replaces it whole (an empty one means the default, unless
+`"_empty_ok": true`).
 """
 from __future__ import annotations
 
@@ -42,18 +43,18 @@ def _merge(default: Any, user: Any, where: str, notes: list[str]) -> Any:
             notes.append(f"{where}: expected an object, using the default")
             return _strip(copy.deepcopy(default))
         if default.get("_open", False):
-            proto = next((v for k, v in default.items() if k != "_open"), None)
+            proto = next((v for k, v in default.items() if not k.startswith("_")), None)
             out = {}
             for k, v in user.items():
-                if k == "_open":
+                if k.startswith("_"):
                     continue
                 if proto is not None and not _same_type(proto, v):
                     notes.append(f"{where}.{k}: expected {type(proto).__name__}, ignored")
                     continue
                 out[k] = v
-            if not out:
+            if not out and not default.get("_empty_ok"):
                 notes.append(f"{where}: empty, using the default")
-                out = {k: v for k, v in default.items() if k != "_open"}
+                out = {k: v for k, v in default.items() if not k.startswith("_")}
             return out
         out = {}
         for k, dv in default.items():

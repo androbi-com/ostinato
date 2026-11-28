@@ -35,8 +35,10 @@ Inside `ostinato-device`:
 
 - **`ostinato-device`** is the device server: the only program that talks to the device. You start it yourself and
   it runs until you stop it. It finds the FM-1's MIDI port, asks each backend whether the firmware is its own, and
-  runs that backend with a session; with nothing found it keeps looking every 3 s. The virtual device is used only when
-  asked for (the page, the tray, `ostinato_use_virtual_device`, `--virtual`), and left only when asked to. It serves the tools over MCP at
+  runs that backend with a session. With nothing found it uses the virtual device by itself (`DeviceManager.
+  _auto_virtual`), and keeps looking every 3 s for a real one to offer; not after the user closed the virtual device,
+  while a real one is released, if it could not start, or with `--no-auto-virtual` (`OSTINATO_AUTO_VIRTUAL=0`). Asked
+  for, it is used any time (the page, the tray, `ostinato_use_virtual_device`, `--virtual`); it is left only when asked to. It serves the tools over MCP at
   `http://127.0.0.1:5317/mcp` and the browser page, on this computer only; every request needs the token it writes
   to `device.json` in the setup folder at start (Host and Origin are checked too, so web pages cannot reach it). A
   new token is made at every start.
@@ -146,7 +148,8 @@ uv run --directory C:\path\to\ostinato ostinato-device
 | `ostinato-device ui` | Open the browser UI of the running device server |
 | `ostinato-device --port 5318` | Another HTTP port (or `OSTINATO_HTTP_PORT`) |
 | `ostinato-device --midi-port Felucca` | Only MIDI ports whose name contains this (or `OSTINATO_MIDI_PORT`) |
-| `ostinato-device --virtual` | Start with the virtual device (or `OSTINATO_VIRTUAL=1`) |
+| `ostinato-device --virtual` | Start with the virtual device at once, even with a device plugged in (or `OSTINATO_VIRTUAL=1`) |
+| `ostinato-device --no-auto-virtual` | Never the virtual device by itself when no device is found (or `OSTINATO_AUTO_VIRTUAL=0`) |
 | `ostinato-device --simulate [sloop]` | A simulated FM-1 with SLOOP (no hardware, silent; or `OSTINATO_SIMULATE`) |
 
 Other environment variables: `OSTINATO_CONFIG_DIR` (the setup folder, default `%APPDATA%\ostinato`, elsewhere
@@ -173,8 +176,10 @@ canonicalize script path"): `uv sync --reinstall`, or `uv run python -m pytest` 
   leaving the field sends it, Escape puts it back), and **Release** / **Reconnect** for the device. On the virtual
   device: its MIDI output, **Close**, **Switch to ...** when a real device seems to be plugged in, and **Restart** if its
   process ended.
-- Without a device, **Use the virtual device**.
-- **Tracks**: each track as a step roll (or a drum grid) or as a staff, live: edits on the device, writes from
+- Without a device the virtual device is used by itself; after **Close**, **Use the virtual device** brings it back.
+- **Tracks**: each track as a step roll (or a drum grid: 8 rows holding the sounds in use, in the drum map's order,
+  or the used ones only when there are more or they lie too far apart; `ui_server.drum_rows`) or as a staff, live:
+  edits on the device, writes from
   Claude and generative runs show up within a second. Per track: the **sound menu** (presets grouped by engine; kits
   on the drum track), the pattern's **steps**, **step length** and **time signature**, **Mute**, **Level** and **Pan**
   sliders (sent when let go; double-click Pan to centre it), an algorithm and **Vary** or, for those that replace the
@@ -184,8 +189,9 @@ canonicalize script path"): `uv sync --reinstall`, or `uv run python -m pytest` 
   loaded state with its comparison with the device, track and part checkboxes, the exact-copy option and **Apply to
   the device** (asks first).
 - **Settings**: a form for every setup (the algorithms, `gesture.json`, the backend's own: SLOOP's knob, the virtual
-  device's output and key), generated from the defaults files and their `_ui` hints. **Save** writes your file in the setup folder (checked:
-  a bad value falls back to its default, and the card says so); **Reset to defaults** removes it.
+  device's sound, clock and drum keys), generated from the defaults files and their `_ui` hints. Every change is saved
+  at once (typing: after a pause) to your file in the setup folder (checked: a bad value falls back to its default, and
+  the card says so; the form is drawn again only when the server changed a value); **Reset to defaults** removes it.
 - **Activity**: the change log (device edits, writes, runs, undos, sounds, mix, states, time signatures, play / stop, tempo, connection,
   changes of device).
 
@@ -202,6 +208,7 @@ All named `ostinato_*`; tracks are numbered from 1, notes with 60 = C4.
 | Tool | Needs | What it does |
 | --- | --- | --- |
 | `ostinato_status`, `ostinato_connect`, `ostinato_disconnect`, `ostinato_list_midi_ports` | (the device server) | Status and overview (incl. playback); take / release the device; MIDI ports |
+| `ostinato_drum_map` | (the virtual device's own) | Its drum keys for an external sound: read, load a preset, give keys (by note, name or label such as "Slot 1") their voices |
 | `ostinato_use_virtual_device` | (the device server) | Work on the virtual device; `ostinato_connect` switches to a real one, `ostinato_disconnect` closes it |
 | `ostinato_show_track`, `ostinato_show_all_tracks` | reader | Text: `grid`, `list` (every detail), `roll` (piano roll); drums as a voice x step grid |
 | `ostinato_show_staff`, `ostinato_export_musicxml` | reader | Notation as an image, with key and time signatures; the same score as MusicXML |
@@ -363,6 +370,26 @@ drums, up to 64 steps of the same step lengths, 4 notes a step), so what is made
 - **The output**: `auto` takes only a synth it knows by name (Microsoft GS Wavetable, FluidSynth, TiMidity), never
   another instrument that is plugged in. The Microsoft synth can be opened once, so it is held only while playing, and
   given back 3 s after the stop. An output that fails while playing is reported, and the clock goes on.
+- **External sound** (setting `sound`): notes only, no program changes. The channels are the settings' (`channels`),
+  and the drum track goes through the drum keys (`drum_keys`: note → GM voice, each voice on one key at most;
+  `drummaps.py`). Its presets are in `defaults/drummaps.json`: General MIDI, MPC classic and MPC chromatic C1 (bank
+  A), Live Impulse with its 8 slots, which start empty; each a name, `cols` (pads to a row; 0: a piano) and its keys in
+  pad order (note, label, voice). A `drummaps.json` in `virtual_gm\` of the setup folder adds presets or replaces
+  those of the same name; what is wrong in a file is left out and shown as a note on the settings page. The player gets them turned around, as `drum_map` (GM note → note, -1: not sent; only what
+  differs from General MIDI). An older `drum_map` setting is taken over once. `drum_preset` is the preset the keys were
+  loaded from (they may have changed since): its labels (A01, Slot 1) and pad layout (`pads`, `cols`). The page edits
+  both with its `drum-keys` widget (a piano, or the preset's pads; a click plays the note: `audition`), Claude with
+  `ostinato_drum_map` (keys by note, name or label; voices by name, aliases such as hi-hat, or asked back when several
+  fit). CC 7/10 are sent only with `mix_cc` (off by default: a level made for General MIDI made a DAW's kit quiet). `auto` never picks an output for an external sound. The sound
+  capability refuses, since sounds are chosen on the instrument.
+- **External clock** (setting `clock`, `clock_input`): the player opens the input (`open_input`, clock messages only)
+  and follows it. Start begins at beat 0, Continue at the last song position, and the first clock after either is
+  that beat. Between clocks the beat runs on at the measured tempo (an average of the clock intervals), but never past
+  the next clock. So a late clock holds the notes back, and an early one plays them at once. `latency_ms` moves the
+  playhead that far ahead. Stop, or no clock for 1 s, stops it. Play from ostinato is refused, since the transport is
+  the clock's, and so is setting the tempo; the measured tempo is reported as the device's tempo (`clock` events).
+- **Settings** go to the player as one `config` request, at the start and whenever the page saves them (each change)
+  (`setup_changed`, which `ui_server` calls on a backend that has it).
 - **Changing the device** (`device_server.DeviceManager`): `_load` starts the new backend, gives it a session that
   takes over the log (and its numbering) and the loaded state, exchanges the MCP tools, then ends the old session and
   backend. While the virtual device is used, MIDI ports are looked at by name only; nothing is sent to a device its own

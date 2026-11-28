@@ -40,11 +40,14 @@ sounds, mix, and keep every version on your computer.
 | **Your patterns are kept** | on your computer, by themselves | on the FM-1 when you save the project there |
 | **Saved states** | yes | yes, also as an exact copy |
 
-Start standalone with **Use the virtual device** on the page, in the tray menu, or by asking Claude. Ostinato never
-switches to it, or away from it, by itself:
+With no device plugged in, Ostinato starts with the virtual device by itself. Otherwise use **Use the virtual device**
+on the page, in the tray menu, or ask Claude. It never switches away from it by itself:
 
-- **Close** leaves the virtual device; your patterns are there the next time.
+- **Close** leaves the virtual device; your patterns are there the next time. Closed, it does not come back by itself
+  (until **Use the virtual device**).
 - Plug in an FM-1, and the page offers to **switch** to it.
+- A released FM-1 (e.g. for its own editor) does not bring the virtual device either.
+- `ostinato-device --no-auto-virtual` (or `OSTINATO_AUTO_VIRTUAL=0`) waits for a device instead.
 - **Take a sketch with you**: save a state on one, apply it on the other. The notes, time signatures, levels, pan and
   tempo go along; sounds only where both have one of that name, and the drum level not onto the FM-1.
 
@@ -127,7 +130,7 @@ the project on the FM-1, or save a state in Ostinato.
 2. Leave **"Connect Ostinato to Claude Desktop"** ticked if you use Claude Desktop, and choose whether Ostinato
    should start when you sign in to Windows.
 3. Start **Ostinato** from the Start menu. It waits in the **tray, next to the clock**, and opens its page in your browser.
-   - **Standalone**: press **Use the virtual device**, then **Initialize** on a track and **Play**.
+   - **Standalone**: without an FM-1 the virtual device is used by itself: **Initialize** a track and **Play**.
    - **With an FM-1**: plug it in. The tray icon has a green dot when it is connected.
 4. If you connected Claude Desktop, restart it once.
 
@@ -186,6 +189,23 @@ Restart Claude Desktop, and Ostinato's tools are there. Claude Code works the sa
 - **macOS, Linux**: start a General MIDI synth with a MIDI port, such as FluidSynth or TiMidity.
 - **Any other MIDI output**, such as a synth, a DAW or a loopback port: choose it under **Settings → Virtual device** (there while it is in use). Tracks
   1-3 play on MIDI channels 1-3, the drums on channel 10.
+- **External sound** (a DAW's instruments, an MPC, a hardware synth): set **sound** to *external* and choose the
+  **output**. Then only notes are sent, with no General MIDI program changes. Each track plays on the **channel** you
+  set. The **drum keys** are a piano, upright as in a piano roll: beside each key, the drum voice it plays (black keys
+  on the left, white keys on the right). Load a **preset** and change single keys; a voice on no key is not played.
+  Presets: General MIDI; MPC classic and MPC chromatic C1 (bank A, shown as the MPC's 4 x 4 pads); Live Impulse (its
+  8 slots, C3-C4 in Live's names, shown in a row). Impulse's slots start empty, since each kit holds other sounds: tell
+  Claude what they are (*"Slot 1 is a muted conga, slot 2 a conga"*), or choose them on the page. Click a key or a pad
+  to hear it. The presets are a JSON file: to add your own, put a `drummaps.json` in `%APPDATA%\ostinato\virtual_gm\`
+  (the same layout as the shipped `defaults/drummaps.json`). Level and pan are
+  left to the instrument's mixer; turn on **mix cc** to send them as CC 7 and 10. The sounds are chosen on the instrument.
+- **External clock**: set **clock** to *external* and choose the **clock input**. Ostinato then follows that input's
+  MIDI clock, start, stop and song position, and the playback is started and stopped there. **latency ms** sends the
+  notes that much early, so they sound together with the DAW's own tracks.
+- **Ableton Live** (Windows, with [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html)): set output and
+  clock input to *loopMIDI Port*. In Live, set each MIDI track's input to *loopMIDI Port* on its channel, with
+  monitoring *In*. For the clock, open Preferences → Link, Tempo & MIDI and turn on **Sync** for the *loopMIDI Port*
+  output.
 - Without a synth, everything works silently.
 
 ---

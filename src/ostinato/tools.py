@@ -72,9 +72,16 @@ def register(mcp, session) -> list[str]:
         return f"Track {track} ({seq.kind})" + (f": {inst}" if inst else "") + "\n" + V.pattern_line(seq)
 
     def drum_names(track: int) -> dict[int, str] | None:
-        if b.writer is not None:
-            return b.writer.limits(track).drum_voices
-        return None
+        """The drum rows' names; with a drum map (an external sound): its keys' names, and what is on no key."""
+        if b.writer is None:
+            return None
+        names = b.writer.limits(track).drum_voices
+        lanes = getattr(b, "drum_lanes", lambda t: None)(track)
+        if names is None or lanes is None:
+            return names
+        on = {x["pitch"]: x for x in lanes}
+        return {p: (f"{n} · {on[p]['label']}" if on[p]["label"] else n) if p in on else f"{n} (not played)"
+                for p, n in names.items()}
 
     def show(track: int, view: str = "grid", steps: int | None = None, refresh: bool = False) -> str:
         seq = session.read(track, refresh)
@@ -316,10 +323,12 @@ def register(mcp, session) -> list[str]:
                 return e
             actual = await _run(session.set_track_muted, track, muted)
             lv = await _run(session.track_level, track)
-            return f"Track {track} is {'muted' if actual else 'unmuted'} (level {lv.text})."
+            return f"Track {track} is {'muted' if actual else 'unmuted'} " +                 (f"({lv.inactive})." if lv.inactive else f"(level {lv.text}).")
 
         def mix_line(t: int) -> str:
             lv, pn = session.track_level(t), session.track_pan(t)
+            if lv.inactive:
+                return f"track {t}: {lv.inactive}" + (" (muted)" if session.track_muted(t) else "")
             return (f"track {t}: level {lv.text}" + (f", pan {pn.text}" if pn else "")
                     + (" (muted)" if session.track_muted(t) else ""))
 

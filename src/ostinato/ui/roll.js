@@ -17,14 +17,17 @@ export function drawRoll(d, width) {
   const whole = (x, other) => (x > 0.999 && Math.abs(x - Math.round(x)) < 1e-6 ? Math.round(x) : other);
   const perBeat = whole(meter.beat / stepBeats, whole(1 / stepBeats, meter.beat < stepBeats ? 1 : 4));
   const perBar = whole(meter.bar / stepBeats, perBeat * 4);
-  const labelW = drums ? 96 : 48;
+  // a drum row's label: the sound, the key's pad or slot name (a drum map), or that it is on no key
+  const rowText = v => v.played === false ? `${v.name} (not played)` : v.label ? `${v.name} · ${v.label}` : v.name;
+  const labelW = drums ? Math.max(96, ...d.voices.map(v => rowText(v).length * 6.6 + 10)) : 48;
   // the steps fill the card (at least 12 px each: a long pattern scrolls sideways)
   const cellW = Math.max(12, Math.floor(((width || 1000) - labelW - 4) / steps));
   // the pitches that occur, with their names
-  const named = Object.fromEntries(d.voices.map(v => [v.pitch, v.name]));
+  const named = Object.fromEntries(d.voices.map(v => [v.pitch, drums ? rowText(v) : v.name]));
+  const silent = new Set(d.voices.filter(v => v.played === false).map(v => v.pitch));
   // the rows, top to bottom: drum sounds, or every pitch around the notes (an octave at least)
   let rows;
-  if (drums) rows = d.voices.map(v => v.pitch).sort((a, b) => a - b);
+  if (drums) rows = d.voices.map(v => v.pitch);  // (in the order the server chose: the drum map's, or by note)
   else {
     const ps = d.voices.map(v => v.pitch);
     let lo = Math.min(...ps) - 2, hi = Math.max(...ps) + 2;
@@ -48,7 +51,8 @@ export function drawRoll(d, width) {
       svg.append(s("rect", { x: labelW, y, width: steps * cellW, height: rowH, fill: col("--black-key") }));
     const label = drums ? (named[p] || String(p)) : (named[p] || (p % 12 === 0 ? NAMES[p % 12] + (Math.floor(p / 12) - 1) : ""));
     if (label) svg.append(s("text", { x: labelW - 6, y: y + rowH * 0.72, "text-anchor": "end",
-      "font-size": drums ? 11 : 10, fill: named[p] ? col("--ink") : col("--muted") }, document.createTextNode(label)));
+      "font-size": drums ? 11 : 10, fill: named[p] && !silent.has(p) ? col("--ink") : col("--muted") },
+      document.createTextNode(label)));
     svg.append(s("line", { x1: labelW, x2: labelW + steps * cellW, y1: y + rowH, y2: y + rowH, stroke: col("--grid") }));
   });
   // steps, beats, bars

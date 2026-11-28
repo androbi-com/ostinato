@@ -4,14 +4,18 @@
     ostinato-device stop               stop the one that runs
     ostinato-device ui                 open its browser UI (http://127.0.0.1:<port>/)
     ostinato-device status             is it running, which backend, is the device connected
-    ostinato-device --virtual          with the virtual device (no hardware; General MIDI sounds)
+    ostinato-device --virtual          with the virtual device at once (no hardware; General MIDI sounds)
+    ostinato-device --no-auto-virtual  never the virtual device by itself (only when asked for)
     ostinato-device --simulate sloop   with a simulated device of that backend (no hardware, silent; for tests)
 
 It finds the device's MIDI ports (ostinato.midi), asks each backend (ostinato.backends) whether the firmware is its own, and
 runs that backend with a session (ostinato.session): the generic tools its capabilities allow (ostinato.tools) and its own are
 served next to the device server's (ostinato_status, ostinato_connect, ostinato_use_virtual_device, ostinato_disconnect, ostinato_list_midi_ports). With no device
-found (not plugged in, released, a firmware no backend knows) it keeps looking every few seconds. The virtual device
-(ostinato.backends.virtual_gm) is used when the user asks for it (ostinato_use_virtual_device, the page, --virtual).
+found (not plugged in, a firmware no backend knows) it uses the virtual device (ostinato.backends.virtual_gm) by itself,
+and shows a real one that is plugged in later, for the user to switch to (ostinato_connect, the page). Not by itself:
+when a real device was released (e.g. to its own editor; nothing is looked for then) or the user closed the virtual
+device (it keeps looking for a real one then), or with --no-auto-virtual. Asked for, it is used any time
+(ostinato_use_virtual_device, the page, --virtual).
 
 MCP over HTTP at http://127.0.0.1:<port>/mcp (default port 5317, OSTINATO_HTTP_PORT or --port), on this computer only.
 Every request needs the token from `device.json` in the setup folder (ostinato.config; written at start, removed at the
@@ -20,7 +24,7 @@ end); Host and Origin must be this computer's, so web pages cannot reach it. The
 time: a second start says where the first one runs.
 
 Environment: OSTINATO_HTTP_PORT, OSTINATO_MIDI_PORT (a substring of the device's MIDI port name), OSTINATO_SIMULATE (a backend name),
-OSTINATO_VIRTUAL (1: as --virtual), OSTINATO_CONFIG_DIR, OSTINATO_LOG.
+OSTINATO_VIRTUAL (1: as --virtual), OSTINATO_AUTO_VIRTUAL (0: as --no-auto-virtual), OSTINATO_CONFIG_DIR, OSTINATO_LOG.
 """
 from __future__ import annotations
 
@@ -52,8 +56,8 @@ server.
 Start with ostinato_status: it says whether a device is connected and which firmware it runs. The tools for what the
 device can do are there once it is detected (tracks are numbered from 1; how many, and which kind, the device says).
 ostinato_disconnect releases the device (e.g. for the firmware's own editor); ostinato_connect takes it back.
-With no device, ostinato_use_virtual_device gives the user one inside the computer (General MIDI sounds): offer it, or
-use it when they ask to work without hardware. It is never used by itself.
+With no device found, the virtual device (a sequencer inside this computer) is used by itself; ostinato_status says
+so. A real device plugged in later is not switched to by itself: ostinato_connect does it.
 """
 
 
@@ -85,16 +89,20 @@ def _api(info: dict, path: str, method: str = "GET", timeout: float = 5.0) -> di
 class DeviceManager:
     """Finds the device, detects which backend it needs, runs that backend with a session, and registers the
     generic tools its capabilities allow (ostinato.tools) plus its own on `mcp`. The device can change while it runs:
-    to the virtual device (use_virtual, when the user asks for it) and back to a real one (connect).
+    to the virtual device (use_virtual: asked for, or by itself when no device is found) and back to a real one
+    (connect).
 
     Without a device the tools are the virtual device's, each answering that none is connected: a client that does
     not read a changed tool list again (Claude Code) then has them when one is."""
 
-    def __init__(self, mcp, port_hint: str | None = None, simulate: str | None = None, virtual: bool = False):
+    def __init__(self, mcp, port_hint: str | None = None, simulate: str | None = None, virtual: bool = False,
+                 auto_virtual: bool = True):
         self.mcp = mcp
         self.port_hint = port_hint
         self.simulate = simulate
         self.virtual_at_start = virtual
+        self.auto_virtual = auto_virtual  # no device found: the virtual device by itself
+        self.virtual_closed = False  # the user closed it (or it could not start): not by itself again
         self.backend = None
         self.backend_cls = None
         self.session = None
@@ -141,12 +149,28 @@ class DeviceManager:
         while not self._stop.is_set():
             try:
                 if self.backend is None and not self.released:
-                    self.scan()
+                    if not self.scan():
+                        self._auto_virtual()
                 elif self.is_virtual():
                     self.hardware = self._hardware_ports()
             except Exception:
                 log.exception("scanning for the device")
             self._stop.wait(SCAN_INTERVAL_S)
+
+    def _auto_virtual(self) -> None:
+        """No device found: the virtual device, unless the user closed it or a real one was released."""
+        with self._lock:
+            if (not self.auto_virtual or self.virtual_closed or self.released or self.backend is not None
+                    or self._stop.is_set()):
+                return
+            log.info("no device found (%s): using the virtual device", self.last_scan)
+            try:
+                self.use_virtual()
+            except Exception:
+                log.exception("the virtual device could not be started")
+                self.virtual_closed = True  # (not again every few seconds; asked for, it is tried again)
+                return
+            self.session.log("connection", None, "no device found: using the virtual device")
 
     def is_virtual(self) -> bool:
         cls = self.backend_cls
@@ -299,7 +323,8 @@ class DeviceManager:
 
         backend, cls, session = self.backend, self.backend_cls, self.session
         if backend is not None and session is not None:
-            text = (f"{cls.title}: {(self.detected or {}).get('firmware')}.\n\n"
+            firmware = backend.connection.status().get("firmware") or (self.detected or {}).get("firmware")
+            text = (f"{cls.title}: {firmware}.\n\n"
                     + backend.connection.overview() + tools.status_lines(session))
             if self.is_virtual():
                 text += ("\n\nThis is the virtual device (no hardware). "
@@ -326,7 +351,7 @@ class DeviceManager:
             return hw.connection.connect(port)
         with self._lock:
             was_virtual = self.is_virtual()
-            self.released = False
+            self.released = self.virtual_closed = False
             if self.scan(port):
                 return f"Found {self.backend_cls.title}: {self.detected.get('firmware')}.\n\n" + \
                     self.backend.connection.overview()
@@ -342,6 +367,7 @@ class DeviceManager:
         from .backends import virtual_class
 
         with self._lock:
+            self.virtual_closed = False
             if self.is_virtual():
                 return self.backend.connection.connect()
             cls = virtual_class()
@@ -363,6 +389,7 @@ class DeviceManager:
         with self._lock:
             if self.is_virtual():
                 self._idle()
+                self.virtual_closed = True  # (not by itself again: ostinato_use_virtual_device brings it back)
                 return ("The virtual device is closed; its patterns are kept. "
                         + ("The real device stays released until ostinato_connect." if self.released else
                            "Looking for a real device again."))
@@ -449,7 +476,8 @@ def build_mcp(manager_ref: dict):
 
 # ---------------------------------------------------------------------- the commands
 
-def run(port: int, simulate: str | None = None, midi_port: str | None = None, virtual: bool = False) -> int:
+def run(port: int, simulate: str | None = None, midi_port: str | None = None, virtual: bool = False,
+        auto_virtual: bool = True) -> int:
     from .owner import OwnerLock
 
     lock = OwnerLock(name="device", label=f"port {port}")
@@ -469,7 +497,7 @@ def run(port: int, simulate: str | None = None, midi_port: str | None = None, vi
     url = f"http://127.0.0.1:{port}"
     ref: dict = {}
     mcp = build_mcp(ref)
-    manager = DeviceManager(mcp, port_hint=midi_port, simulate=simulate, virtual=virtual)
+    manager = DeviceManager(mcp, port_hint=midi_port, simulate=simulate, virtual=virtual, auto_virtual=auto_virtual)
     ref["m"] = manager
     holder: dict = {}
     started = time.time()
@@ -651,6 +679,9 @@ def main(argv: list[str] | None = None) -> None:
                     metavar="BACKEND", help="a simulated device of that backend (default sloop)")
     ap.add_argument("--virtual", action="store_true", default=env_flag("OSTINATO_VIRTUAL", False),
                     help="start with the virtual device (no hardware; General MIDI sounds)")
+    ap.add_argument("--no-auto-virtual", dest="auto_virtual", action="store_false",
+                    default=env_flag("OSTINATO_AUTO_VIRTUAL", True),
+                    help="never use the virtual device by itself when no device is found (only when asked for)")
     ap.add_argument("--if-mine", action="store_true",
                     help="stop: only a device server that is this program (e.g. the installed one)")
     args = ap.parse_args(argv)
@@ -662,7 +693,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(status())
     if args.command == "ui":
         sys.exit(open_ui())
-    sys.exit(run(args.port, args.simulate, args.midi_port, args.virtual))
+    sys.exit(run(args.port, args.simulate, args.midi_port, args.virtual, args.auto_virtual))
 
 
 if __name__ == "__main__":

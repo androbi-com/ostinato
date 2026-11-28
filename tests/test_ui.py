@@ -307,3 +307,13 @@ def test_length_and_signature(ui):
         assert st == 400 and r["error"]
     assert c.json("POST", "/api/ui/track/1/undo", {})[0] == 200
     assert c.json("GET", "/api/ui/track/1")[1]["grid"]["steps"] == 16
+
+
+def test_tab_icon(ui):
+    """The page names its icon (the browser's tab shows it), and the icon is served as SVG, to the page only."""
+    c, _, _ = ui
+    _, _, page = c.req("GET", "/")
+    href = re.search(r'<link rel="icon" type="image/svg\+xml" href="([^"]+)">', page.decode()).group(1)
+    st, hd, body = c.req("GET", href)
+    assert st == 200 and hd["content-type"] == "image/svg+xml" and body.startswith(b"<svg")
+    assert Client(c.port).req("GET", href)[0] == 401

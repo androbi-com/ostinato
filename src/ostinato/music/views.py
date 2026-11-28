@@ -98,14 +98,15 @@ def drum_grid(seq: Sequence, steps: int | None = None, names: dict[int, str] | N
         for n in e.notes:
             hit[(n.pitch, i)] = str(n.ratchet) if n.ratchet > 1 else DRUM_CH.get(n.level, "x")
     out = []
-    label = lambda v: (names or {}).get(v, D.name(v)).upper()[:9]
+    label = lambda v: (names or {}).get(v, D.name(v)).upper()
+    w = max([9] + [len(label(v)) for v in voices])  # (as wide as the longest name, e.g. "KICK · SLOT 1")
     group, per_row = _layout(seq)
     for r in range(0, L, per_row):
         seg = range(r, min(L, r + per_row))
-        out.append(" " * 10 + _group_header(seg, group))
+        out.append(" " * (w + 1) + _group_header(seg, group))
         for v in voices:
             chars = [hit.get((v, i), ".") for i in seg]
-            out.append(f"{label(v):<9} " + " ".join("".join(chars[g:g + group]) for g in range(0, len(chars), group)))
+            out.append(f"{label(v):<{w}} " + " ".join("".join(chars[g:g + group]) for g in range(0, len(chars), group)))
         out.append("")
     out.append("x hit  X hard  s soft  g ghost  2-4 ratchet (hits in the step)  . none")
     return "\n".join(out)

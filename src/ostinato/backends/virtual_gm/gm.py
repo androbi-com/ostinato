@@ -41,3 +41,5 @@ DRUMS: dict[int, str] = {
     70: "SHAKER", 71: "SHORT WHISTLE", 72: "LONG WHISTLE", 73: "SHORT GUIRO", 74: "LONG GUIRO", 75: "CLAVES",
     76: "HI WOOD BLOCK", 77: "LOW WOOD BLOCK", 78: "MUTE CUICA", 79: "OPEN CUICA", 80: "MUTE TRIANGLE",
     81: "OPEN TRIANGLE"}
+# a percussion note by its name
+NOTES: dict[str, int] = {n: p for p, n in DRUMS.items()}

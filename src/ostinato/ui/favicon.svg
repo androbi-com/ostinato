@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- Ostinato's icon, as ostinato/icon.py draws it: a start-repeat sign on the UI's accent colour -->
+  <rect width="100" height="100" rx="22" fill="#d2553a"/>
+  <rect x="20" y="20" width="12" height="60" fill="#fff"/>
+  <rect x="40" y="20" width="5" height="60" fill="#fff"/>
+  <circle cx="60" cy="38" r="6.5" fill="#fff"/>
+  <circle cx="60" cy="58" r="6.5" fill="#fff"/>
+</svg>

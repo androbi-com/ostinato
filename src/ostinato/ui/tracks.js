@@ -48,7 +48,8 @@ function TrackCard({ t, st }) {
           <svg class="tri" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
             <path d="M1.5 3.5 L10.5 3.5 L6 9.5 Z" fill="currentColor" /></svg></button>
         <span class="track-num">${t.track}</span>
-        ${can("sounds") ? html`<${SoundSelect} t=${t} />` : html`<span class="track-title">${t.instrument || t.name}</span>`}
+        ${can("sounds") && !t.sound_fixed ? html`<${SoundSelect} t=${t} />`
+          : html`<span class="track-title" title=${t.sound_fixed || null}>${t.instrument || t.name}</span>`}
         <span class="tag">${t.kind}</span>
         ${t.key && html`<span class="tag key">${t.key}</span>`}
         ${known && html`<${Pattern} t=${t} st=${st} data=${data} />`}
@@ -208,10 +209,16 @@ function panText(m, v) {
 }
 
 // a slider on the device's own scale; it is sent when let go (not while dragging)
+// (inactive: not used now, e.g. left to an external instrument's mixer: shown, not changeable)
 function MixSlider({ t, what, label, text }) {
   const m = t[what];
   const [value, show, commit] = usePending(m.value, v => act(`/api/ui/track/${t.track}/mix`, { [what]: v }, label));
   const letGo = e => { if (+e.target.value === m.value) show(undefined); };  // (back where it was: nothing is sent)
+  if (m.inactive) return html`
+    <label class="mix ${what} inactive" title=${`${label}: ${m.inactive}`}><span class="mix-label">${label}</span>
+      <input type="range" min=${m.min} max=${m.max} step="1" value=${m.value} disabled
+        aria-label=${`${label} of track ${t.track} (${m.inactive})`} />
+      <span class="mix-value">—</span></label>`;
   return html`
     <label class="mix ${what}"><span class="mix-label">${label}</span>
       <input type="range" min=${m.min} max=${m.max} step="1" value=${value}

@@ -4,6 +4,10 @@ up to 46 ms late in the same process).
 
     ostinato virtual-player <project file> [--output auto|none|<part of a MIDI port's name>]
 
+Its sound is General MIDI (program changes, the drums on channel 10), or external: notes only, on the channels of the
+settings, the drums through a drum map, for a DAW, a sampler or a synth. Its clock is its own, or external: it follows
+the MIDI clock, start, stop, continue and song position of an input port.
+
 It talks JSON lines: requests on stdin {"id": n, "cmd": "...", ...}, replies on stdout {"id": n, "ok": true, ...} or
 {"id": n, "error": text}, and, unasked, {"event": "..."}. The end of stdin (the device server ended, also when it was
 killed) ends it: notes off, project saved.
@@ -47,6 +51,42 @@ IDLE_CLOSE_S = 3.0  # the MIDI output is given back this long after the stop (th
 SAVE_AFTER_S = 1.0
 # the synths "auto" may use: never another instrument's port that happens to be there
 SYNTHS = re.compile(r"gs wavetable|fluid\s*synth|timidity|general midi", re.I)
+PPQN = 24  # MIDI clocks per beat
+CLOCK_LOST_S = 1.0  # no clock this long while playing: stopped
+LATENCY_MAX_MS = 500
+AUDITION_S = 0.5  # how long a note listened to sounds
+
+
+def default_config(output: str = "auto") -> dict:
+    return {"output": output, "sound": "general midi", "channels": list(CHANNELS), "mix_cc": False, "drum_map": {},
+            "clock": "internal", "clock_input": "", "latency_ms": 0}
+
+
+def check_config(d: dict, base: dict | None = None) -> dict:
+    """A configuration (any of its keys, the rest from `base`) -> the whole one, or ValueError.
+    channels: 0-based, one per track; drum_map: {played note: sent note, -1: not sent}."""
+    c = dict(base or default_config())
+    for k, v in d.items():
+        if k in ("cmd", "id"):
+            continue
+        if k not in c:
+            raise ValueError(f"no setting {k!r}")
+        c[k] = v
+    c["output"] = str(c["output"]).strip() or "auto"
+    c["clock_input"] = str(c["clock_input"]).strip()
+    if c["sound"] not in ("general midi", "external"):
+        raise ValueError(f"sound is general midi or external, not {c['sound']!r}")
+    if c["clock"] not in ("internal", "external"):
+        raise ValueError(f"clock is internal or external, not {c['clock']!r}")
+    if not isinstance(c["channels"], (list, tuple)) or len(c["channels"]) != NTRK:
+        raise ValueError(f"channels: one per track ({NTRK})")
+    c["channels"] = [_int(x, 0, 15) for x in c["channels"]]
+    if not isinstance(c["drum_map"], dict):
+        raise ValueError("drum_map: {note: note}")
+    c["drum_map"] = {_int(int(k), 0, 127): _int(v, -1, 127) for k, v in c["drum_map"].items()}
+    c["mix_cc"] = bool(c["mix_cc"])
+    c["latency_ms"] = _int(c["latency_ms"], 0, LATENCY_MAX_MS)
+    return c
 
 
 def level_cc(level: int) -> int:
@@ -160,6 +200,8 @@ class Sequencer:
 
     def __init__(self, send: Callable[[list[int]], None]):
         self.send = send
+        self.channels = list(CHANNELS)
+        self.drum_map: dict[int, int] = {}  # (the drum track's notes: played -> sent, -1: not sent)
         self.hits: list[list] = [[] for _ in range(NTRK)]
         self.loop = [4.0] * NTRK
         self.muted = [False] * NTRK
@@ -169,11 +211,18 @@ class Sequencer:
         self._n = itertools.count()
 
     def set_pattern(self, t: int, seq: Sequence) -> None:
-        self.hits[t] = compile_hits(seq)
+        hits = compile_hits(seq)
+        if t == DRUM_TRACK and self.drum_map:
+            hits = [(b, d, self.drum_map.get(p, p), v) for b, d, p, v in hits if self.drum_map.get(p, p) >= 0]
+        self.hits[t] = hits
         self.loop[t] = float(seq.length)
 
     def rewind(self) -> None:
-        self.pos = 0.0
+        self.seek(0.0)
+
+    def seek(self, beat: float) -> None:
+        """Go on from this beat (what sounds should be silenced first)."""
+        self.pos = beat
         self._due.clear()
 
     def _between(self, t: int, a: float, b: float):
@@ -194,7 +243,7 @@ class Sequencer:
             if self.muted[t]:
                 continue
             for b, dur, pitch, vel in self._between(t, self.pos, beat):
-                heapq.heappush(self._due, (b, 1, next(self._n), CHANNELS[t], pitch, vel, dur))
+                heapq.heappush(self._due, (b, 1, next(self._n), self.channels[t], pitch, vel, dur))
         self.pos = beat
         played = []
         while self._due and self._due[0][0] < beat:
@@ -226,12 +275,12 @@ class Sequencer:
     def silence(self, t: int | None = None) -> None:
         """End what sounds (on one track)."""
         for ch, pitch in list(self._on):
-            if t is None or ch == CHANNELS[t]:
+            if t is None or ch == self.channels[t]:
                 del self._on[(ch, pitch)]
                 self.send([0x80 | ch, pitch, 0])
 
 
-# ---------------------------------------------------------------------- the MIDI output
+# ---------------------------------------------------------------------- the MIDI ports
 
 def _base(name: str) -> str:
     from ...midi import base_name
@@ -239,20 +288,32 @@ def _base(name: str) -> str:
     return base_name(name)
 
 
-def find_output(want: str, names: list[str]) -> str | None:
-    """The output port for the setting: "auto" (a synth we know), "none", or part of a port's name."""
-    if want == "none":
+def find_port(want: str, names: list[str]) -> str | None:
+    """A port by its name without the index, else by part of its name."""
+    w = want.lower()
+    return next((n for n in names if _base(n).lower() == w), None) or next((n for n in names if w in n.lower()), None)
+
+
+def find_output(want: str, names: list[str], external: bool = False) -> str | None:
+    """The output port for the setting: "auto" (a synth we know; for an external sound none: it is chosen), "none",
+    or part of a port's name."""
+    if want == "none" or (want == "auto" and external):
         return None
     if want == "auto":
         return next((n for n in names if SYNTHS.search(n)), None)
-    w = want.lower()
-    return next((n for n in names if _base(n).lower() == w), None) or next((n for n in names if w in n.lower()), None)
+    return find_port(want, names)
 
 
 def port_names() -> list[str]:
     from ...midi import list_ports
 
     return list_ports()["outputs"]
+
+
+def input_names() -> list[str]:
+    from ...midi import list_ports
+
+    return list_ports()["inputs"]
 
 
 def open_port(name: str):
@@ -275,16 +336,45 @@ def open_port(name: str):
     return Out()
 
 
+CLOCK_TYPES = {"clock", "start", "stop", "continue", "songpos"}
+
+
+def open_input(name: str, receive: Callable[[list[int]], None]):
+    """-> an object with close(); receive(bytes) gets the clock's messages (on RtMidi's thread)."""
+    from ...midi import _mido, _never_free
+
+    mido = _mido()
+
+    def cb(msg):
+        if msg.type in CLOCK_TYPES:
+            try:
+                receive(msg.bytes())
+            except Exception:  # (never into RtMidi's thread)
+                log.exception("the clock input")
+    port = mido.open_input(name, callback=cb)
+
+    class In:
+        def close(self) -> None:
+            try:
+                port.close()
+            except Exception as e:
+                log.info("closing the MIDI input failed: %s", e)
+                _never_free(port)
+    return In()
+
+
 # ---------------------------------------------------------------------- the device
 
 class Player:
     def __init__(self, path: Path | None = None, output: str = "auto", emit: Callable[[dict], None] | None = None,
                  names: Callable[[], list[str]] = port_names, opener: Callable[[str], object] = open_port,
-                 clock: Callable[[], float] = time.perf_counter):
+                 clock: Callable[[], float] = time.perf_counter, in_names: Callable[[], list[str]] = input_names,
+                 in_opener: Callable[[str, Callable], object] = open_input):
         self.path = path
-        self.want = output
+        self.cfg = default_config(output)
         self.emit = emit or (lambda d: None)
         self._names, self._opener, self._clock = names, opener, clock
+        self._in_names, self._in_opener = in_names, in_opener
         self.cv = threading.Condition(threading.RLock())  # everything below
         self.project, self.warning = load_project(path)
         self.out = None
@@ -296,12 +386,34 @@ class Player:
             self.seq.muted[t] = x["muted"]
         self.playing = False
         self._t0 = 0.0  # when beat 0 was (at this tempo)
+        # the external clock: its input, the last clock (when, which beat), the time between clocks
+        self.clock_in = None
+        self.clock_name: str | None = None
+        self.clock_error: str | None = None
+        self._tick_t: float | None = None
+        self._tick_beat: float | None = None  # (None: started, the first clock is still to come)
+        self._period: float | None = None
+        self._ticks = 0  # clocks measured since the period was reset
+        self._start_at = 0.0  # the beat the next start (or continue) begins at
+        self._told = (0.0, 0.0)  # the clock's tempo last reported, when
         self._close_at: float | None = None
         self._save_at: float | None = clock() if self.warning else None  # (what could be read, to its file again)
         self._stop = False
         self._sent_at = 0.0
         self.late: deque = deque(maxlen=2000)  # ms, per note
         self._thread = threading.Thread(target=self._run, name="virtual-clock", daemon=True)
+
+    @property
+    def want(self) -> str:
+        return self.cfg["output"]
+
+    @property
+    def external(self) -> bool:
+        return self.cfg["sound"] == "external"
+
+    @property
+    def follows(self) -> bool:
+        return self.cfg["clock"] == "external"
 
     def start(self) -> None:
         self._thread.start()
@@ -324,7 +436,7 @@ class Player:
 
     def _resolve(self) -> str | None:
         try:
-            return find_output(self.want, self._names())
+            return find_output(self.want, self._names(), self.external)
         except Exception as e:
             log.warning("listing the MIDI outputs: %s", e)
             return None
@@ -350,13 +462,15 @@ class Player:
             self._channel(t)
 
     def _channel(self, t: int) -> None:
-        """The track's sound and mix, to the synth."""
-        x, ch = self.project["tracks"][t], CHANNELS[t]
-        self._send([0xC0 | ch, x["program"]])
+        """The track's sound (General MIDI only) and mix, to the synth."""
+        if not self.external:
+            self._send([0xC0 | self.seq.channels[t], self.project["tracks"][t]["program"]])
         self._mix(t)
 
     def _mix(self, t: int) -> None:
-        x, ch = self.project["tracks"][t], CHANNELS[t]
+        if self.external and not self.cfg["mix_cc"]:
+            return
+        x, ch = self.project["tracks"][t], self.seq.channels[t]
         self._send([0xB0 | ch, 7, level_cc(x["level"])])
         self._send([0xB0 | ch, 10, pan_cc(x["pan"])])
 
@@ -364,15 +478,113 @@ class Player:
         self._close_at = None
         if self.out is None:
             return
-        for ch in CHANNELS:
+        for ch in sorted(set(self.seq.channels)):
             self._send([0xB0 | ch, 123, 0])
             self._send([0xB0 | ch, 120, 0])
         out, self.out = self.out, None
         if out is not None:
             out.close()
 
+    # ---- the external clock
+    def _open_clock(self) -> None:
+        """The clock input of the settings, when the clock is external (else none)."""
+        self._close_clock()
+        if not self.follows:
+            return
+        want = self.cfg["clock_input"]
+        try:
+            name = find_port(want, self._in_names()) if want else None
+        except Exception as e:
+            log.warning("listing the MIDI inputs: %s", e)
+            name = None
+        if name is None:
+            self.clock_error = (f"no MIDI input {want!r}" if want else "no clock input chosen") + \
+                " (Settings, virtual device: clock input)"
+            return
+        try:
+            self.clock_in = self._in_opener(name, lambda data: self.on_clock(data))
+        except Exception as e:
+            self.clock_error = f"the MIDI input {_base(name)} cannot be opened: {e}"
+            return
+        self.clock_name = _base(name)
+
+    def _close_clock(self) -> None:
+        cin, self.clock_in = self.clock_in, None
+        self.clock_name = self.clock_error = None
+        self._tick_t = self._tick_beat = self._period = None
+        if cin is not None:
+            cin.close()
+
+    def on_clock(self, data: list[int], now: float | None = None) -> None:
+        """A message of the clock input: clock, start, continue, stop, song position."""
+        with self.cv:
+            now = self._clock() if now is None else now
+            if not self.follows or not data:
+                return
+            st = data[0]
+            if st == 0xF8:
+                if self._tick_t is not None:
+                    dt = now - self._tick_t
+                    if self._period is None or not 0 < dt < 3 * self._period:
+                        self._period, self._ticks = (dt if 0 < dt < 0.1 else None), 1  # (after a gap: anew)
+                    else:
+                        self._ticks += 1
+                        self._period += (dt - self._period) * max(0.05, 1 / self._ticks)
+                self._tick_t = now
+                tempo = self.clock_tempo()
+                if tempo and abs(tempo - self._told[0]) >= 0.5 and now - self._told[1] > 0.5:
+                    self._told = (tempo, now)
+                    self.emit({"event": "clock", "tempo": tempo})
+                if self.playing:
+                    self._tick_beat = self._start_at if self._tick_beat is None else self._tick_beat + 1 / PPQN
+                self.cv.notify_all()
+            elif st == 0xF2 and len(data) >= 3:
+                self._start_at = (data[1] | data[2] << 7) / 4  # (in 16ths)
+            elif st in (0xFA, 0xFB):
+                if st == 0xFA:
+                    self._start_at = 0.0
+                self._begin()
+            elif st == 0xFC:
+                self._start_at = self.seq.pos
+                self._end("stopped")
+
+    def _begin(self) -> None:
+        """Started by the external clock: from its first clock on."""
+        self.seq.silence()
+        try:
+            self._open()
+        except ValueError as e:
+            self.out_error = str(e)
+        self.seq.seek(self._start_at)
+        self._tick_beat = None
+        self.late.clear()
+        self.playing = True
+        self.emit({"event": "transport", "playing": True, "text": f"started by {self.clock_name or 'the clock'}"})
+        self.cv.notify_all()
+
+    def _end(self, why: str) -> None:
+        if not self.playing:
+            return
+        self.playing = False
+        self.seq.silence()
+        self._close_at = self._clock() + IDLE_CLOSE_S
+        self.emit({"event": "transport", "playing": False, "text": f"{why} by {self.clock_name or 'the clock'}"})
+        self.cv.notify_all()
+
+    def clock_tempo(self) -> float | None:
+        return round(60 / (PPQN * self._period), 1) if self.follows and self._period else None
+
     # ---- the clock
     def _beat(self, now: float) -> float:
+        if self.follows:
+            if self._tick_beat is None:
+                return self.seq.pos
+            late = self.cfg["latency_ms"] / 1000
+            if self._period is None:  # (what is due at this clock is played: just past it)
+                return self._tick_beat + 1e-6
+            # between two clocks at the measured tempo, but never past the next one; latency: that much ahead
+            return min(self._tick_beat + 1e-6 + (now - self._tick_t) / (PPQN * self._period),
+                       self._tick_beat + 1 / PPQN) + late / (PPQN * self._period)
         return (now - self._t0) * self.project["tempo"] / 60
 
     def _anchor(self, beat: float) -> None:
@@ -393,7 +605,9 @@ class Player:
                         self._close_out()
                     else:
                         wait = min(wait, self._close_at - now)
-                if self.playing:
+                if self.playing and self.follows:
+                    wait = min(wait, self._follow(now))
+                elif self.playing:
                     spb = 60 / self.project["tempo"]
                     if (self._beat(now) - self.seq.pos) * spb > 1.0:  # (the computer slept: go on from where it was)
                         self._anchor(self.seq.pos)
@@ -412,6 +626,24 @@ class Player:
                         continue
                     wait = min(wait, left - 0.002)
                 self.cv.wait(wait)
+
+    def _follow(self, now: float) -> float:
+        """Play along the external clock. -> how long to wait at most (a clock wakes it up earlier)."""
+        if self._tick_beat is None:  # (started: the first clock is beat 0)
+            return CLOCK_LOST_S
+        if now - self._tick_t > CLOCK_LOST_S:
+            self._end("lost")
+            return 3600.0
+        beat = self._beat(now)
+        self.seq.advance(beat)
+        if self._period is None:
+            return CLOCK_LOST_S
+        bps = 1 / (PPQN * self._period)  # beats per second
+        late = self.cfg["latency_ms"] / 1000 * bps
+        nxt = self.seq.next_beat(0.5)
+        if nxt - late >= self._tick_beat + 1 / PPQN:  # (past the next clock: it is waited for)
+            return CLOCK_LOST_S
+        return max(0.0005, self._tick_t + (nxt - late - self._tick_beat) / bps - self._clock())
 
     # ---- the project
     def _changed(self) -> None:
@@ -438,6 +670,7 @@ class Player:
             self.playing = False
             self.seq.silence()
             self._close_out()
+            self._close_clock()
             if self._save_at is not None:
                 self._save()
             self.cv.notify_all()
@@ -449,7 +682,10 @@ class Player:
             found = self._resolve()
             name = _base(found) if found else None
         return {"project": self.project, "playing": self.playing, "output": name, "output_error": self.out_error,
-                "warning": self.warning}
+                "warning": self.warning, "sound": self.cfg["sound"], "mix_cc": self.cfg["mix_cc"],
+                "channels": list(self.seq.channels),
+                "clock": {"mode": self.cfg["clock"], "input": self.clock_name, "error": self.clock_error,
+                          "tempo": self.clock_tempo()}}
 
     def handle(self, cmd: str, d: dict) -> dict:
         fn = getattr(self, "cmd_" + cmd, None)
@@ -468,16 +704,36 @@ class Player:
         return self.state()
 
     def cmd_output(self, d):
-        want = str(d["output"])
-        if want != self.want:
-            self.want = want
+        return self.cmd_config({"output": d["output"]})
+
+    def cmd_config(self, d):
+        """Any of the configuration's settings (check_config)."""
+        old, new = self.cfg, check_config(d, self.cfg)
+        if new == old:
+            return self.state()
+        sound = any(new[k] != old[k] for k in ("output", "sound", "channels", "drum_map", "mix_cc"))
+        if sound:
             self.seq.silence()
             self._close_out()
+        if new["clock"] != old["clock"] and self.playing:  # (another clock: stopped)
+            self.playing = False
+            self.seq.silence()
+            self.seq.rewind()
+        self.cfg = new
+        self.seq.channels = list(new["channels"]) if self.external else list(CHANNELS)
+        self.seq.drum_map = dict(new["drum_map"]) if self.external else {}
+        if sound:
+            for t, x in enumerate(self.project["tracks"]):
+                self.seq.set_pattern(t, seq_from_dict(x["seq"]))
             if self.playing:
                 try:
                     self._open()
                 except ValueError as e:
                     self.out_error = str(e)
+        if (new["clock"], new["clock_input"]) != (old["clock"], old["clock_input"]) or \
+                (self.follows and self.clock_in is None):
+            self._open_clock()
+        self.cv.notify_all()
         return self.state()
 
     def cmd_pattern(self, d):
@@ -501,8 +757,8 @@ class Player:
         if "muted" in d:
             new["muted"] = bool(d["muted"])
         x.update(new)
-        if "program" in new:
-            self._send([0xC0 | CHANNELS[t], x["program"]])
+        if "program" in new and not self.external:
+            self._send([0xC0 | self.seq.channels[t], x["program"]])
         if "level" in new or "pan" in new:
             self._mix(t)
         if "muted" in new:
@@ -513,6 +769,8 @@ class Player:
         return {"track": x}
 
     def cmd_tempo(self, d):
+        if self.follows:
+            raise ValueError("the tempo is the external clock's (Settings, virtual device: clock)")
         v = float(d["tempo"])
         if not math.isfinite(v):
             raise ValueError(f"not a tempo: {v}")
@@ -523,6 +781,14 @@ class Player:
         return {"tempo": self.project["tempo"]}
 
     def cmd_play(self, d):
+        if self.follows:
+            if self.clock_in is None:
+                self._open_clock()
+            if not self.playing:
+                self._open()  # (its errors now, not at the start)
+                raise ValueError(f"the virtual device follows the external clock of "
+                                 f"{self.clock_name or 'its clock input'}: start the playback there")
+            return self.state()
         if not self.playing:
             self._open()
             self.seq.rewind()
@@ -536,10 +802,31 @@ class Player:
         if self.playing:
             self.playing = False
             self.seq.silence()
-            self.seq.rewind()
+            if not self.follows:
+                self.seq.rewind()
             self._close_at = self._clock() + IDLE_CLOSE_S
             self.cv.notify_all()
         return self.state()
+
+    def cmd_note(self, d):
+        """One note to listen to (e.g. which drum sound a key plays): note, channel 0-15, velocity; ended after a
+        moment. The output is opened for it, and given back as after a stop."""
+        note, ch, vel = _int(d["note"], 0, 127), _int(d.get("channel", 9), 0, 15), _int(d.get("velocity", VELOCITY), 1, 127)
+        self._open()
+        if self.out is None:
+            raise ValueError("no MIDI output to play it on (Settings, virtual device: output)")
+        self._send([0x90 | ch, note, vel])
+        if not self.playing:
+            self._close_at = self._clock() + IDLE_CLOSE_S
+
+        def off():
+            with self.cv:
+                self._send([0x80 | ch, note, 0])
+        t = threading.Timer(AUDITION_S, off)
+        t.daemon = True
+        t.start()
+        self.cv.notify_all()
+        return {"output": self.out_name}
 
     def cmd_stats(self, d):
         """How late the notes were sent (ms)."""

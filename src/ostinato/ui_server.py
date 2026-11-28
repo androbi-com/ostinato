@@ -22,7 +22,7 @@ import anyio
 UI_DIR = Path(__file__).resolve().parent / "ui"
 COOKIE = "ostinato_session"
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
-         ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8"}
+         ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".svg": "image/svg+xml"}
 # the page's files: path below /ui/ -> its type (only these are served)
 STATIC = {p.relative_to(UI_DIR).as_posix(): TYPES[p.suffix] for p in UI_DIR.rglob("*") if p.suffix in TYPES}
 SHIM_PATHS = ("/mcp", "/api/status", "/api/tools", "/api/shutdown")
@@ -92,6 +92,25 @@ _NEEDS_LOGIN = b"""<!doctype html><meta charset="utf-8"><title>Ostinato</title>
 
 # ---------------------------------------------------------------------- the API
 
+DRUM_ROWS = 8
+
+
+def drum_rows(lanes: list[dict], used: list[int], other) -> list[dict]:
+    """The drum rows a track shows: with fewer than DRUM_ROWS sounds in use, DRUM_ROWS rows in the lanes' order
+    around them (the used ones and their neighbours); with more, or when they lie too far apart in that order to fit,
+    only the used ones. A sound of the pattern that is in no lane (on no key of a drum map) comes last (other(pitch)).
+    """
+    at = {x["pitch"]: i for i, x in enumerate(lanes)}
+    inside = sorted(at[p] for p in used if p in at)
+    outside = [other(p) for p in used if p not in at]
+    size = DRUM_ROWS - len(outside)
+    if len(used) < DRUM_ROWS and (not inside or inside[-1] - inside[0] < size):
+        first = inside[0] if inside else 0
+        start = max(0, min(first, len(lanes) - size))  # (from the first used one; at the end: back as far as needed)
+        return lanes[start:start + size] + outside
+    return [lanes[i] for i in inside] + outside
+
+
 def _seq_json(session, track: int) -> dict:
     from .music import drums as D
     from .music import scales as SC
@@ -114,7 +133,21 @@ def _seq_json(session, track: int) -> dict:
             "accent": e.accent, "slide": e.slide, "muted": e.muted, "offset": float(e.offset),
             "extras": {k: v for k, v in e.extras.items() if k != "step"},
         })
-    voices = sorted({n["pitch"] for e in evs for n in e["notes"]})
+    used = sorted({n["pitch"] for e in evs for n in e["notes"]})
+    if seq.kind == "drums":
+        lanes = getattr(session.backend, "drum_lanes", lambda t: None)(track)
+        if lanes is not None:  # (a drum map: its sounds in key order, with the keys' names)
+            for e in evs:
+                for n in e["notes"]:
+                    x = next((y for y in lanes if y["pitch"] == n["pitch"]), None)
+                    n["name"] = f"{n['name']} · {x['label']}" if x and x["label"] else n["name"]
+            lanes = [{**x, "played": True} for x in lanes]
+        else:  # (the device's drum voices, by note)
+            lanes = [{"pitch": p, "name": v} for p, v in sorted((names or {}).items())]
+        voices = drum_rows(lanes, used, lambda p: {"pitch": p, "name": (names or {}).get(p, D.name(p)),
+                                                   **({"played": False} if any("played" in x for x in lanes) else {})})
+    else:
+        voices = [{"pitch": v, "name": nm(v)} for v in used]
     m = seq.meter
     lim = session.backend.writer.limits(track) if session.backend.writer is not None else None
     return {"track": track, "kind": seq.kind, "length": float(seq.length),
@@ -125,8 +158,7 @@ def _seq_json(session, track: int) -> dict:
             "grid": {"steps": seq.grid.steps, "step": float(seq.grid.step), "name": seq.grid.name} if seq.grid else None,
             "key": SC.key_name(key) if key and key.scale != "chromatic" else None,
             "key_note": key.note if key else None,
-            "voices": [{"pitch": v, "name": (names or {}).get(v, D.name(v)) if seq.kind == "drums" else nm(v)}
-                       for v in voices],
+            "voices": voices,
             "events": evs}
 
 
@@ -214,7 +246,9 @@ def register(mcp, manager) -> None:
                         k = s.key(t.track) if t.kind != "drums" else None
                         from .music import scales as SC
 
+                        fixed = getattr(s.backend.sounds, "fixed", None)  # (why no sound can be chosen here now)
                         tracks.append({"track": t.track, "name": t.name, "kind": t.kind, "instrument": t.instrument,
+                                       "sound_fixed": fixed(t.track) if fixed else None,
                                        "key": SC.key_name(k) if k and k.scale != "chromatic" else None,
                                        "undo": s.undo_depth(t.track),
                                        "muted": s.track_muted(t.track) if s.backend.mixer else None,
@@ -485,6 +519,20 @@ def register(mcp, manager) -> None:
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse({"text": f"undid {label}" if label else "nothing to undo"})
 
+    @mcp.custom_route("/api/ui/audition", methods=["POST"])
+    async def audition(request: Request):
+        """{"note": 36, "channel": 10, "velocity": 100}: one note to listen to (a device that can: the virtual one)."""
+        fn = getattr(manager.backend, "audition", None)
+        if fn is None:
+            return JSONResponse({"error": "this device cannot play a single note"}, status_code=400)
+        d = await body(request)
+        try:
+            out = await run(fn, int(d["note"]), int(d.get("channel") or 10), int(d.get("velocity") or 100))
+        except (ValueError, TypeError, KeyError, OSError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"output": out})
+
+    @mcp.custom_route("/api/ui/key", methods=["POST"])
     @mcp.custom_route("/api/ui/track/{track}/signature", methods=["POST"])
     async def signature(request: Request):
         """{"signature": "auto" | "6/8" ...}"""
@@ -640,6 +688,12 @@ def register(mcp, manager) -> None:
         else:
             d = await body(request)
             conf = await run(cls.save, d.get("values") or {})
+        applied = getattr(manager.backend, "setup_changed", None)  # (a backend that uses its settings at once)
+        if applied is not None:
+            try:
+                await run(applied, cls)
+            except Exception as e:
+                conf.notes.append(f"not applied: {e}")
         return JSONResponse({"values": conf.values, "notes": conf.notes, "source": conf.source,
                              "exists": conf.path.exists()})
 
@@ -652,7 +706,7 @@ def _mix_json(m) -> dict | None:
     if m is None:
         return None
     return {"value": m.value, "min": m.min, "max": m.max, "text": m.text, "db": m.to_db(), "db_zero": m.db_zero,
-            "db_step": m.db_step}
+            "db_step": m.db_step, "inactive": m.inactive}
 
 
 def ui_url(info: dict) -> str:

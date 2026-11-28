@@ -44,7 +44,7 @@ export function Header() {
         <button class="ghost" title="Start the virtual device again"
           onClick=${() => act("/api/ui/virtual", {}, "Restart")}>Restart</button>`}
       ${st && (virtual
-        ? html`<button class="ghost" title="Close the virtual device (its patterns are kept) and look for a real one"
+        ? html`<button class="ghost" title="Close the virtual device (its patterns are kept; it does not come back by itself) and look for a real one"
             onClick=${() => act("/api/ui/disconnect", {}, "Close")}>Close</button>`
         : connected
         ? html`<button class="ghost" title="Release the device, e.g. for its own editor"

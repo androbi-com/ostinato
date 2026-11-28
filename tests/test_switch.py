@@ -11,8 +11,7 @@ from ostinato.backends.fm1_sloop.backend import SloopBackend
 from ostinato.backends.fm1_sloop.sim import SimFM1
 
 
-@pytest.fixture
-def manager(cfgdir, monkeypatch):
+def _manager(cfgdir, monkeypatch, auto_virtual):
     """A device server's manager that finds no device. plug(): from then on a simulated FM-1 can be found."""
     (cfgdir / "virtual_gm").mkdir()
     (cfgdir / "virtual_gm" / "device.json").write_text('{"output": "none"}')
@@ -33,10 +32,25 @@ def manager(cfgdir, monkeypatch):
     monkeypatch.setattr(DS.DeviceManager, "_candidates", lambda self, hint: (
         [SloopBackend], [("Felucca 1", "Felucca 2")] if plugged.is_set() else []))
     ref = {}
-    m = DS.DeviceManager(DS.build_mcp(ref))
+    m = DS.DeviceManager(DS.build_mcp(ref), auto_virtual=auto_virtual)
     ref["m"] = m
     m.plug = plugged.set
     m.start()
+    return m
+
+
+@pytest.fixture
+def manager(cfgdir, monkeypatch):
+    """Without the virtual device by itself (--no-auto-virtual): what each step does, one at a time."""
+    m = _manager(cfgdir, monkeypatch, False)
+    yield m
+    m.stop()
+
+
+@pytest.fixture
+def auto_manager(cfgdir, monkeypatch):
+    """As the device server starts by default: no device found, the virtual device by itself."""
+    m = _manager(cfgdir, monkeypatch, True)
     yield m
     m.stop()
 
@@ -158,3 +172,37 @@ def test_released_while_starting(cfgdir):
         assert b.connection.status()["sync"] == "disconnected"
     finally:
         b.stop()
+
+
+def test_no_device_the_virtual_one_by_itself(auto_manager):
+    m = auto_manager
+    assert wait_for(lambda: m.is_virtual() and m.status()["connected"])
+    assert wait_for(lambda: any("no device found" in e.text for e in m.session.log_entries))
+    assert "This is the virtual device" in call(m, "ostinato_status")
+    m.plug()  # (a real one plugged in later: shown, not switched to by itself)
+    assert wait_for(lambda: m.status()["hardware"] == ["Felucca"]) and m.is_virtual()
+    assert "Found FM-1" in call(m, "ostinato_connect") and m.backend_cls is SloopBackend
+
+
+def test_closed_by_the_user_not_again_by_itself(auto_manager):
+    m = auto_manager
+    assert wait_for(lambda: m.is_virtual())
+    assert "patterns are kept" in call(m, "ostinato_disconnect")
+    import time
+
+    time.sleep(0.5)  # (several scans)
+    assert m.backend is None and m.virtual_closed
+    assert "Using the virtual device" in call(m, "ostinato_use_virtual_device") and not m.virtual_closed
+
+
+def test_a_released_device_does_not_bring_the_virtual_one(auto_manager):
+    m = auto_manager
+    assert wait_for(lambda: m.is_virtual())
+    m.plug()
+    call(m, "ostinato_connect")
+    assert m.backend_cls is SloopBackend
+    call(m, "ostinato_disconnect")  # (released, e.g. for its own editor)
+    import time
+
+    time.sleep(0.5)
+    assert m.backend_cls is SloopBackend and not m.is_virtual()
