@@ -3,6 +3,9 @@
 A preset is a Groove on its own grid (values in 1/64 of a step). It can be applied to tracks of that step length, or of
 a finer one that divides it (a 1/4 waltz on 1/8 steps: the lag is sampled between the beats), as long as no step needs
 more than the groove's range. Ternary feels never go onto binary grids and vice versa.
+
+The user's own presets (grooves saved from the page or by Claude) are kept in <config>/groove_presets.json and listed
+after the shipped ones (all_presets, by_name); only they can be deleted.
 """
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ class Preset:
     values: tuple[int, ...]  # 1/64 of that step
     description: str  # what it is, in a line
     source: str  # the study, short
+    user: bool = False  # saved by the user (groove_presets.json), not shipped
 
     @property
     def groove(self) -> Groove:
@@ -39,6 +43,10 @@ PRESETS: tuple[Preset, ...] = (
     Preset("breakbeat_swing", "Breakbeat sixteenth swing", Fraction(1, 4), (0, 6),
            "even sixteenths slightly late (ratio 1.2:1): the subtle swing of funk and soul drum breaks",
            "Frane 2017: 30 classic hip-hop drum breaks, median ratio 1.2:1"),
+    Preset("breakbeat_swing_late2", "Breakbeat sixteenth swing with delayed 2", Fraction(1, 4),
+           (0, 6, 0, 6, 2, 6, 0, 6, 0, 6, 0, 6, 0, 6, 0, 6),
+           "the breakbeat swing over a bar, beat 2 (the backbeat snare) slightly late: beat 1 lasts 25.21% of the bar",
+           "Frane 2017: median ratio 1.2:1; backbeat delay at beat 2, not at beat 4"),
     Preset("viennese_waltz", "Viennese waltz", Fraction(1), (0, -11, -3),
            "short-long-medium beats (about 1 : 1.4 : 1.3): the second beat comes early",
            "Yang 2022: 34 recordings of The Blue Danube, Viennese orchestras"),
@@ -50,7 +58,115 @@ PRESETS: tuple[Preset, ...] = (
            "Polak 2010: second jembe part, range 53:47 to 58:42"),
 )
 
-BY_NAME = {p.name: p for p in PRESETS}
+BY_NAME = {p.name: p for p in PRESETS}  # (the shipped ones; by_name() has the user's too)
+
+
+# ---------------------------------------------------------------------- the user's presets
+
+def user_path():
+    from ..config import config_dir
+
+    return config_dir() / "groove_presets.json"
+
+
+_cache: dict = {}
+
+
+def user_presets() -> list[Preset]:
+    """The user's saved grooves (a broken entry is left out); read again when the file changed (the page asks
+    often)."""
+    path = user_path()
+    try:
+        stamp = (str(path), path.stat().st_mtime_ns)
+    except OSError:
+        stamp = (str(path), None)
+    if _cache.get("stamp") != stamp:
+        _cache.update(stamp=stamp, presets=_read_user(path))
+    return list(_cache["presets"])
+
+
+def _read_user(path) -> list[Preset]:
+    import json
+    import logging
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        logging.getLogger("ostinato.grooves").warning("groove_presets.json: %s", e)
+        return []
+    out = []
+    for x in data.get("presets", []) if isinstance(data, dict) else []:
+        try:
+            p = Preset(str(x["name"]), str(x["label"]), Fraction(x["step"]), tuple(int(v) for v in x["values"]),
+                       str(x.get("description") or ""), str(x.get("source") or "saved by you"), user=True)
+            p.groove  # (checked: lengths, range)
+            if p.name not in BY_NAME:
+                out.append(p)
+        except (KeyError, TypeError, ValueError, ZeroDivisionError) as e:
+            logging.getLogger("ostinato.grooves").warning("groove_presets.json: %r left out: %s", x, e)
+    return out
+
+
+def all_presets() -> list[Preset]:
+    return [*PRESETS, *user_presets()]
+
+
+def by_name() -> dict[str, Preset]:
+    return {p.name: p for p in all_presets()}
+
+
+def _write_user(presets: list[Preset]) -> None:
+    import json
+
+    path = user_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {"presets": [{"name": p.name, "label": p.label, "step": str(p.step), "values": list(p.values),
+                         "description": p.description, "source": p.source} for p in presets]}
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    tmp.replace(path)
+
+
+def save_user(label: str, groove: Groove, description: str = "") -> Preset:
+    """The groove as a preset of the user's, named `label` (one of the same name is replaced). Its values in 1/64
+    of its step. ValueError for a name a shipped preset has."""
+    import re
+
+    label = " ".join(str(label).split())
+    if not label:
+        raise ValueError("a preset needs a name")
+    name = "user_" + (re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_") or "groove")
+    if name in BY_NAME or any(p.label.lower() == label.lower() for p in PRESETS):
+        raise ValueError(f"{label!r} is the name of a shipped preset")
+    values = tuple(round(v * 64 / groove.res) for v in groove.values)
+    p = Preset(name, label, groove.step, values, description or ("swing: " if is_swing(groove) else "")
+               + " ".join(f"{v * 100 / 64:+.1f}%" for v in values), "saved by you", user=True)
+    p.groove  # (checked)
+    _write_user([*(x for x in user_presets() if x.name != name), p])
+    return p
+
+
+def delete_user(name: str) -> Preset:
+    """Delete a preset of the user's. ValueError for a shipped one or none."""
+    if name in BY_NAME:
+        raise ValueError("the shipped presets cannot be deleted")
+    ps = user_presets()
+    p = next((x for x in ps if x.name == name), None)
+    if p is None:
+        raise ValueError(f"no preset {name!r} of yours")
+    _write_user([x for x in ps if x.name != name])
+    return p
+
+
+def is_swing(groove: Groove | None) -> bool:
+    """A pure swing: an even number of steps, the odd ones (1st, 3rd ...) straight, the even ones all equally late
+    (0: straight, a swing too)."""
+    if groove is None:
+        return True
+    v = groove.values
+    return len(v) % 2 == 0 and all(x == 0 for x in v[0::2]) and len(set(v[1::2])) == 1 and v[1] >= 0
 
 
 def fit(preset: Preset, step: Fraction) -> Groove | None:
@@ -88,7 +204,7 @@ def matching(groove: Groove | None) -> Preset | None:
     """The preset this groove is (on its grid), if any."""
     if groove is None:
         return None
-    for p in PRESETS:
+    for p in all_presets():
         g = fit(p, groove.step)
         if g is not None and g.res == groove.res and list(g.values) == list(groove.values):
             return p

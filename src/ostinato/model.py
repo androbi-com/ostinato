@@ -160,6 +160,38 @@ class Groove:
                 + " ".join(f"{p:+.1f}%" for p in self.percents))
 
 
+FEEL_UNIT = Fraction(1, 256)  # a track's push / lay back, in beats: 1/64 of a sixteenth, as a groove's unit
+FEEL_MAX = 32  # at most half a sixteenth either way (as a groove's range)
+
+
+@dataclass
+class TrackFeel:
+    """How one track sits against the others (both optional; the default changes nothing):
+    - offset: the whole track late (laid back, +) or early (pushed, -), in 1/64 of a sixteenth (FEEL_UNIT beats);
+    - groove: a groove of its own, played instead of the shared one (on its own grid: e.g. a bass that is late on one
+      beat of a two-bar clave cycle only). The track plays it with the offset added."""
+    offset: int = 0
+    groove: "Groove | None" = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.offset, bool) or not isinstance(self.offset, int) or not -FEEL_MAX <= self.offset < FEEL_MAX:
+            raise ValueError(f"a track's push / lay back is a whole number {-FEEL_MAX}..{FEEL_MAX - 1} "
+                             f"(1/64 of a sixteenth), not {self.offset!r}")
+
+    @property
+    def default(self) -> bool:
+        return self.offset == 0 and self.groove is None
+
+    def to_dict(self) -> dict:
+        return {"offset": self.offset, "groove": self.groove.to_dict() if self.groove else None}
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "TrackFeel":
+        if not d:
+            return cls()
+        return cls(int(d.get("offset") or 0), Groove.from_dict(d["groove"]) if d.get("groove") else None)
+
+
 @dataclass
 class GrooveUse:
     """Which tracks play the groove: all of them (only while every track's length fits it), or the

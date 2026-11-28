@@ -270,6 +270,7 @@ def register(mcp, manager) -> None:
                     if s.groove_supported():
                         grid, why = s.groove_grid()
                         g, use, grids = s.groove(), s.groove_use(), s.grids()
+                        timing = s.step_timing()  # (per step: a note's timing, in % of a step; None: no note)
                         groove = {"groove": _groove_json(g), "blocked": why,
                                   "grid": {"steps": grid.steps, "step": float(grid.step), "name": grid.name}
                                   if grid else None,
@@ -278,13 +279,21 @@ def register(mcp, manager) -> None:
                                   "lengths": [{"track": t, "steps": gr.steps if gr else None,
                                                "step": float(gr.step) if gr else None, "name": gr.name if gr else None,
                                                "beats": float(gr.steps * gr.step) if gr else None,
-                                               "fits": bool(g) and g.fits(gr)} for t, gr in grids.items()]}
+                                               "fits": bool(g) and g.fits(gr), "timing": timing.get(t, [])}
+                                              for t, gr in grids.items()]}
                         from .music import grooves as GR
 
-                        groove["preset"] = g.name if g is not None and g.name in GR.BY_NAME else None
+                        presets = s.groove_presets()
+                        names = {p.name for p, _, _ in presets}
+                        groove["preset"] = g.name if g is not None and g.name in names else None
                         groove["presets"] = [{"name": p.name, "label": p.label, "description": p.description,
-                                              "source": p.source, "fits": fits, "compat": compat}
-                                             for p, fits, compat in s.groove_presets()]
+                                              "source": p.source, "fits": fits, "compat": compat, "user": p.user}
+                                             for p, fits, compat in presets]
+                        groove["swing"] = GR.is_swing(g)  # (a pure swing: the swing control works on it)
+                        groove["bypass"] = s.groove_bypassed()  # (every groove off for now, all kept)
+                        groove["feels"] = {str(t): {"offset": f.offset, "groove": _groove_json(f.groove),
+                                                    "swing": GR.is_swing(f.groove)}
+                                           for t, f in s.track_feels().items()}
                     sk = s.shared_key()
                     keys = {"shared": {"root": sk.root, "scale": sk.scale, "name": SC.key_name(sk)},
                             "roots": list(SC.NOTE_NAMES), "scales": list(SC.SCALES)}
@@ -465,7 +474,9 @@ def register(mcp, manager) -> None:
 
     @mcp.custom_route("/api/ui/groove", methods=["POST"])
     async def groove(request: Request):
-        """{"values": [n, ...], "res": 64} (per step, in 1/res of a step), or {"straight": true}: every track's."""
+        """{"values": [n, ...], "res": 64} (per step, in 1/res of a step), {"straight": true}, {"custom": true},
+        {"swing": %}, {"preset": name}, {"save_as": name}, {"delete_preset": name}: the shared groove, or with
+        "track": n that track's own groove (values: [] takes it away)."""
         s, err = session_or_error()
         if err:
             return err
@@ -473,14 +484,27 @@ def register(mcp, manager) -> None:
         try:
             res = int(d.get("res") or 64)
             values = d.get("values")
-            if d.get("straight") and s.groove() is not None:
-                after = await run(s.set_groove_straight)
+            track = int(d["track"]) if d.get("track") is not None else None
+            if "bypass" in d:
+                on = await run(s.set_groove_bypass, bool(d["bypass"]))
+                return JSONResponse({"bypass": on, "text": "grooves off: straight" if on else "grooves on"})
+            if d.get("straight") and s.groove() is not None if track is None else d.get("straight"):
+                after = await run(s.set_groove_straight, "server", track)
                 return JSONResponse({"groove": _groove_json(after), "text": "every step at 0%"})
             if d.get("custom"):
-                after = await run(s.set_groove_custom)
+                after = await run(s.set_groove_custom, "server", track)
                 return JSONResponse({"groove": _groove_json(after), "text": "custom groove"})
+            if d.get("swing") is not None:
+                _, after = await run(s.set_groove_swing, float(d["swing"]), "server", track)
+                return JSONResponse({"groove": _groove_json(after), "text": f"swing {float(d['swing']):g}%"})
+            if d.get("save_as"):
+                after = await run(s.save_groove_preset, str(d["save_as"]), "server", track)
+                return JSONResponse({"groove": _groove_json(after), "text": f"saved as preset {d['save_as']!r}"})
+            if d.get("delete_preset"):
+                label = await run(s.delete_groove_preset, str(d["delete_preset"]))
+                return JSONResponse({"text": f"preset {label!r} deleted"})
             if d.get("preset"):
-                _, after = await run(s.set_groove_preset, str(d["preset"]))
+                _, after = await run(s.set_groove_preset, str(d["preset"]), "server", track)
                 return JSONResponse({"groove": _groove_json(after), "text": "groove preset set"})
             if d.get("straight") or not values:
                 percents = None
@@ -488,10 +512,27 @@ def register(mcp, manager) -> None:
                 percents = [v * 100 / res for v in values]
             else:
                 raise ValueError("values: whole numbers (1/res of a step)")
-            _, after = await run(s.set_groove, percents, res)
-        except (ValueError, RuntimeError) as e:
+            _, after = await run(s.set_groove, percents, res, "server", track)
+        except (ValueError, RuntimeError, TypeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse({"groove": _groove_json(after), "text": "groove set" if after else "straight"})
+
+    @mcp.custom_route("/api/ui/groove/feel", methods=["POST"])
+    async def groove_feel(request: Request):
+        """{"track": n, "offset": n (1/64 of a sixteenth, + laid back, - pushed)} and / or {"track": n, "own": bool}:
+        a track's push / lay back, and whether it has a groove of its own."""
+        s, err = session_or_error()
+        if err:
+            return err
+        d = await body(request)
+        try:
+            t = int(d["track"])
+            offset = int(d["offset"]) if d.get("offset") is not None else None
+            own = bool(d["own"]) if "own" in d else None
+            f = await run(s.set_track_feel, t, offset, own)
+        except (ValueError, RuntimeError, TypeError, KeyError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"feel": f.to_dict(), "text": f"track {t}: feel set"})
 
     @mcp.custom_route("/api/ui/groove/use", methods=["POST"])
     async def groove_use(request: Request):

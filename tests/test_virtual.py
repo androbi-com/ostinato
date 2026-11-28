@@ -682,3 +682,112 @@ def test_groove_preset_compatibility():
     assert GR.compat_text(GR.BY_NAME["viennese_waltz"], GRIDS) == "1/4, length N×3; 1/8, length N×6"
     assert GR.compatible(GR.BY_NAME["jazz_swing_fast"], GRIDS) == [("1/8", 2)]
     assert GR.compatible(GR.BY_NAME["jembe_manjanin"], GRIDS) == [("8T", 3), ("16T", 6)]
+
+
+def test_swing_and_your_own_groove_presets(virtual, cfgdir):
+    """The swing knob: only on a pure swing (straight is one), every second step late, the length kept. A groove
+    saved as a preset of the user's: listed with the others, set again, deleted (the groove stays, custom)."""
+    from ostinato.model import Groove
+    from ostinato.music import grooves as GR
+
+    assert GR.is_swing(None) and GR.is_swing(Groove([0, 6, 0, 6])) and GR.is_swing(Groove([0, 0]))
+    assert not GR.is_swing(Groove([0, 6, 0, 4])) and not GR.is_swing(Groove([3, 6])) and \
+        not GR.is_swing(Groove([0, 6, 0]))
+    s = Session(virtual)
+    for t in (1, 2, 3):
+        s.set_length(t, steps=16)
+    s.write(4, seq(ev(0, 36), kind="drums"), "kick")
+    s.set_groove_swing(9.375)  # (no groove yet: 2 steps)
+    assert s.groove().values == [0, 6]
+    s.set_groove([0, 0, 0, 0])
+    s.set_groove_swing(25)  # (the length stays)
+    assert s.groove().values == [0, 16, 0, 16]
+    s.set_groove([0, 9.375, 0, 9.375, 3.125, 9.375, 0, 9.375])  # (percents: 6/64 and 2/64)
+    with pytest.raises(ValueError, match="not a pure swing"):
+        s.set_groove_swing(10)
+    s.save_groove_preset("My late two")
+    p = GR.by_name()["user_my_late_two"]
+    assert p.user and p.values == (0, 6, 0, 6, 2, 6, 0, 6) and s.groove().name == "user_my_late_two"
+    assert any(x.name == "user_my_late_two" and fits for x, fits, _ in s.groove_presets())
+    s.set_groove_straight()
+    s.set_groove_preset("My late two")  # (by its name, as the user called it)
+    assert s.groove().values == [0, 6, 0, 6, 2, 6, 0, 6]
+    with pytest.raises(ValueError, match="shipped"):
+        s.save_groove_preset("Samba")
+    with pytest.raises(ValueError, match="cannot be deleted"):
+        s.delete_groove_preset("samba")
+    assert s.delete_groove_preset("user_my_late_two") == "My late two"
+    assert "user_my_late_two" not in GR.by_name() and s.groove().name == "" and s.groove().values[4] == 2
+
+
+def test_track_feel_push_and_own_groove(virtual, cfgdir):
+    """Per track: a push / lay back added to whatever it plays, and a groove of its own instead of the shared one
+    (on its grid, e.g. two bars). What the tools read stays without it; on the device it is in the offsets."""
+    from ostinato.model import TrackFeel
+
+    s = Session(virtual)
+    for t in (1, 2, 3):
+        s.set_length(t, steps=32)
+    s.write(4, seq(*[ev(i, 36) for i in range(0, 32, 4)], steps=32, kind="drums"), "kicks")
+    s.write(1, seq(ev(4, 45), ev(12, 50), steps=32), "bass")  # (beats 2 and 4 of bar 1)
+    raw = lambda t: {e.start: e.offset for e in virtual.reader.read(t).events}
+    s.set_groove([0, 9.375])  # (the shared groove: 16th swing; on beats it is 0)
+    assert raw(1) == {F(1): 0, F(3): 0}
+    f = s.set_track_feel(1, offset=-6)  # (pushed: 6/64 of a sixteenth early)
+    assert f == TrackFeel(-6, None) and raw(1) == {F(1): F(-6, 256), F(3): F(-6, 256)}
+    assert s.read(1).events[0].offset == 0  # (read: without it)
+    s.set_track_feel(1, own=True)  # (a copy of the shared groove)
+    assert s.track_feels()[1].groove.values == [0, 6]
+    own = [0] * 32
+    own[12] = 8 * 100 / 64  # (late on beat 4 of the two-side only)
+    s.set_groove(own, track=1)
+    assert raw(1) == {F(1): F(-6, 256), F(3): F(2, 256)}  # (beat 4: +8 own, -6 pushed)
+    assert raw(4)[F(0)] == 0  # (the others: the shared groove)
+    with pytest.raises(ValueError, match="divide 32"):
+        s.set_groove([0, 1, 2], track=1)
+    s2 = Session(virtual)  # (kept)
+    assert s2.track_feels()[1].offset == -6 and s2.track_feels()[1].groove.values[12] == 8
+    s.set_track_feel(1, offset=0, own=False)
+    assert 1 not in s.track_feels() and raw(1) == {F(1): 0, F(3): 0}
+    with pytest.raises(ValueError):
+        s.set_track_feel(1, offset=40)
+
+
+def test_grooves_off_and_on_again(virtual, cfgdir):
+    """Bypass: every track straight for now, the groove and the tracks' feels kept (also edits made meanwhile); off
+    again: as they were. Kept over a restart too."""
+    s = Session(virtual)
+    for t in (1, 2, 3):
+        s.set_length(t, steps=32)
+    s.write(4, seq(*[ev(i, 36) for i in range(0, 32, 4)], steps=32, kind="drums"), "kicks")
+    s.write(1, seq(ev(2, 45), ev(12, 50), steps=32), "bass")
+    raw = lambda t: {e.start: e.offset for e in virtual.reader.read(t).events}
+    s.set_groove([0, 9.375])
+    s.set_track_feel(1, offset=-6)
+    swung = raw(1)
+    assert swung[F(1, 2)] != 0
+    assert s.set_groove_bypass(True) and s.groove_tracks() == []
+    assert set(raw(1).values()) == {0} and set(raw(4).values()) == {0}
+    s.set_track_feel(1, offset=-10)  # (edited while off: kept, not heard)
+    assert set(raw(1).values()) == {0} and s.track_feels()[1].offset == -10
+    assert Session(virtual).groove_bypassed()
+    assert not s.set_groove_bypass(False)
+    assert raw(1)[F(3)] == F(-10, 256) and s.groove().values == [0, 6]
+
+
+def test_step_timing_for_the_groove_view(virtual, cfgdir):
+    """Per step: no note (None), or how far the note is played from the grid in % of a step: the shared groove, a
+    track's own and its push, the notes' own nudges; with the grooves off, only the nudges."""
+    s = Session(virtual)
+    for t in (1, 2, 3):
+        s.set_length(t, steps=16)
+    s.write(1, seq(ev(0, 45), ev(1, 45), ev(2, 47, offset=F(1, 64))), "bass")  # (step 3: its own nudge, +6.25%)
+    s.write(4, seq(ev(1, 36), kind="drums"), "kick")
+    s.set_groove([0, 9.375])  # (every second step late)
+    s.set_track_feel(4, offset=-6)  # (the drums pushed: 6/64 of a sixteenth)
+    t = s.step_timing()
+    assert t[1][:4] == [0.0, 9.4, 6.2, None] and t[1][4:] == [None] * 12
+    assert t[4][1] == round((6 - 6) / 64 * 100, 1) and t[4][0] is None  # (late by the groove, pushed back by the feel)
+    assert t[2] == [None] * 16
+    s.set_groove_bypass(True)
+    assert s.step_timing()[1][:3] == [0.0, 0.0, 6.2]

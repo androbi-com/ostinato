@@ -105,6 +105,11 @@ the closest the measured literature comes to a "funk" preset. Danielsen's analys
 ([Danielsen 2006](#ref-danielsen2006)) is the classic study of funk microrhythm, but it does not give a single
 pattern that could be used as a preset.
 
+**Preset "Breakbeat sixteenth swing with delayed 2"** (1/16 steps, one bar): the same swing, and the backbeat snare
+on beat 2 slightly late. Frane gives beat 1 as **25.21 % of the bar** instead of 25 %, so beat 2 starts 0.21 % of the
+bar late: 0.21 % × 16 sixteenths = 3.36 % of a sixteenth, rounded to `+2` /64 (3.1 %), about 5 ms at 100 BPM. Beat 4
+stays on time, as in the study. A groove moves whole steps, so everything on beat 2 is late, not only the snare.
+
 ## The Viennese waltz: the second beat comes early
 
 Players of Viennese waltzes are famous for not playing three even beats. The second beat comes early and the bar
@@ -148,8 +153,35 @@ drummers changed their sound as well as their timing: laid-back snare strokes we
 between the styles. A sister study ([Câmara et al. 2020b](#ref-camara2020b)) found the same with 21 guitarists and 21
 bassists. The papers describe these offsets in the range of tens of milliseconds.
 
-There is no preset for this yet. It would be a constant offset on one track's groove, for example the snare or the
-bass behind everything else, and the exact figures are in tables this review could not read.
+Ostinato can play this with a **per-track feel** (Groove tab: tick *Per-track feel*; Claude: `ostinato_set_groove` with
+`track` and `offset`): the whole track pushed or laid back, in 1/64 of a sixteenth, added to whatever groove it plays.
+There is no preset with measured figures for it yet: the exact numbers are in tables this review could not read.
+
+## Son and salsa: each instrument its own timing
+
+[Poole (2021)](#ref-poole2021) measured three live son and salsa bands in their *montuno* sections, timing the bass
+and the piano (or guitar) against the **bell**, the rhythm section's anchor, at each metric location of the two-bar
+2:3 son clave cycle. The bass locks tightly to the bell (mean vector r ≈ 0.95), the piano or guitar less so (r ≈
+0.85). Each instrument leans its own way, and some locations stand out: in one band the bass was 38 ms late on beat 4
+of the two-side (the *ponche*) but on time on the three-side; in another the piano was 35 ms early on beat 1 of the
+two-side. The leans differed between the bands, and so did what the musicians said they intended. The timing is
+also interactive: after a tempo change the bass fell behind for a moment, then caught up.
+
+This needs a groove **per instrument**, not one for all: in Ostinato, a track's **own groove** (a two-bar groove of 32
+sixteenths fits the clave cycle), and the bell straight. As an example, the HCD band (Poole's Tables 7 and 8).
+Poole gives the tempi in half notes (cut time; his Figure 9a says "minim bpm"): the HCD band's 100 is **200 quarter
+notes a minute**, a usual salsa tempo, so a sixteenth lasts 75 ms and 1 ms = 64/75 of a sixteenth:
+
+| Metric location (clave cycle) | 1 | 2 | 3 | 4 | 4& | 6 (2 of bar 2) | 6& | 8 | 8& |
+|---|---|---|---|---|---|---|---|---|---|
+| Bass vs bell (ms) | | −6 | | −19 | | −16 | +5 | −9 | |
+| Bass, own groove (/64) | | −5 | | −16 | | −14 | +4 | −8 | |
+| Piano vs bell (ms) | −35 | −20 | −22 | −10 | +15 | −6 | +23 | −22 | +4 |
+| Piano, own groove (/64) | −30 | −17 | −19 | −9 | +13 | −5 | +20 | −19 | +3 |
+
+Positive: later than the bell. Only the locations where both play were measured, so the other steps stay at 0.
+Not modelled: the random spread around these means (standard deviations of 10 to 33 ms), tempo changes between
+sections, and the musicians reacting to each other.
 
 ## Do listeners notice?
 
@@ -167,6 +199,7 @@ stored as a fixed pattern rather than as humanising noise.
 | Jazz swing (medium tempo) | 1/8 | 0, +21 | pianist, 130–140 BPM ([Datseris et al. 2019](#ref-datseris2019)) |
 | Jazz swing (fast tempo) | 1/8 | 0, +16 | pianist, 160–190 BPM ([Datseris et al. 2019](#ref-datseris2019)) |
 | Breakbeat sixteenth swing | 1/16 | 0, +6 | 30 drum breaks ([Frane 2017](#ref-frane2017)) |
+| Breakbeat sixteenth swing with delayed 2 | 1/16 | a bar: 0, +6 repeated, beat 2 (5th sixteenth) +2 | 30 drum breaks ([Frane 2017](#ref-frane2017)) |
 | Viennese waltz | 1/4 (or 1/8) | 0, −11, −3 | 34 *Blue Danube* recordings ([Yang 2022](#ref-yang2022)) |
 | Jembe: Manjanin | 8T | 0, −12, −13 | jembe ensembles, Bamako ([Polak 2010](#ref-polak2010)) |
 | Jembe: Woloso | 1/8 | 0, +10 | jembe ensembles, Bamako ([Polak 2010](#ref-polak2010)) |
@@ -175,6 +208,14 @@ stored as a fixed pattern rather than as humanising noise.
 steps. It never goes onto a grid of the other kind (triplet feels onto binary steps, or the reverse), and never onto
 a step length that would need more than half a step. Every value is rounded to 1/64 of a step: about 2 ms for a
 sixteenth at 120 BPM.
+
+**Swing control and your own presets.** The Groove tab also has a **Swing** slider, a drum machine's swing: every
+second step of the groove late by the same amount, the others on time. It works on a *pure swing* (straight is one:
+**Straight** makes any groove one again) and keeps the groove's length. It shows the delay in % of a step and as a
+drum machine's swing (50 % straight, about 67 % a triplet feel, 75 % the most). **Save as preset…** keeps any groove,
+swung or set step by step, as a preset of yours: in `groove_presets.json` in the setup folder, listed under "Yours"
+and deletable. Claude does the same with `ostinato_set_groove` (`swing`, `save_as`, `delete_preset`). These are not
+measured feels, so they are not in the table above.
 
 ## Open questions
 
@@ -227,6 +268,8 @@ sixteenth at 120 BPM.
 - <a id="ref-nelias2022"></a>Nelias, C., Sturm, E. M., Albrecht, T., Hagmayer, Y., & Geisel, T. (2022). Downbeat
   delays are a key component of swing in jazz. *Communications Physics, 5*, 237.
   https://doi.org/10.1038/s42005-022-00995-z
+- <a id="ref-poole2021"></a>Poole, A. (2021). Groove in Cuban son and salsa performance. *Journal of the Royal
+  Musical Association, 146*(1), 117–145. https://doi.org/10.1017/rma.2021.2
 - <a id="ref-polak2010"></a>Polak, R. (2010). Rhythmic feel as meter: Non-isochronous beat subdivision in jembe
   music from Mali. *Music Theory Online, 16*(4).
   https://mtosmt.org/issues/mto.10.16.4/mto.10.16.4.polak.html
