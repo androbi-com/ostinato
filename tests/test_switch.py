@@ -109,7 +109,7 @@ def test_a_device_is_plugged_in(manager):
     assert "Found FM-1" in call(m, "ostinato_connect")
     assert m.backend_cls is SloopBackend and m.status()["hardware"] == [] and proc.poll() is not None
     assert {"ostinato_parameters", "ostinato_generative_mode", "ostinato_link_info"} <= tools(m)
-    assert "ostinato_set_key" not in tools(m)
+    assert "ostinato_set_key" in tools(m)  # (Ostinato's keys, kept in step with the FM-1's)
     # the log goes on, the old session's threads end
     assert m.session.version > 0 and any("Virtual device" in e.text for e in m.session.events_since(0))
     assert session.engine._closed.is_set()

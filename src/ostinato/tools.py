@@ -21,6 +21,7 @@ The device server's own tools (ostinato_status, ostinato_connect, ostinato_disco
 from __future__ import annotations
 
 import json
+import logging
 import time
 from fractions import Fraction
 from pathlib import Path
@@ -34,6 +35,8 @@ from .music import meter as MT
 from .music import notes_io as NIO
 from .music import scales as SC
 from .music import views as V
+
+log = logging.getLogger("ostinato.tools")
 
 RO = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
@@ -256,12 +259,13 @@ def register(mcp, session) -> list[str]:
             return (await _run(line, track)) + f" (was {before})."
 
     # ------------------------------------------------------------------ keys
-    if b.keys is not None and b.reader is not None:
+    if b.reader is not None:
         @tool(RO)
         async def ostinato_scales(track: int | None = None, list_scales: bool = False) -> str:
-            """The key and scale of the tracks as the device has them (the scale's notes spelled, the device's own
-            settings such as quantise or chord mode), and which notes of the pattern fall outside the scale.
-            track: one, or omit for all. list_scales: also every scale the device offers, with its notes."""
+            """The key and scale of the tracks (the scale's notes spelled; whether a track follows the shared key or
+            has its own; a device's own settings such as quantise or chord mode), and which notes of the pattern fall
+            outside the scale. track: one, or omit for all. list_scales: also every scale there is, with its notes
+            (on a device with keys of its own: those it offers)."""
             if (e := ready(track)):
                 return e
 
@@ -274,8 +278,10 @@ def register(mcp, session) -> list[str]:
                 key = session.key(t)
                 if key is not None:
                     lines.append(f"  Key: {SC.key_name(key)}" + (f" ({key.note})" if key.note else "")
-                                 + ("" if key.scale == "chromatic" else f": {SC.scale_notes(key)}"))
-                lines += ["  " + x for x in b.keys.describe(t).splitlines()]
+                                 + ("" if key.scale == "chromatic" else f": {SC.scale_notes(key)}")
+                                 + (" (the shared key)" if session.follows_shared(t) else " (its own)"))
+                if b.keys is not None:
+                    lines += ["  " + x for x in b.keys.describe(t).splitlines()]
                 used = sorted({n.pitch for e in seq.sounding() for n in e.notes})
                 if used:
                     nm = SC.namer(key)
@@ -290,19 +296,40 @@ def register(mcp, session) -> list[str]:
                 return "\n".join(lines)
 
             tracks = [track] if track else [x.track for x in session.tracks()]
-            text = "\n\n".join([await _run(one, t) for t in tracks])
+            text = f"Shared key: {SC.key_name(session.shared_key())}\n\n" + \
+                "\n\n".join([await _run(one, t) for t in tracks])
             if list_scales:
-                k0 = session.key(track or 1)
+                k0 = session.key(track) if track else session.shared_key()
                 root = k0.root if k0 else 0
-                rows = [f"Scales the device offers, notes from {SC.NOTE_NAMES[root]}:"]
+                offered = b.keys.offered_scales() if b.keys is not None else [(n, n) for n in SC.SCALES]
+                rows = [f"Scales{' the device offers' if b.keys is not None else ''}, notes from "
+                        f"{SC.NOTE_NAMES[root]}:"]
                 from .model import Key
 
-                for code, generic in b.keys.offered_scales():
+                for code, generic in offered:
                     k = Key(root, generic)
                     rows.append(f"  {code:<6} {generic:<26} {SC.intervals_text(SC.mask_of(generic)):<16} "
                                 f"{SC.scale_notes(k)}")
                 text += "\n\n" + "\n".join(rows)
             return text
+
+        @tool(WRITE)
+        async def ostinato_set_key(root: str | None = None, scale: str | None = None, track: int | None = None,
+                                   shared: bool = False) -> str:
+            """Set a key: the algorithms keep to it and staffs get its key signature; notes already there do not
+            change. Without track: the shared key, which every melodic track follows unless it has its own. With a
+            track: that track's own key, or shared=true to make it follow the shared key again.
+            root: "C", "F#", "Bb"...; scale: "major", "natural minor", "dorian"... ("chromatic": no key); either one
+            alone keeps the other. A device with keys of its own (the FM-1) gets them too."""
+            if (e := ready(track)):
+                return e
+            if root is None and scale is None and not shared:
+                return "Give a root and / or a scale (or, for a track, shared=true)."
+            try:
+                what, notes = await _run(session.set_key, track, root, scale, shared)
+            except ValueError as ex:
+                return f"Not changed: {ex}"
+            return what[0].upper() + what[1:] + "." + "".join(f" Note: {n}." for n in notes)
 
     # ------------------------------------------------------------------ parameters
     if b.parameters is not None:
@@ -880,11 +907,21 @@ def register(mcp, session) -> list[str]:
 
 
 def status_lines(session) -> str:
-    """Generic additions to ostinato_status: what the session runs (generative mode)."""
+    """Generic additions to ostinato_status: the keys, what the session runs (generative mode)."""
+    from . import keys as KY
+
+    text = ""
+    try:
+        melodic = session._melodic()
+        if melodic:
+            own = [f"track {t} {KY.text(session.keys.of(t))}" for t in melodic if not session.follows_shared(t)]
+            text = f"\nKey: {KY.text(session.keys.shared)}" + (f" (own keys: {', '.join(own)})" if own else "")
+    except Exception as e:  # (not read yet)
+        log.debug("keys: %s", e)
     eng = session.engine
     if not eng or not eng.armed:
-        return ""
-    text = "\n\nGenerative mode: " + "; ".join(
+        return text
+    text += "\n\nGenerative mode: " + "; ".join(
         f"track {a.track} {a.algorithm} on {a.source} ({a.runs} runs, {a.depth} undoable)"
         + (f", last: {'; '.join(a.last)}" if a.last else "") for a in eng.armed.values())
     if eng.errors:

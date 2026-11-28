@@ -58,7 +58,11 @@ class SequenceWriter(Protocol):
 
 
 class KeyInfo(Protocol):
-    def key(self, track: int) -> Key | None: ...
+    """A device with keys of its own (the session keeps Ostinato's keys in step with them; a device without keys
+    has no `keys` capability: Ostinato's keys are used as they are)."""
+    params: set[str]  # the labels of its parameters that change a key (their changes are taken over)
+    def key(self, track: int) -> Key | None: ...  # the device's key of the track
+    def set_key(self, track: int, key: Key) -> str | None: ...  # Ostinato's key onto it; -> what it could not take
     def describe(self, track: int) -> str: ...  # the device's own key settings, in words
     def offered_scales(self) -> list[tuple[str, str]]: ...  # (device name, generic scale name) it can be set to
 

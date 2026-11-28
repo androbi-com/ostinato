@@ -160,7 +160,8 @@ def build(session, name: str, note: str | None, exact: bool) -> tuple[dict, list
             "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "device": {"backend": b.name, "title": b.title, "firmware": st.get("firmware")},
             "tempo": session.tempo(), "tracks": tracks, "backend": backend_data, "exact": ex,
-            "groove": session.groove_state() if session.groove_supported() else None}
+            "groove": session.groove_state() if session.groove_supported() else None,
+            "keys": session.keys.to_dict()}
     return data, warnings
 
 

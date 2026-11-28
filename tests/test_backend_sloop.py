@@ -318,3 +318,29 @@ def test_play_stop_toggle(sloop):
     assert wait_for(lambda: b.transport.playing() is True)
     assert any(e.kind == "transport" and e.detail["playing"] for e in b.dev.state.events)
     assert b.transport.set_playing("stop") is False
+
+
+def test_keys_follow_the_fm1(sloop):
+    """The FM-1's keys win when it is read and when they are changed on it; a key set in Ostinato is written to it."""
+    from ostinato.session import Session
+
+    b, sim = sloop
+    st = b.dev.state
+    rid, sid = st.param_id("ROOT"), st.param_id("SCL")
+    names = st.pdesc[sid].names
+    s = Session(b)
+    assert s.shared_key().scale == "chromatic" and all(s.follows_shared(t) for t in (1, 2, 3))  # (the FM-1's)
+    s.set_key(None, "D", "dorian")
+    assert [(sim.tracks[t]["p"][rid], names[sim.tracks[t]["p"][sid]]) for t in range(3)] == [(2, "DOR")] * 3
+    what, notes = s.set_key(2, "E", "major pentatonic")
+    assert not notes and (sim.tracks[1]["p"][rid], names[sim.tracks[1]["p"][sid]]) == (4, "PEN")
+    assert names[sim.tracks[0]["p"][sid]] == "DOR"  # (the others keep the shared key)
+    sim.user_select_track(2)  # (on the FM-1: track 3 to natural minor)
+    assert wait_for(lambda: b.dev._device_sel == 2)
+    sim.user_turn_knob(sid, names.index("MIN"))
+    assert wait_for(lambda: s.key(3).scale == "natural minor")
+    assert not s.follows_shared(3) and s.follows_shared(1) and s.key(3).root == 2
+    sim.user_turn_knob(sid, names.index("DOR"))  # (back to the shared key's: it follows it again)
+    assert wait_for(lambda: s.follows_shared(3))
+    s2 = Session(b)  # (read again: the FM-1's keys, the most common one shared)
+    assert (s2.shared_key().root, s2.shared_key().scale) == (2, "dorian") and not s2.follows_shared(2)

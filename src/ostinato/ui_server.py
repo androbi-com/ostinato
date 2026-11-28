@@ -250,6 +250,8 @@ def register(mcp, manager) -> None:
                         tracks.append({"track": t.track, "name": t.name, "kind": t.kind, "instrument": t.instrument,
                                        "sound_fixed": fixed(t.track) if fixed else None,
                                        "key": SC.key_name(k) if k and k.scale != "chromatic" else None,
+                                       "key_own": None if t.kind == "drums" or s.follows_shared(t.track)
+                                       else {"root": k.root % 12, "scale": k.scale},
                                        "undo": s.undo_depth(t.track),
                                        "muted": s.track_muted(t.track) if s.backend.mixer else None,
                                        "level": _mix_json(s.track_level(t.track)) if s.backend.mixer else None,
@@ -283,7 +285,10 @@ def register(mcp, manager) -> None:
                         groove["presets"] = [{"name": p.name, "label": p.label, "description": p.description,
                                               "source": p.source, "fits": fits, "compat": compat}
                                              for p, fits, compat in s.groove_presets()]
-                    return {"tracks": tracks, "groove": groove, "armed": armed, "algorithms": algos, "controls": ctrls,
+                    sk = s.shared_key()
+                    keys = {"shared": {"root": sk.root, "scale": sk.scale, "name": SC.key_name(sk)},
+                            "roots": list(SC.NOTE_NAMES), "scales": list(SC.SCALES)}
+                    return {"tracks": tracks, "keys": keys, "groove": groove, "armed": armed, "algorithms": algos, "controls": ctrls,
                             "tempo": s.tempo(), "tempo_note": s.tempo_note(),
                             "tempo_range": {"min": r[0], "max": r[1], "step": r[2]} if r else None}
                 out.update(await run(collect))
@@ -533,6 +538,22 @@ def register(mcp, manager) -> None:
         return JSONResponse({"output": out})
 
     @mcp.custom_route("/api/ui/key", methods=["POST"])
+    async def key(request: Request):
+        """{"root": "D", "scale": "dorian"}: the shared key; with "track": n, that track's own key, or
+        "shared": true for it to follow the shared key again."""
+        s, err = session_or_error()
+        if err:
+            return err
+        d = await body(request)
+        try:
+            t = d.get("track")
+            if t is not None:
+                t = int(t)
+            what, notes = await run(s.set_key, t, d.get("root"), d.get("scale"), bool(d.get("shared")))
+        except (ValueError, TypeError, OSError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"text": what + "".join(f" ({n})" for n in notes)})
+
     @mcp.custom_route("/api/ui/track/{track}/signature", methods=["POST"])
     async def signature(request: Request):
         """{"signature": "auto" | "6/8" ...}"""

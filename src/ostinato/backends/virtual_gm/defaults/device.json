@@ -2,10 +2,6 @@
   "_doc": "The virtual device (no hardware: General MIDI sounds of this computer, or an external instrument such as a DAW, a sampler or a synth). Keys starting with _ are comments.",
   "output": "auto",
   "_output": "The MIDI output it plays on. auto: a General MIDI synth of this computer (on Windows the Microsoft GS Wavetable Synth); none: silent; or a port (e.g. loopMIDI to a DAW). Used from the next start of the playback.",
-  "root": "C",
-  "_root": "The key's root note.",
-  "scale": "major",
-  "_scale": "The key's scale: the algorithms stay in it, staffs get its key signature. chromatic: no key.",
   "sound": "general midi",
   "_sound": "general midi: sounds chosen here, sent as program changes, the drums on channel 10. external: notes only, on the channels below; the sounds are chosen on the instrument (a DAW's tracks, an MPC's programs...).",
   "channels": {
@@ -80,8 +76,6 @@
   "_ui": {
     "choices": {
       "output": ["auto", "none"],
-      "root": ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"],
-      "scale": ["major", "chromatic"],
       "sound": ["general midi", "external"],
       "clock": ["internal", "external"],
       "clock_input": [""]

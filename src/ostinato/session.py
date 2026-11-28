@@ -3,7 +3,9 @@
 - reading and writing sequences through the backend's capabilities, with undo: before each write the track's current
   Sequence is kept (up to 30 a track), and undo writes it back: any backend that can write gets undo;
 - the change log: the device's own notices (changes capability) and this session's writes, generative runs ...;
-- the generative engine (ostinato.generative.engine), when the backend can write.
+- the generative engine (ostinato.generative.engine), when the backend can write;
+- the keys of the tracks (ostinato.keys), kept in step with a device that has keys of its own (its keys win when it
+  is read or changed there; a key changed here is written to it).
 """
 from __future__ import annotations
 
@@ -105,6 +107,11 @@ class Session:
         # a saved state read from its file (ostinato.states.SavedState)
         self.loaded = previous.loaded if previous is not None else None
         self._signatures = self._load_signatures()  # track -> its fixed time signature (the others: auto)
+        from .keys import KeyStore
+
+        self.keys = KeyStore()
+        if backend.keys is not None and not backend.connection.not_ready():
+            self.take_device_keys()  # (the device's keys win)
         self._load_grooves()  # the groove (Ostinato's: written into the tracks as timing offsets)
         self.engine = None
         if backend.reader is not None and backend.writer is not None:
@@ -125,6 +132,16 @@ class Session:
 
     def _on_device(self, ev: DeviceEvent) -> None:
         self.log(ev.kind, ev.track, ev.text, ev.detail, source="device")
+        if self.backend.keys is None:
+            return
+        try:  # (a device's own keys: theirs win)
+            params = getattr(self.backend.keys, "params", ())  # (the device's parameters that change its keys)
+            if ev.kind == "parameter" and ev.track and (ev.detail or {}).get("label") in params:
+                self.take_device_keys([ev.track])
+            elif ev.kind == "reload" or (ev.kind == "connection" and ev.text == "everything read"):
+                self.take_device_keys()
+        except Exception:
+            log.exception("the device's keys")
 
     def events_since(self, version: int) -> list[LogEntry]:
         with self._log_lock:
@@ -266,18 +283,98 @@ class Session:
             report = self.write(track, new, f"length {n} steps of {name}", source=source)
         return report, removed
 
+    # ---------------------------------------------------------- keys
+    def _melodic(self) -> list[int]:
+        return [t.track for t in self.tracks() if t.kind != "drums"]
+
     def key(self, track: int) -> Key | None:
-        return self.backend.keys.key(track) if self.backend.keys else None
+        """The track's key (None: drums). Where the device has the same key, as it says it (e.g. how CHORD mode
+        made it natural minor)."""
+        if track not in self._melodic():
+            return None
+        k = self.keys.key(track)
+        dk = self.backend.keys.key(track) if self.backend.keys else None
+        if dk is not None and (dk.root % 12, dk.scale) == (k.root, k.scale):
+            return dk
+        return k
 
     def all_keys(self) -> dict[int, Key]:
-        if not self.backend.keys:
-            return {}
-        out = {}
-        for t in self.tracks():
-            k = self.backend.keys.key(t.track)
+        return {t: self.key(t) for t in self._melodic()}
+
+    def shared_key(self) -> Key:
+        return Key(*self.keys.shared)
+
+    def follows_shared(self, track: int) -> bool:
+        return self.keys.follows(track)
+
+    def set_key(self, track: int | None, root=None, scale: str | None = None, shared: bool = False,
+                source: str = "server") -> tuple[str, list[str]]:
+        """track None: the shared key (root, scale), for every track that follows it. A track: its own key (root,
+        scale; one of them alone keeps the other), or shared=True: it follows the shared key again. A device with
+        keys gets them. -> (what the keys are now, notes: what the device could not take)."""
+        from . import keys as KY
+
+        if track is not None and track not in self._melodic():
+            self.track_info(track)
+            raise ValueError(f"track {track} is a drum track: it has no key")
+        cur = self.keys.shared if track is None else self.keys.of(track)
+        with self._lock:
+            if track is None:
+                k = KY.parse(cur[0] if root is None else root, cur[1] if scale is None else scale)
+                changed = self.keys.set_shared(k)
+                affected = [t for t in self._melodic() if self.keys.follows(t)]
+                what = f"shared key {KY.text(k)}"
+            elif shared:
+                changed = self.keys.set_own(track, None)
+                affected = [track]
+                what = f"track {track} follows the shared key ({KY.text(self.keys.shared)})"
+            else:
+                k = KY.parse(cur[0] if root is None else root, cur[1] if scale is None else scale)
+                changed = self.keys.set_own(track, k)
+                affected = [track]
+                what = f"track {track}: {KY.text(k)}"
+            notes = self._push_keys(affected) if changed else []
+        if changed:
+            self.log("key", track, what, source=source)
+        return what, notes
+
+    def set_key_text(self) -> str:
+        """The keys in words: the shared one, and the tracks' own."""
+        from . import keys as KY
+
+        own = [f"track {t} {KY.text(self.keys.of(t))}" for t in self._melodic() if not self.keys.follows(t)]
+        return f"shared {KY.text(self.keys.shared)}" + (f", own: {', '.join(own)}" if own else "")
+
+    def _push_keys(self, tracks: list[int]) -> list[str]:
+        """Ostinato's keys onto a device that has keys. -> what it could not take."""
+        put = getattr(self.backend.keys, "set_key", None)
+        if put is None:
+            return []
+        notes = []
+        for t in tracks:
+            try:
+                n = put(t, self.keys.key(t))
+            except (ValueError, RuntimeError) as e:
+                n = f"not written to the device: {e}"
+            if n:
+                notes.append(f"track {t}: {n}")
+        return notes
+
+    def take_device_keys(self, tracks: list[int] | None = None) -> bool:
+        """The keys of a device that has its own (all its melodic tracks, or these): they win. -> changed."""
+        if self.backend.keys is None:
+            return False
+        got = {}
+        for t in (tracks or self._melodic()):
+            k = self.backend.keys.key(t)
             if k is not None:
-                out[t.track] = k
-        return out
+                got[t] = (k.root % 12, k.scale)
+        if not got:
+            return False
+        changed = self.keys.take(got) if tracks is None else any([self.keys.take_one(t, k) for t, k in got.items()])
+        if changed:
+            self.log("key", None if tracks is None else tracks[0], "keys from the device", source="device")
+        return changed
 
     def instrument(self, track: int) -> str | None:
         return self.backend.instruments.instrument(track) if self.backend.instruments else None
@@ -954,6 +1051,12 @@ class Session:
                     if foreign and "globals" in parts and s.data.get("tempo") and self.tempo_range():
                         _, now = self.set_tempo(s.data["tempo"])
                         out.append(f"tempo {now:g} BPM")
+            if not exact and "globals" in (parts or ()) and s.data.get("keys"):  # (Ostinato's keys; onto a device that has keys)
+                try:
+                    self.keys.from_dict(s.data["keys"])
+                    out.append("keys: " + "; ".join([self.set_key_text()] + self._push_keys(self._melodic())))
+                except (ValueError, KeyError, TypeError) as e:
+                    out.append(f"keys not set: {e}")
             sg = s.data.get("groove") or {}
             if self.groove_supported():
                 rendered = {int(k): Groove.from_dict(v) if v else None for k, v in (sg.get("rendered") or {}).items()}

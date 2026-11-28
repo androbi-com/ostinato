@@ -114,6 +114,10 @@ input[type="range"] { accent-color: var(--accent); width: 160px; vertical-align:
 select.track-title.sound { max-width: 260px; font: inherit; font-weight: 600; }
 .tag { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--grid); color: var(--muted); }
 .tag.key { color: var(--ink); }
+.shared-key { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; font-size: 13px; }
+.shared-key .hint { color: var(--muted); font-size: 12px; }
+.track-key { display: inline-flex; align-items: center; gap: 4px; }
+.track-key select, .shared-key select { padding: 3px 6px; font-size: 13px; width: auto; min-width: 0; }
 .track-head .spacer { flex: 1; }
 .pattern { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 13px; }
 .pattern input[type="number"] { width: 4.2em; padding: 3px 6px; font-size: 13px; }

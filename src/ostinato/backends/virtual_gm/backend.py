@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 from ...config import backend_dir
 from ...midi import Transport
-from ...model import (DeviceEvent, Event, Grid, Key, MixValue, Sequence, TrackInfo, WriteLimits, WriteReport)
+from ...model import (DeviceEvent, Event, Grid, MixValue, Sequence, TrackInfo, WriteLimits, WriteReport)
 from ...setup import Setup
 from ...states import same_notes, seq_from_dict, seq_to_dict
 from ..base import Backend
@@ -43,16 +43,6 @@ class DeviceSetup(Setup):
     @classmethod
     def check(cls, cfg: dict, notes: list[str]) -> dict:
         cfg["output"] = cfg["output"].strip() or "auto"
-        root = cfg["root"].strip()
-        flats = {"DB": "C#", "EB": "D#", "GB": "F#", "AB": "G#", "BB": "A#"}
-        root = flats.get(root.upper(), root.upper())
-        if root not in SC.NOTE_NAMES:
-            notes.append(f"root: not a note ({cfg['root']}), using C")
-            root = "C"
-        cfg["root"] = root
-        if cfg["scale"] not in SC.SCALES:
-            notes.append(f"scale: not one of {', '.join(SC.SCALES)}; using major")
-            cfg["scale"] = "major"
         for k, ok in (("sound", ("general midi", "external")), ("clock", ("internal", "external"))):
             if cfg[k] not in ok:
                 notes.append(f"{k}: one of {', '.join(ok)}; using {ok[0]}")
@@ -120,7 +110,6 @@ class DeviceSetup(Setup):
         choices = d["schema"]["_ui"]["choices"]
         choices["output"] = list(dict.fromkeys(["auto", "none", *ports, d["values"]["output"]]))
         choices["clock_input"] = list(dict.fromkeys(["", *ins, d["values"]["clock_input"]]))
-        choices["scale"] = list(SC.SCALES)
         ui = d["schema"]["_ui"]
         ui["presets"] = {"drum_keys": {name: {"keys": DM.as_setting(p["keys"]),
                                               "labels": {str(n): x for n, x in p["labels"].items()},
@@ -499,25 +488,6 @@ class _Writer(_Part):
         return rep
 
 
-class _Keys(_Part):
-    """One key for the three melodic tracks, from the settings."""
-
-    def key(self, track: int) -> Key | None:
-        if track == DRUMS:
-            return None
-        c = DeviceSetup.load_config().values
-        return Key(SC.NOTE_NAMES.index(c["root"]), c["scale"], source=c["scale"])
-
-    def describe(self, track: int) -> str:
-        k = self.key(track)
-        if k is None:
-            return "drums: no key settings"
-        return ("No key set (chromatic): ostinato_set_key, or the page's settings" if k.scale == "chromatic" else
-                "The virtual device's key, for tracks 1-3 (ostinato_set_key, or the page's settings)")
-
-    def offered_scales(self) -> list[tuple[str, str]]:
-        return [(n, n) for n in SC.SCALES]
-
 
 class _Instruments(_Part):
     def instrument(self, track: int) -> str | None:
@@ -696,7 +666,6 @@ steps), a step holds up to 4 notes started together. Its patterns are kept on th
         self.tracks = _Tracks(d)
         self.reader = _Reader(d)
         self.writer = _Writer(d)
-        self.keys = _Keys(d)
         self.instruments = _Instruments(d)
         self.sounds = _Sounds(d)
         self.mixer = _Mixer(d)
@@ -735,24 +704,6 @@ steps), a step holds up to 4 notes started together. Its patterns are kept on th
 
         backend = self
 
-        async def ostinato_set_key(root: str, scale: str = "major") -> str:
-            """Set the virtual device's key (its three melodic tracks share it): the algorithms stay in it and staffs
-            get its key signature; notes already there do not change. root: "C", "F#", "Bb"...; scale: "major",
-            "natural minor", "dorian"... (ostinato_scales with list_scales lists them), "chromatic" for no key."""
-            e = backend.connection.not_ready()
-            if e:
-                return e
-
-            def save():
-                conf = DeviceSetup.load_config().values
-                conf = DeviceSetup.save({**conf, "root": root, "scale": scale.strip().lower()})
-                backend.dev.emit(DeviceEvent("parameter", None, "key set"))
-                return conf
-            conf = await anyio.to_thread.run_sync(save)
-            k = backend.keys.key(1)
-            text = "No key (chromatic)." if k.scale == "chromatic" else f"Key: {SC.key_name(k)} ({SC.scale_notes(k)})."
-            return text + "".join(f" Note: {n}." for n in conf.notes)
-
         async def ostinato_drum_map(preset: str | None = None, assign: dict[str, str] | None = None) -> str:
             """The virtual device's drum keys for an external sound (a DAW's drum rack or sampler, an MPC): which drum
             voice of the drum track each key (MIDI note) of the instrument plays. Without arguments: the map.
@@ -772,9 +723,7 @@ steps), a step holds up to 4 notes started together. Its patterns are kept on th
             except ValueError as e:
                 return f"Not changed: {e}"
 
-        return [(ostinato_set_key, {"name": "ostinato_set_key", "annotations": ToolAnnotations(
-            readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)}),
-                (ostinato_drum_map, {"name": "ostinato_drum_map", "annotations": ToolAnnotations(
+        return [(ostinato_drum_map, {"name": "ostinato_drum_map", "annotations": ToolAnnotations(
             readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)})]
 
     def setup_changed(self, cls) -> None:

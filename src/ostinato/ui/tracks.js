@@ -27,7 +27,57 @@ export function Tracks() {
           <button class="primary" onClick=${() => act("/api/ui/virtual", {}, "Virtual device")}>Use the virtual device</button>`}
       </div>`;
   }
-  return st.tracks.map(t => html`<${TrackCard} key=${t.track} t=${t} st=${st} />`);
+  return html`
+    ${st.keys && st.tracks.some(t => t.kind !== "drums") && html`<${SharedKey} keys=${st.keys} />`}
+    ${st.tracks.map(t => html`<${TrackCard} key=${t.track} t=${t} st=${st} />`)}`;
+}
+
+// ---------------------------------------------------------------- keys
+// a root and a scale, as two selects; onChange(root, scale) with the one changed
+function KeyFields({ keys, root, scale, label, onChange }) {
+  return html`
+    <select class="key-root" value=${String(root)} aria-label=${`${label}: root`} title=${`${label}: root note`}
+      onChange=${e => onChange(Number(e.target.value), null)}>
+      ${keys.roots.map((r, i) => html`<option key=${r} value=${String(i)}>${r}</option>`)}</select>
+    <select class="key-scale" value=${scale} aria-label=${`${label}: scale`} title=${`${label}: scale (chromatic: no key)`}
+      onChange=${e => onChange(null, e.target.value)}>
+      ${keys.scales.map(x => html`<option key=${x} value=${x}>${x}</option>`)}</select>`;
+}
+
+// the shared key: every melodic track follows it unless it has its own
+function SharedKey({ keys }) {
+  const k = keys.shared;
+  const [cur, , commit] = usePending(`${k.root}|${k.scale}`, v => {
+    const [root, scale] = v.split("|");
+    return act("/api/ui/key", { root: Number(root), scale }, "Key");
+  });
+  const [root, scale] = cur.split("|");
+  return html`
+    <div class="shared-key">
+      <span class="mix-label">Key</span>
+      <${KeyFields} keys=${keys} root=${root} scale=${scale} label="Shared key"
+        onChange=${(r, s) => commit(`${r ?? root}|${s ?? scale}`)} />
+      <span class="hint">the tracks' key, unless a track has its own: the algorithms keep to it, staffs show it</span>
+    </div>`;
+}
+
+// a melodic track's key: the shared one, or its own
+function TrackKey({ t, keys }) {
+  const own = t.key_own;
+  const post = (body, label) => act("/api/ui/key", { track: t.track, ...body }, label);
+  const [mode, , commitMode] = usePending(own ? "own" : "shared", v => v === "shared"
+    ? post({ shared: true }, "Shared key")
+    : post({ root: keys.shared.root, scale: keys.shared.scale }, "Own key"));
+  return html`
+    <span class="track-key">
+      <select class="key-mode" value=${mode} aria-label=${`Key of track ${t.track}`}
+        title="The shared key (set above the tracks), or a key of this track's own"
+        onChange=${e => commitMode(e.target.value)}>
+        <option value="shared">${`key: ${keys.shared.scale === "chromatic" ? "none" : keys.shared.name} (shared)`}</option>
+        <option value="own">own key</option></select>
+      ${own && mode === "own" && html`<${KeyFields} keys=${keys} root=${own.root} scale=${own.scale}
+        label=${`Key of track ${t.track}`} onChange=${(r, s) => post(r !== null ? { root: r } : { scale: s }, "Key")} />`}
+    </span>`;
 }
 
 // one track: its head (sound, tags, view buttons) and its body (actions, notes)
@@ -51,7 +101,8 @@ function TrackCard({ t, st }) {
         ${can("sounds") && !t.sound_fixed ? html`<${SoundSelect} t=${t} />`
           : html`<span class="track-title" title=${t.sound_fixed || null}>${t.instrument || t.name}</span>`}
         <span class="tag">${t.kind}</span>
-        ${t.key && html`<span class="tag key">${t.key}</span>`}
+        ${t.kind !== "drums" && st.keys ? html`<${TrackKey} t=${t} keys=${st.keys} />`
+          : t.key && html`<span class="tag key">${t.key}</span>`}
         ${known && html`<${Pattern} t=${t} st=${st} data=${data} />`}
         ${t.muted && html`<span class="tag">MUTED</span>`}
         <span class="spacer"></span>

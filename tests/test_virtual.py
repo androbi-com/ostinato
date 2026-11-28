@@ -324,18 +324,40 @@ def test_write_read_undo(virtual):
     assert g["written"] and s.read(2).events
 
 
-def test_key_is_a_setting(virtual):
+def test_keys_are_ostinatos(virtual, cfgdir):
+    """One shared key, a track of its own; kept by Ostinato (keys.json), not by the device."""
     s = Session(virtual)
+    assert virtual.keys is None and "keys" not in virtual.capabilities()
     assert (s.key(1).root, s.key(1).scale) == (0, "major") and s.key(4) is None
     assert "major" in s.engine.run_once(1, "random_initializer")["scale"]
     assert all(p % 12 in (0, 2, 4, 5, 7, 9, 11) for e in s.read(1).events for p in e.pitches)
-    DeviceSetup.save({"output": "none", "root": "Bb", "scale": "dorian"})
-    assert (s.key(2).root, s.key(2).scale) == (10, "dorian")
-    r = s.engine.run_once(3, "random_initializer")
-    assert "dorian" in r["scale"]
-    assert "not a note" in DeviceSetup.save({"output": "none", "root": "H", "scale": "major"}).notes[0]
-    d = DeviceSetup.describe()
-    assert {"auto", "none"} <= set(d["schema"]["_ui"]["choices"]["output"]) and "dorian" in d["schema"]["_ui"]["choices"]["scale"]
+    s.set_key(None, "Bb", "dorian")
+    assert (s.key(2).root, s.key(2).scale) == (10, "dorian") and s.follows_shared(2)
+    assert "dorian" in s.engine.run_once(3, "random_initializer")["scale"]
+    s.set_key(3, scale="lydian")  # (its own: the root stays)
+    assert (s.key(3).root, s.key(3).scale) == (10, "lydian") and not s.follows_shared(3)
+    s.set_key(None, "D")  # (the shared key's root: track 3 keeps its own)
+    assert (s.key(1).root, s.key(1).scale, s.key(3).root) == (2, "dorian", 10)
+    assert "own: track 3" in s.set_key_text()
+    with pytest.raises(ValueError, match="not a root"):
+        s.set_key(None, "H")
+    with pytest.raises(ValueError, match="drum track"):
+        s.set_key(4, "C")
+    assert (Session(virtual).key(3).scale, Session(virtual).key(1).root) == ("lydian", 2)  # (kept)
+    s.set_key(3, shared=True)
+    assert s.follows_shared(3) and s.key(3).scale == "dorian"
+    assert "scale" not in DeviceSetup.describe()["schema"]
+
+
+def test_key_of_older_settings(cfgdir):
+    """The key older versions kept in the virtual device's settings becomes the shared key (and leaves them)."""
+    from ostinato.keys import KeyStore
+
+    (cfgdir / "virtual_gm").mkdir()
+    (cfgdir / "virtual_gm" / "device.json").write_text('{"output": "none", "root": "A", "scale": "natural minor"}')
+    assert KeyStore().shared == (9, "natural minor")
+    assert "root" not in json.loads((cfgdir / "virtual_gm" / "device.json").read_text())
+    assert not DeviceSetup.load_config().notes
 
 
 def test_states(virtual):
@@ -343,15 +365,18 @@ def test_states(virtual):
     s.write(1, seq(ev(0, 60, accent=True), ev(3, Note(62, 90, "ghost", 2))), "a")
     s.set_sound(1, "Flute")
     s.set_tempo(99)
+    s.set_key(2, "E", "phrygian")
     s.save_state("sketch")
     s.clear(1)
     s.set_sound(1, "Oboe")
     s.set_tempo(150)
+    s.set_key(2, shared=True)
     s.load_state("sketch")
     assert "notes differ" in "\n".join(s.compare_state())
     s.apply_state()
     assert [x for x in s.compare_state() if not x.endswith("as saved")] == []
     assert s.instrument(1) == "Flute" and s.tempo() == 99 and s.read(1).events[0].accent
+    assert (s.key(2).root, s.key(2).scale) == (4, "phrygian")  # (the keys go with the globals)
     with pytest.raises(ValueError):
         s.apply_state(exact=True)
 

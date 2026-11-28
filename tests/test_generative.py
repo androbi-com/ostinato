@@ -287,7 +287,8 @@ def test_tools_follow_the_capabilities(cfgdir):
     mcp = MCPServer("t")
     names = set(T.register(mcp, s))
     assert {"ostinato_show_track", "ostinato_show_staff", "ostinato_write_notes", "ostinato_undo", "ostinato_generate"} <= names
-    assert not names & {"ostinato_scales", "ostinato_parameters", "ostinato_generative_mode", "ostinato_mute_track",
+    assert {"ostinato_scales", "ostinato_set_key"} <= names  # (the keys are Ostinato's: any device that is read)
+    assert not names & {"ostinato_parameters", "ostinato_generative_mode", "ostinato_mute_track",
                         "ostinato_set_tempo", "ostinato_link_info"}
 
     async def call(name, **kw):

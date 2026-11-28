@@ -316,6 +316,32 @@ class _Writer(_Parts):
 
 
 class _Keys(_Parts):
+    params = {"ROOT", "SCL", "QNT", "CHORD"}  # (what changes a track's key on the device)
+
+    def set_key(self, track: int, key: Key) -> str | None:
+        """Ostinato's key of a synth track onto the device (ROOT, SCL); QNT, CHORD, TRN stay as they are.
+        -> what it could not take, or None."""
+        t = self.t0(track)
+        st = self.st
+        if st.is_drum(t):
+            return None
+        code = next((c for c, g in K.SCL if g == key.scale), None)
+        if code is None:
+            return f"the FM-1 has no {key.scale} scale: kept in Ostinato only"
+        rid, sid = st.param_id("ROOT"), st.param_id("SCL")
+        if rid is None or sid is None:
+            return "this firmware has no ROOT / SCL"
+        d = st.pdesc[sid]
+        want = {rid: key.root % 12, sid: d.names.index(code) + d.min}
+        with st.lock:
+            cur = {pid: st.tracks[t].params[pid] for pid in want}
+        if cur != want:
+            self.dev.write_track(t, params=want, label="key", record=False)
+        k = K.track_key(st, t)
+        if k is not None and k.effective != code:
+            return f"the FM-1 plays it as {K.GENERIC[k.effective]} (its CHORD / QNT mode on a chromatic scale)"
+        return None
+
     def key(self, track: int) -> Key | None:
         k = K.track_key(self.st, self.t0(track))
         return k.key() if k else None

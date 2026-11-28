@@ -47,7 +47,7 @@ Inside `ostinato-device`:
   tells Claude when the list changes. Claude Code does not refresh a running session's tools on that notice (tested):
   after the very first start of `ostinato-device` or after an update that adds tools, restart Claude once. Without a
   device the virtual device's tools are offered already, so using it needs no restart; a change to the FM-1 adds its own
-  three (`ostinato_parameters`, `ostinato_generative_mode`, `ostinato_link_info`) and removes `ostinato_set_key`.
+  three (`ostinato_parameters`, `ostinato_generative_mode`, `ostinato_link_info`).
 
 ## The generic model (`ostinato/model.py`)
 
@@ -65,9 +65,21 @@ Inside `ostinato-device`:
 
 ## Keys and key signatures (`ostinato/music/scales.py`)
 
-A track's **Key** (root, generic scale name) comes from its backend (`keys`): on SLOOP each track's ROOT / SCL, standalone
-one key for the three melodic tracks (the virtual device's settings or `ostinato_set_key`; default C major). Sixteen
-scales, chromatic (no key) included. It decides:
+The keys are Ostinato's, whatever device plays the tracks (`ostinato/keys.py`, kept in `keys.json`): one **shared key**,
+which every melodic track follows unless it has a **key of its own** (`ostinato_set_key`, or the Key bar and each
+track's key on the page; default C major). Sixteen scales, chromatic (no key) included. Saved states keep them, and
+applying a state's `globals` sets them again.
+
+A device with keys of its own has the `keys` capability (SLOOP: each synth track's ROOT / SCL), and the session keeps
+the two in step, per track and without loss (every Ostinato scale is one of SLOOP's):
+
+- **the device wins** when it is read (the session starts, everything read, a project loaded) and when a key is
+  changed on it (its ROOT, SCL, QNT, CHORD parameters, `KeyInfo.params`). Read whole, the most common key becomes the
+  shared one and the tracks that have it follow it; one track changed follows the shared key when it is that one;
+- a key set in Ostinato is written to it (`KeyInfo.set_key`: ROOT and SCL; QNT, CHORD, TRN stay the device's). What it
+  cannot take is reported (a scale it lacks; CHORD / QNT on a chromatic track, which it plays in natural minor).
+
+A track's key decides:
 
 - the **key signature** and the spelling of a staff (the scales with a major / minor / modal signature; whole tone, diminished
   and chromatic have none), accidentals as a score has them, and note names everywhere else;
@@ -104,7 +116,7 @@ names; no key: no key signature, sharps; no writer: no writing tools; no transpo
 | `connection` | Connection | connect / disconnect / status / overview (always) | yes | yes (its process) |
 | `tracks` | Tracks | the tracks and their kind | 4 (3 synth, drums) | 4 (3 melodic, drums) |
 | `reader` / `writer` | SequenceReader / SequenceWriter | a track's Sequence; write one within the device's WriteLimits | yes (steps <-> events) | yes (Sequences as they are) |
-| `keys` | KeyInfo | a track's key; the device's own key settings; the scales it offers | per track, set on the device | one, set in Ostinato |
+| `keys` | KeyInfo | a device with keys of its own: its key of a track, setting it, its key settings in words, the scales it offers | per track (ROOT / SCL), kept in step with Ostinato's | - (Ostinato's keys) |
 | `instruments` | InstrumentInfo | a track's sound name | engine + preset, drum kit | GM sound, drum kit |
 | `tempo` | TempoInfo | tempo | yes | yes |
 | `tempo_control` | TempoControl | set the tempo, within the device's range | whole BPM, 40..240 | whole BPM, 40..240 |
@@ -157,7 +169,7 @@ Other environment variables: `OSTINATO_CONFIG_DIR` (the setup folder, default `%
 another track for a moment to read its engine's parameter names).
 
 The setup folder holds `device.json` / `device.lock` (while the device server runs), `tools.json` (its last tool
-list), `signatures.json` (fixed time signatures), `generators\` (the algorithms' setups and `gesture.json`), `states\` (saved states) and one folder per backend
+list), `signatures.json` (fixed time signatures), `keys.json` (the keys), `generators\` (the algorithms' setups and `gesture.json`), `states\` (saved states) and one folder per backend
 (`fm1_sloop\knob.json`; `virtual_gm\device.json`: its output and key, `virtual_gm\project.json`: its patterns).
 
 **One program talking to the device at a time.** The FM-1 answers one editor request at a time (with Windows MIDI
@@ -214,7 +226,7 @@ All named `ostinato_*`; tracks are numbered from 1, notes with 60 = C4.
 | `ostinato_show_staff`, `ostinato_export_musicxml` | reader | Notation as an image, with key and time signatures; the same score as MusicXML |
 | `ostinato_track_data` | reader | A track's Sequence as structured data |
 | `ostinato_refresh`, `ostinato_changes` | reader | Re-read from the device; the change log |
-| `ostinato_scales` | keys | Key, scale notes, the device's key settings, notes outside the scale; the scales it offers |
+| `ostinato_scales`, `ostinato_set_key` | reader | Key (shared or the track's own), scale notes, the device's key settings, notes outside the scale; the scales; set the shared key or a track's own |
 | `ostinato_parameters` | parameters | A track's parameters or the globals |
 | `ostinato_mute_track` | mixer | Mute or unmute one track (its notes stay) |
 | `ostinato_set_level` | mixer | Level (`-12dB`, `75%`, `off`, a number; `relative` for `+3dB` / `-10%`) and pan (`center`, `L30`, `R50`, `-30%`); without values: the mix of every track |
@@ -231,7 +243,6 @@ All named `ostinato_*`; tracks are numbered from 1, notes with 60 = C4.
 | `ostinato_save_state`, `ostinato_list_states`, `ostinato_load_state`, `ostinato_show_state`, `ostinato_delete_state` | reader | Saved states: see below |
 | `ostinato_apply_state` | reader + writer | Put the loaded state on the device, whole or in part |
 | `ostinato_link_info` | (SLOOP's own) | Diagnostics of the MIDI link |
-| `ostinato_set_key` | (the virtual device's own) | The key of its melodic tracks |
 
 A JSON note: `{"note": "E4" | 64 | ["C4","E4","G4"], "start": 1, "length": 2, "accent", "slide", "velocity",
 "level", "ratchet"}`; drums `{"lane": "KICK" | GM note, ...}`; positions in steps of the track's grid or in beats
@@ -265,7 +276,7 @@ exact    {format, length, base64} | null   the device's own copy of its project
   | `notes` | the steps / drum steps, LEN / DIV / SWG / GATE, parameter locks, nudges, fill conditions; the time signature | the pattern; the time signature |
   | `sound` | the engine and preset (PRESET, when they differ), then every other track parameter (sound, arp, key) | the GM sound or kit |
   | `mix` | level, pan, mute (the drum track's level is the global drum level) | level, pan, mute |
-  | `globals` | the global settings (not the ones that are actions: ENG, LOAD, SAVE, SET, CLRSQ, INIT, NEW, SECT), the selected track | tempo, key |
+  | `globals` | the global settings (not the ones that are actions: ENG, LOAD, SAVE, SET, CLRSQ, INIT, NEW, SECT), the selected track | tempo |
 
   It works while the song plays. The device's state is saved as `before apply` first (pass `backup=False` to
   `Session.apply_state` to skip), and the notes of each changed track go on its undo stack. If the backend data does

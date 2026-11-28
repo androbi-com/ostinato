@@ -33,7 +33,7 @@ sounds, mix, and keep every version on your computer.
 | **You need** | a computer; for sound, a General MIDI synth (Windows has one) | the FM-1, connected by USB |
 | **Tracks** | 3 melodic + drums, up to 64 steps each | 3 synth + drums, up to 64 steps each |
 | **Sounds** | 128 General MIDI sounds, 8 drum kits | the FM-1's own presets and kits |
-| **Key and scale** | one for all melodic tracks, set in Ostinato | each track's, as set on the FM-1 |
+| **Key and scale** | one shared key, or a key per track, set in Ostinato | the same, kept in step with each track's key on the FM-1 |
 | **Time signatures** | per track | per track |
 | **Staffs, writing, algorithms, undo, mix, tempo** | yes | yes |
 | **Generative mode** (a knob drives an algorithm) | no: press **Vary** or **Initialize** | yes |
@@ -62,8 +62,10 @@ on the page, in the tray menu, or ask Claude. It never switches away from it by 
 
 ### 🎵 Any key, any time signature
 - **Key signatures**: staffs show the track's key and spell its notes accordingly (Db, not C#, where the key says so), and
-  the algorithms stay in the scale. Standalone you choose among 12 roots and 15 scales, from major and the modes to
-  blues and diminished; it starts in C major. On the FM-1 the key is the one you set on the device.
+  the algorithms stay in the scale. Choose among 12 roots and 15 scales, from major and the modes to blues and
+  diminished: one **shared key** above the tracks, which every track follows unless you give it **its own**. It starts
+  in C major. With the FM-1 the keys stay in step: the FM-1's keys come over when it is read or you change them there,
+  and a key you set in Ostinato is set on the FM-1 too.
 - **Time signatures**: each track has its own: 2/4 to 7/4, 3/8, 6/8, 7/8, 9/8 or 12/8. *auto* goes by the pattern's length
   (12 steps of 1/16 are 3/4, 16 are 4/4); 6/8 you choose, as it is as long as 3/4. Bars, beams, rests and the roll's bar
   lines follow it.
@@ -98,7 +100,7 @@ Ostinato saves the **whole state** (every note, sound, mix and setting) to a fil
 
 ### 🖥️ A page in your browser
 Tracks with live step rolls and staffs; menus for sound, pattern length and time signature; level and pan; Initialize / Vary /
-Undo / Clear; play and tempo; saved states; settings for every algorithm, the key and the sound output; and a log of everything
+Undo / Clear; the keys; play and tempo; saved states; settings for every algorithm and the sound output; and a log of everything
 that happened. You can use the page without Claude. Writing particular notes is Claude's part.
 
 ---
