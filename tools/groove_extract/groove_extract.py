@@ -349,7 +349,9 @@ def fold(grid: Grid, a: Assigned, cycle_beats: int, start: "int | np.ndarray", s
 def anchor_positions(positions: list[PositionStats], how: str, step_ms: float) -> float:
     """Shift every position so that the on-beat positions average 0 ("beats") or the cycle's first position is 0
     ("downbeat"); returns the shift (% of a step) taken off. Removes a constant latency between the beat tracker
-    and the onset detector (librosa's beat_track lags ~10 ms). "none": 0."""
+    and the onset detector (librosa's beat_track lags ~10 ms). "none": 0. A number (e.g. "-18.1"): that value (% of
+    a step, as measured without an anchor) becomes 0, e.g. another track's position 1 on the same beats, so this
+    track is measured against that one's 1."""
     if how == "none":
         return 0.0
     if how == "beats":
@@ -357,7 +359,10 @@ def anchor_positions(positions: list[PositionStats], how: str, step_ms: float) -
     elif how == "downbeat":
         meds = [positions[0].median] if positions and positions[0].n else []
     else:
-        raise ValueError(f"anchor is none, beats or downbeat, not {how!r}")
+        try:
+            meds = [float(how)]
+        except ValueError:
+            raise ValueError(f"anchor is none, beats, downbeat or a number, not {how!r}") from None
     if not meds:
         return 0.0
     bias = float(np.mean(meds))
@@ -437,7 +442,7 @@ def analyse(y: np.ndarray, sr: int, *, n_sub: int = 4, cycle_beats: int = 4, sta
         anchor = "beats" if b.tracker == "librosa" else "none"
     bias = anchor_positions(positions, anchor, step_ms)
     if anchor != "none":
-        what = "on-beat positions" if anchor == "beats" else "first position"
+        what = {"beats": "on-beat positions", "downbeat": "first position"}.get(anchor, f"given value {anchor}%")
         reference += f"; anchored to the {what} (shifted by {-bias:+.1f}% of a step)"
     st = start if isinstance(start, np.ndarray) else np.full(len(sm), start)
     in_cycle = (np.arange(len(sm)) - st) % cycle_beats
@@ -540,9 +545,11 @@ def main(argv: list[str] | None = None) -> int:
                                                                 "(removes tracker jitter); 0: raw beats")
     ap.add_argument("--tempo-factor", type=float, default=1, choices=[0.5, 1, 2],
                     help="2: tracker counted half notes (add a beat between); 0.5: it counted eighths")
-    ap.add_argument("--anchor", choices=["auto", "none", "beats", "downbeat"], default="auto",
+    ap.add_argument("--anchor", default="auto", metavar="auto|none|beats|downbeat|PERCENT",
                     help="remove a constant offset: on-beat positions average 0 (beats), or position 1 is 0 "
-                         "(downbeat); auto: beats with the librosa tracker, none with Beat This!")
+                         "(downbeat); auto: beats with the librosa tracker, none with Beat This!. A number: that "
+                         "value (unanchored %% of a step) becomes 0, e.g. another track's position 1 measured on "
+                         "the same beats (--beats-from), to measure against that track's 1")
     ap.add_argument("--beats-from", nargs="+", metavar="FILE",
                     help="track beats/downbeats on these files (summed: e.g. all stems = the mix) instead of the "
                          "analysed one; onsets still come from the analysed file")

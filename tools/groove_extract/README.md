@@ -55,6 +55,7 @@ Useful options:
 | `--tempo-factor 2` | the tracker counted half notes (e.g. salsa at 100 minim): adds a beat halfway. `0.5` for the opposite |
 | `--subdivisions 3` | triplet grid (the groove then needs 1/12 steps in Ostinato, via `ostinato_set_length`) |
 | `--anchor beats\|downbeat\|none` | removes a constant offset: the on-beat positions average 0, or position 1 is 0. `auto` (the default) uses `beats` with the librosa fallback (its beats lag the onsets by about 10 ms) and `none` with Beat This! |
+| `--anchor=-18.1` | a number: that unanchored value (% of a step) becomes 0. To measure one stem against another's 1: run both with the same `--beats-from` and the same `--first-downbeat`, take the reference stem's unanchored position-1 median, and give it here (e.g. bass and piano against the drums' 1) |
 | `--ref-highpass/--ref-lowpass` | reference mode, below |
 | `--beats-out b.csv --onsets-out o.csv` | write the beats used (labelled with their beat in the cycle) and the onsets on the grid (labelled with position and deviation, e.g. `3.5 -26%`) as `time,label` CSV, in the whole file's times. In Sonic Visualiser: File → Import Annotation Layer, each row "a point in time", columns Time and Label |
 | `--tracker librosa` | force the fallback |
