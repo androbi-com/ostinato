@@ -1,0 +1,4 @@
+# Optional dependencies of the groove-extraction prototype (not Ostinato's own).
+librosa>=0.10      # ISC
+scipy              # BSD-3 (band filters; also pulled in by librosa)
+beat-this>=1.1     # MIT (code and model weights); pulls in torch, torchaudio (BSD-style)
