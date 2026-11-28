@@ -201,6 +201,9 @@ def bar_info(beats: np.ndarray, downbeats: np.ndarray) -> tuple[int | None, int 
     gaps = gaps[gaps > 0]
     if not len(gaps):
         return None, None
+    gaps = gaps[gaps > 1]  # (two downbeats on neighbouring beats: tracker noise, not a 1-beat bar)
+    if not len(gaps):
+        return None, None
     per_bar = int(np.bincount(gaps).argmax())
     phase = int(np.bincount(idx % per_bar, minlength=per_bar).argmax())
     return per_bar, phase
@@ -420,6 +423,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--anchor", choices=["auto", "none", "beats", "downbeat"], default="auto",
                     help="remove a constant offset: on-beat positions average 0 (beats), or position 1 is 0 "
                          "(downbeat); auto: beats with the librosa tracker, none with Beat This!")
+    ap.add_argument("--beats-from", nargs="+", metavar="FILE",
+                    help="track beats/downbeats on these files (summed: e.g. all stems = the mix) instead of the "
+                         "analysed one; onsets still come from the analysed file")
     ap.add_argument("--tracker", choices=["auto", "beat_this", "librosa"], default="auto")
     ap.add_argument("--no-backtrack", action="store_true", help="onset at the envelope peak, not backtracked")
     ap.add_argument("--delta", type=float, default=0.07, help="onset peak-picking threshold")
@@ -430,11 +436,19 @@ def main(argv: list[str] | None = None) -> int:
     import librosa
 
     y, sr = librosa.load(args.audio, sr=args.sr, mono=True)
+    beats = None
+    if args.beats_from:
+        parts = [librosa.load(f, sr=args.sr, mono=True)[0] for f in args.beats_from]
+        n = max(len(p) for p in parts)
+        mix = sum(np.pad(p, (0, n - len(p))) for p in parts)
+        beats = track_beats(mix, sr, args.tracker)
+        note = f"beats tracked on {len(parts)} file(s) given with --beats-from, onsets on the analysed file."
+        beats.note = f"{beats.note} {note}" if beats.note else note
     r = analyse(y, sr, n_sub=args.subdivisions, cycle_beats=args.cycle_beats, start_offset=args.start_offset_beats,
                 highpass=args.highpass, lowpass=args.lowpass, hop=args.hop, max_dev=args.max_dev / 100,
                 smooth=args.smooth_beats, tempo_factor=args.tempo_factor, tracker=args.tracker,
                 backtrack=not args.no_backtrack, delta=args.delta, ref_highpass=args.ref_highpass,
-                ref_lowpass=args.ref_lowpass, anchor=args.anchor)
+                ref_lowpass=args.ref_lowpass, anchor=args.anchor, beats=beats)
     print(f"File: {args.audio} ({len(y) / sr:.1f} s)")
     print(report(r, args.min_count, band_text(args.highpass, args.lowpass)))
     if args.beats_out:
