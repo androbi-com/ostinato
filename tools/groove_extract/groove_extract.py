@@ -413,6 +413,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ref-highpass", type=float, help="reference mode: deviations against onsets in this band")
     ap.add_argument("--ref-lowpass", type=float, help="reference mode: deviations against onsets in this band")
     ap.add_argument("--hop", type=int, default=128, help="onset hop in samples (128 at 44.1 kHz = 2.9 ms)")
+    ap.add_argument("--start", type=float, default=0, help="analyse from this time (s)")
+    ap.add_argument("--duration", type=float, help="analyse only this many seconds from --start")
     ap.add_argument("--sr", type=int, default=44100, help="sample rate to load at")
     ap.add_argument("--max-dev", type=float, default=40, help="ignore onsets further than this %% of a step")
     ap.add_argument("--min-count", type=int, default=3, help="fewer onsets at a position: 0 in the groove")
@@ -435,10 +437,11 @@ def main(argv: list[str] | None = None) -> int:
 
     import librosa
 
-    y, sr = librosa.load(args.audio, sr=args.sr, mono=True)
+    y, sr = librosa.load(args.audio, sr=args.sr, mono=True, offset=args.start,
+                         duration=args.duration)
     beats = None
     if args.beats_from:
-        parts = [librosa.load(f, sr=args.sr, mono=True)[0] for f in args.beats_from]
+        parts = [librosa.load(f, sr=args.sr, mono=True, offset=args.start, duration=args.duration)[0] for f in args.beats_from]
         n = max(len(p) for p in parts)
         mix = sum(np.pad(p, (0, n - len(p))) for p in parts)
         beats = track_beats(mix, sr, args.tracker)
@@ -449,13 +452,14 @@ def main(argv: list[str] | None = None) -> int:
                 smooth=args.smooth_beats, tempo_factor=args.tempo_factor, tracker=args.tracker,
                 backtrack=not args.no_backtrack, delta=args.delta, ref_highpass=args.ref_highpass,
                 ref_lowpass=args.ref_lowpass, anchor=args.anchor, beats=beats)
-    print(f"File: {args.audio} ({len(y) / sr:.1f} s)")
+    span = f"{args.start:g}-{args.start + len(y) / sr:g} s, " if args.start or args.duration else ""
+    print(f"File: {args.audio} ({span}{len(y) / sr:.1f} s; times below are from the excerpt's start)")
     print(report(r, args.min_count, band_text(args.highpass, args.lowpass)))
     if args.beats_out:
         sm = smooth_beats(change_tempo(r.beats, args.tempo_factor).beats, args.smooth_beats)
-        np.savetxt(args.beats_out, sm, fmt="%.4f")
+        np.savetxt(args.beats_out, sm + args.start, fmt="%.4f")  # (times in the whole file)
     if args.onsets_out:
-        np.savetxt(args.onsets_out, r.assigned.time, fmt="%.4f")
+        np.savetxt(args.onsets_out, r.assigned.time + args.start, fmt="%.4f")
     return 0
 
 

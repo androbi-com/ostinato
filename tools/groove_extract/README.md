@@ -44,6 +44,7 @@ Useful options:
 | `--cycle-beats 8` | a two-bar cycle (e.g. son clave). Which bar comes first is a guess: fix it with `--start-offset-beats 4` |
 | `--highpass 5000` / `--lowpass 150` | only hi-hat/bell or kick/bass onsets (both together: a band) |
 | `--beats-from a.wav b.wav …` | track beats on these files, summed, instead of the analysed one: for a stem, give all stems (= the mix). A single stem (e.g. piano) often gives a messy pulse and nonsense bars |
+| `--start 10.7 --duration 30` | analyse only an excerpt (also applied to `--beats-from`). The exported beats/onsets keep the whole file's times. Lower `--min-count` for short excerpts: 30 s is only about 10 cycles |
 | `--tempo-factor 2` | the tracker counted half notes (e.g. salsa at 100 minim): adds a beat halfway. `0.5` for the opposite |
 | `--subdivisions 3` | triplet grid (the groove then needs 1/12 steps in Ostinato, via `ostinato_set_length`) |
 | `--anchor beats\|downbeat\|none` | removes a constant offset: the on-beat positions average 0, or position 1 is 0. `auto` (the default) uses `beats` with the librosa fallback (its beats lag the onsets by about 10 ms) and `none` with Beat This! |
