@@ -304,7 +304,8 @@ def analyse(y: np.ndarray, sr: int, *, n_sub: int = 4, cycle_beats: int = 4, sta
             highpass: float | None = None, lowpass: float | None = None, hop: int = 128,
             max_dev: float = 0.4, smooth: int = 8, tempo_factor: float = 1.0, tracker: str = "auto",
             backtrack: bool = True, delta: float = 0.07, ref_highpass: float | None = None,
-            ref_lowpass: float | None = None, beats: Beats | None = None, anchor: str = "auto") -> Result:
+            ref_lowpass: float | None = None, beats: Beats | None = None, anchor: str = "auto",
+            first_downbeat: float | None = None) -> Result:
     notes = []
     b = beats if beats is not None else track_beats(y, sr, tracker)
     if b.note:
@@ -319,7 +320,14 @@ def analyse(y: np.ndarray, sr: int, *, n_sub: int = 4, cycle_beats: int = 4, sta
     step_ms = ibi / n_sub * 1000
     onsets = detect_onsets(band_filter(y, sr, highpass, lowpass), sr, hop, backtrack, delta)
     a = assign(onsets, grid, max_dev)
-    start, how = cycle_start(sm, b.downbeats, start_offset)
+    if first_downbeat is not None:  # (given by ear: overrides the tracker's downbeats)
+        first = int(np.argmin(np.abs(sm - first_downbeat)))
+        start = first + start_offset
+        how = (f"cycle starts at the given first downbeat (beat at t={sm[first]:.2f}s, "
+               f"{(sm[first] - first_downbeat) * 1000:+.0f} ms from it)"
+               + (f" + {start_offset} beats" if start_offset else ""))
+    else:
+        start, how = cycle_start(sm, b.downbeats, start_offset)
     notes.append(how)
     reference = "beat grid (Beat This!, smoothed over %d beats)" % smooth if b.tracker == "beat_this" else \
         "beat grid (librosa, smoothed over %d beats)" % smooth
@@ -407,6 +415,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("audio", help="wav/mp3/flac file")
     ap.add_argument("--subdivisions", "-n", type=int, default=4, help="grid points per beat (4: sixteenths)")
     ap.add_argument("--cycle-beats", type=int, default=4, help="beats per cycle (4: a bar of 4/4, 8: two bars)")
+    ap.add_argument("--first-downbeat", type=float, metavar="SECONDS",
+                    help="time (s, in the whole file) of a downbeat that starts the cycle, set by ear; overrides "
+                         "the tracker's downbeats")
     ap.add_argument("--start-offset-beats", type=int, default=0, help="shift the cycle start by this many beats")
     ap.add_argument("--highpass", type=float, help="only onsets above this frequency (Hz), e.g. 5000 for hi-hat")
     ap.add_argument("--lowpass", type=float, help="only onsets below this frequency (Hz), e.g. 150 for kick")
@@ -451,12 +462,13 @@ def main(argv: list[str] | None = None) -> int:
                 highpass=args.highpass, lowpass=args.lowpass, hop=args.hop, max_dev=args.max_dev / 100,
                 smooth=args.smooth_beats, tempo_factor=args.tempo_factor, tracker=args.tracker,
                 backtrack=not args.no_backtrack, delta=args.delta, ref_highpass=args.ref_highpass,
-                ref_lowpass=args.ref_lowpass, anchor=args.anchor, beats=beats)
+                ref_lowpass=args.ref_lowpass, anchor=args.anchor, beats=beats,
+                first_downbeat=None if args.first_downbeat is None else args.first_downbeat - args.start)
     span = f"{args.start:g}-{args.start + len(y) / sr:g} s, " if args.start or args.duration else ""
     print(f"File: {args.audio} ({span}{len(y) / sr:.1f} s; times below are from the excerpt's start)")
     print(report(r, args.min_count, band_text(args.highpass, args.lowpass)))
     if args.beats_out:
-        sm = smooth_beats(change_tempo(r.beats, args.tempo_factor).beats, args.smooth_beats)
+        sm = smooth_beats(r.beats.beats, args.smooth_beats)  # (r.beats has the tempo factor applied already)
         np.savetxt(args.beats_out, sm + args.start, fmt="%.4f")  # (times in the whole file)
     if args.onsets_out:
         np.savetxt(args.onsets_out, r.assigned.time + args.start, fmt="%.4f")

@@ -41,6 +41,7 @@ Useful options:
 
 | option | |
 |---|---|
+| `--first-downbeat 11.24` | start the cycle at the beat nearest this time (s, in the whole file), set by ear: overrides the tracker's downbeats (which may be a bar off, e.g. on the wrong side of the clave) |
 | `--cycle-beats 8` | a two-bar cycle (e.g. son clave). Which bar comes first is a guess: fix it with `--start-offset-beats 4` |
 | `--highpass 5000` / `--lowpass 150` | only hi-hat/bell or kick/bass onsets (both together: a band) |
 | `--beats-from a.wav b.wav …` | track beats on these files, summed, instead of the analysed one: for a stem, give all stems (= the mix). A single stem (e.g. piano) often gives a messy pulse and nonsense bars |
