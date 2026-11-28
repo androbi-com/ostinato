@@ -10,21 +10,27 @@ you can paste. This is a prototype for a later `ostinato_extract_groove`. It is 
 2. Tracks beats and downbeats with [Beat This!](https://github.com/CPJKU/beat_this) (`beat-this` on PyPI, model
    `final0`, no DBN). If Beat This! is missing it falls back to `librosa.beat.beat_track`, which has no downbeats,
    and says so.
-3. Smooths the beats with a local straight-line fit over 8 beats (`--smooth-beats`). This removes the tracker's
+3. Cleans the beats, so they can be counted through the song (`--no-clean-beats` turns this off). Two beats
+   closer than 3/4 of the local period (a double beat, or a stretch tapped at twice the tempo): the one that fits
+   the intervals around it is kept. An interval of about k periods (a missed beat, or a gap of whole beats): k − 1
+   beats are filled in. An interval more than 1/4 period from a whole number of periods (e.g. 1.6: an "artistic"
+   gap, a fermata, or tracker errors) is counted as the nearest whole number and reported as *uncertain*. The clave
+   count after it may be off: listen there and restart the count with a second `--first-downbeat`.
+4. Smooths the beats with a local straight-line fit over 8 beats (`--smooth-beats`). This removes the tracker's
    frame jitter (Beat This! runs at 50 frames/s, so ±10 ms) but still follows tempo drift.
-4. Builds a **local grid**: each interval between two consecutive beats is split into N parts (`--subdivisions`,
+5. Builds a **local grid**: each interval between two consecutive beats is split into N parts (`--subdivisions`,
    default 4 = sixteenths). Tempo drift is therefore not counted as groove.
-5. Finds onsets with `librosa.onset.onset_detect`: hop 128 (2.9 ms), n_fft 512, backtracked. With
+6. Finds onsets with `librosa.onset.onset_detect`: hop 128 (2.9 ms), n_fft 512, backtracked. With
    `--highpass`/`--lowpass` it looks only in one frequency band. The filter is a zero-phase Butterworth, so it does
    not shift onset times.
-6. Assigns each onset to the nearest grid point. Deviation is in % of the local subdivision (+ late, − early). An
+7. Assigns each onset to the nearest grid point. Deviation is in % of the local subdivision (+ late, − early). An
    onset more than 40% of a step (`--max-dev`) from any grid point is ignored and counted. If two onsets fall on the
    same grid point, the nearer one is kept.
-7. Folds the results onto a cycle of `--cycle-beats` beats (4 = one bar of 4/4, 8 = two bars, e.g. a clave cycle).
+8. Folds the results onto a cycle of `--cycle-beats` beats (4 = one bar of 4/4, 8 = two bars, e.g. a clave cycle).
    The cycle starts at the first downbeat; `--start-offset-beats` shifts it.
-8. Prints, per cycle position (beat.sub: 1, 1.25, 1.5 …): the number of onsets, the median and mean deviation (in %
+9. Prints, per cycle position (beat.sub: 1, 1.25, 1.5 …): the number of onsets, the median and mean deviation (in %
    of a step and in ms at the measured tempo), and the standard deviation.
-9. Prints the Ostinato groove: one value per position in 1/64 of a step (`round(median% * 64 / 100)`, clamped to
+10. Prints the Ostinato groove: one value per position in 1/64 of a step (`round(median% * 64 / 100)`, clamped to
    −32..31). Positions with fewer than `--min-count` onsets (default 3) are 0. It prints the same groove as
    `ostinato_set_groove(percents=[...])`; these percents are exactly what Ostinato stores.
 
@@ -41,7 +47,7 @@ Useful options:
 
 | option | |
 |---|---|
-| `--first-downbeat 11.24` | start the cycle at the beat nearest this time (s, in the whole file), set by ear: overrides the tracker's downbeats (which may be a bar off, e.g. on the wrong side of the clave) |
+| `--first-downbeat 11.24 [130.5 …]` | start the cycle at the beat nearest this time (s, in the whole file), set by ear: overrides the tracker's downbeats. Beat This! marks a "1" on every bar it hears, and cannot tell the 3-side of the clave from the 2-side. More times restart the count there (e.g. after a gap the report calls uncertain) |
 | `--cycle-beats 8` | a two-bar cycle (e.g. son clave). Which bar comes first is a guess: fix it with `--start-offset-beats 4` |
 | `--highpass 5000` / `--lowpass 150` | only hi-hat/bell or kick/bass onsets (both together: a band) |
 | `--beats-from a.wav b.wav …` | track beats on these files, summed, instead of the analysed one: for a stem, give all stems (= the mix). A single stem (e.g. piano) often gives a messy pulse and nonsense bars |

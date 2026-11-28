@@ -125,3 +125,50 @@ def test_cli(audio, tmp_path, capsys):
     assert ge.main([str(wav), "--tracker", "librosa", "--beats-out", str(tmp_path / "b.txt")]) == 0
     out = capsys.readouterr().out
     assert "ostinato_set_groove(percents=[" in out and (tmp_path / "b.txt").exists()
+
+
+def test_clean_beats():
+    """Double beats, a stretch tapped at twice the tempo and a missed beat come back as the true grid."""
+    P = 0.654
+    true = 1.0 + np.arange(60) * P
+    b = list(true)
+    b.insert(11, true[10] + 0.14)  # a double beat just after a real one
+    b.insert(21, true[20] - 0.12)  # and one just before
+    b = [x for x in b if not np.isclose(x, true[30])]  # a missed beat
+    b += list(true[40:46] + P / 2)  # 6 beats tapped at twice the tempo
+    b = np.sort(b)
+    got, c = ge.clean_beats(b)
+    assert len(got) == len(true) and np.max(np.abs(got - true)) < 1e-9
+    assert len(c.dropped) == 8 and len(c.inserted) == 1 and not c.uncertain
+
+
+def test_clean_beats_uncertain_gap():
+    P = 0.654
+    b = np.concatenate([1.0 + np.arange(20) * P, 1.0 + 19 * P + 1.6 * P + np.arange(20) * P])
+    got, c = ge.clean_beats(b)
+    assert len(c.uncertain) == 1 and abs(c.uncertain[0][2] - 1.6) < 0.01
+    assert len(got) == 41  # (counted as 2 beats: one filled in)
+
+
+def test_downbeat_restart():
+    """Downbeats +10% late, then a gap of 2.5 beats (an 'artistic' gap, not a whole number of bars): without a
+    restart the count after the gap is off and the +10% smears over other positions; with a second
+    --first-downbeat after the gap it is back on position 1."""
+    step = 0.5 / 4
+    def part(t0):
+        return [t0 + i * step + (0.1 * step if i % 16 == 0 else 0) for i in range(16 * 8)]  # 8 bars of 16ths
+    t1 = part(0.5)
+    t2 = part(0.5 + 16 * 8 * step + 2.5 * 0.5)
+    y = np.zeros(int((t2[-1] + 1) * SR))
+    for i, t in enumerate(t1 + t2):
+        c = click(SR, 400 if i % 4 == 0 else 3000, 0.6)
+        y[int(t * SR):int(t * SR) + len(c)] += c
+    beats = np.concatenate([0.5 + np.arange(32) * 0.5, t2[0] - 0.1 * step + np.arange(32) * 0.5])
+    bt = ge.Beats(beats, np.array([]), "given")
+    kw = dict(beats=bt, anchor="none", smooth=0)
+    good = ge.analyse(y, SR, first_downbeat=[0.5, t2[0]], **kw)
+    bad = ge.analyse(y, SR, first_downbeat=[0.5], **kw)
+    assert abs(good.positions[0].median - 10) < 2
+    assert all(abs(p.median) < 2 for p in good.positions[1:])
+    assert abs(bad.positions[0].mean - 10) > 3  # (half the bars are counted from the wrong beat)
+    assert any("uncertain interval" in n for n in good.notes)

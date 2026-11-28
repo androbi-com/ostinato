@@ -54,12 +54,15 @@ def track_beats(y: np.ndarray, sr: int, tracker: str = "auto", device: str = "cp
     return Beats(np.asarray(beats, float), np.array([]), "librosa", note)
 
 
-def smooth_beats(beats: np.ndarray, window: int) -> np.ndarray:
+def smooth_beats(beats: np.ndarray, window: int, breaks: list[float] | None = None) -> np.ndarray:
     """Each beat replaced by a local straight-line fit (beat time against beat index) over ``window`` beats around
     it: removes the tracker's frame jitter (Beat This! runs at 50 frames/s, i.e. +-10 ms) but follows tempo drift.
-    window < 3: unchanged."""
+    window < 3: unchanged. breaks: times (s) where a new segment starts (the fit does not reach across them)."""
     if window < 3 or len(beats) < 3:
         return beats.copy()
+    if breaks:
+        cuts = sorted({int(np.searchsorted(beats, t + 1e-6)) for t in breaks} - {0, len(beats)})
+        return np.concatenate([smooth_beats(part, window) for part in np.split(beats, cuts)])
     n, half = len(beats), window // 2
     idx = np.arange(n, dtype=float)
     out = np.empty(n)
@@ -91,6 +94,78 @@ def change_tempo(b: Beats, factor: float) -> Beats:
     else:
         raise ValueError("tempo factor is 0.5, 1 or 2")
     return Beats(new, b.downbeats, b.tracker, b.note)
+
+
+@dataclass
+class Cleaning:
+    dropped: list[float] = field(default_factory=list)  # extra beats taken out (s)
+    inserted: list[float] = field(default_factory=list)  # missing beats filled in (s)
+    uncertain: list[tuple[float, float, float]] = field(default_factory=list)  # (start s, length s, in beats)
+
+    def text(self) -> str:
+        def ts(xs, n=8):
+            return ", ".join(f"{x:.2f}" for x in xs[:n]) + (" ..." if len(xs) > n else "")
+        out = [f"beat cleaning: {len(self.dropped)} extra beats dropped"
+               + (f" (at {ts(self.dropped)} s)" if self.dropped else "")
+               + f", {len(self.inserted)} missing beats filled in"
+               + (f" (at {ts(self.inserted)} s)" if self.inserted else "")]
+        for t, d, k in self.uncertain:
+            out.append(f"uncertain interval at {t:.2f} s: {d:.2f} s = {k:.2f} beats, counted as {max(1, round(k))}; "
+                       f"the cycle count after it may be off (listen, and restart it with --first-downbeat)")
+        return out[0] + "".join("\nNote: " + u for u in out[1:])
+
+
+def _local_period(beats: np.ndarray, t: float, window: float = 8) -> float:
+    """Median interval of the normal-looking intervals (0.75..1.33 of the overall median) within +-window beats."""
+    ibi = np.diff(beats)
+    g = float(np.median(ibi))
+    mid = (beats[:-1] + beats[1:]) / 2
+    ok = (ibi > 0.75 * g) & (ibi < 1.33 * g) & (np.abs(mid - t) < window * g)
+    return float(np.median(ibi[ok])) if ok.sum() >= 3 else g
+
+
+def clean_beats(beats: np.ndarray, tol: float = 0.25) -> tuple[np.ndarray, Cleaning]:
+    """Fix the tracker's counting errors so the beats can be counted through the song:
+    - two beats closer than 3/4 of the local period (a double beat, or a stretch tapped at twice the tempo): keep
+      the one that makes the intervals around it closest to the period;
+    - an interval of about k periods (k >= 2; a missed beat, or a gap): k - 1 beats filled in evenly;
+    - an interval more than tol from a whole number of periods (e.g. 1.6): counted as the nearest whole number and
+      reported as uncertain (an "artistic" gap, a fermata, or tracker errors around it)."""
+    c = Cleaning()
+    if len(beats) < 4:
+        return beats.copy(), c
+    kept: list[float] = []
+    for i, t in enumerate(beats):
+        kept.append(float(t))
+        while len(kept) >= 2:
+            P = _local_period(beats, kept[-1])
+            if kept[-1] - kept[-2] >= 0.75 * P:
+                break
+            a, b = kept[-2], kept[-1]
+            pp = kept[-3] if len(kept) >= 3 else None
+            nxt = next((float(x) for x in beats[i + 1:] if x - b > 0.25 * P), None)
+
+            def cost(x):
+                return sum(abs((q - p) / P - 1) for p, q in ((pp, x), (x, nxt)) if p is not None and q is not None)
+            if cost(a) <= cost(b):
+                c.dropped.append(b)
+                kept.pop()
+            else:
+                c.dropped.append(a)
+                kept.pop(-2)
+    out = [kept[0]]
+    for t in kept[1:]:
+        P = _local_period(np.array(kept), out[-1])
+        d = t - out[-1]
+        k = d / P
+        n = max(1, round(k))
+        if abs(k - n) > tol:
+            c.uncertain.append((out[-1], d, k))
+        for m in range(1, n):
+            out.append(out[-1] + d / n)
+            c.inserted.append(out[-1])
+        out.append(t)
+    return np.array(out), c
 
 
 # ---------------------------------------------------------------------------------------------------- onsets
@@ -248,12 +323,14 @@ class Result:
     reference: str = "beat grid"
 
 
-def fold(grid: Grid, a: Assigned, cycle_beats: int, start: int, step_ms: float,
+def fold(grid: Grid, a: Assigned, cycle_beats: int, start: "int | np.ndarray", step_ms: float,
          devs: np.ndarray | None = None, points: np.ndarray | None = None) -> list[PositionStats]:
     devs = a.dev if devs is None else devs
     points = a.point if points is None else points
     n_sub = grid.n_sub
-    pos = ((grid.beat[points] - start) % cycle_beats) * n_sub + grid.sub[points]
+    beat = grid.beat[points]
+    st = start[beat] if isinstance(start, np.ndarray) else start  # (per beat: the count restarts at given downbeats)
+    pos = ((beat - st) % cycle_beats) * n_sub + grid.sub[points]
     out = []
     for p in range(cycle_beats * n_sub):
         d = devs[pos == p] * 100
@@ -305,15 +382,21 @@ def analyse(y: np.ndarray, sr: int, *, n_sub: int = 4, cycle_beats: int = 4, sta
             max_dev: float = 0.4, smooth: int = 8, tempo_factor: float = 1.0, tracker: str = "auto",
             backtrack: bool = True, delta: float = 0.07, ref_highpass: float | None = None,
             ref_lowpass: float | None = None, beats: Beats | None = None, anchor: str = "auto",
-            first_downbeat: float | None = None) -> Result:
+            first_downbeat: float | list[float] | None = None, clean: bool = True) -> Result:
     notes = []
     b = beats if beats is not None else track_beats(y, sr, tracker)
     if b.note:
         notes.append(b.note)
+    breaks: list[float] = []
+    if clean:
+        cleaned, cl = clean_beats(b.beats)
+        b = Beats(cleaned, b.downbeats, b.tracker, b.note)
+        notes.append(cl.text())
+        breaks = [t for t, _, _ in cl.uncertain]
     b = change_tempo(b, tempo_factor)
     if len(b.beats) < cycle_beats + 2:
         raise SystemExit(f"only {len(b.beats)} beats tracked: too short for a {cycle_beats}-beat cycle")
-    sm = smooth_beats(b.beats, smooth)
+    sm = smooth_beats(b.beats, smooth, breaks)
     grid = build_grid(sm, n_sub)
     ibi = float(np.median(np.diff(sm)))
     tempo = 60 / ibi
@@ -321,11 +404,14 @@ def analyse(y: np.ndarray, sr: int, *, n_sub: int = 4, cycle_beats: int = 4, sta
     onsets = detect_onsets(band_filter(y, sr, highpass, lowpass), sr, hop, backtrack, delta)
     a = assign(onsets, grid, max_dev)
     if first_downbeat is not None:  # (given by ear: overrides the tracker's downbeats)
-        first = int(np.argmin(np.abs(sm - first_downbeat)))
-        start = first + start_offset
-        how = (f"cycle starts at the given first downbeat (beat at t={sm[first]:.2f}s, "
-               f"{(sm[first] - first_downbeat) * 1000:+.0f} ms from it)"
-               + (f" + {start_offset} beats" if start_offset else ""))
+        times = sorted([first_downbeat] if np.isscalar(first_downbeat) else list(first_downbeat))
+        firsts = sorted({int(np.argmin(np.abs(sm - t))) for t in times})
+        # each beat counts from the latest given downbeat at or before it (the beats before the first: from the first)
+        start = np.array([max([f for f in firsts if f <= i], default=firsts[0]) + start_offset
+                          for i in range(len(sm))])
+        how = ("cycle starts at the given downbeat" + ("s" if len(firsts) > 1 else "") + " (beats at "
+               + ", ".join(f"t={sm[f]:.2f}s ({(sm[f] - t) * 1000:+.0f} ms)" for f, t in zip(firsts, times))
+               + ")" + (f" + {start_offset} beats" if start_offset else ""))
     else:
         start, how = cycle_start(sm, b.downbeats, start_offset)
     notes.append(how)
@@ -415,9 +501,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("audio", help="wav/mp3/flac file")
     ap.add_argument("--subdivisions", "-n", type=int, default=4, help="grid points per beat (4: sixteenths)")
     ap.add_argument("--cycle-beats", type=int, default=4, help="beats per cycle (4: a bar of 4/4, 8: two bars)")
-    ap.add_argument("--first-downbeat", type=float, metavar="SECONDS",
+    ap.add_argument("--first-downbeat", type=float, nargs="+", metavar="SECONDS",
                     help="time (s, in the whole file) of a downbeat that starts the cycle, set by ear; overrides "
-                         "the tracker's downbeats")
+                         "the tracker's downbeats. Several: the count restarts at each (e.g. after a gap)")
+    ap.add_argument("--no-clean-beats", action="store_true",
+                    help="use the tracker's beats as they are (default: drop double beats, fill missed ones)")
     ap.add_argument("--start-offset-beats", type=int, default=0, help="shift the cycle start by this many beats")
     ap.add_argument("--highpass", type=float, help="only onsets above this frequency (Hz), e.g. 5000 for hi-hat")
     ap.add_argument("--lowpass", type=float, help="only onsets below this frequency (Hz), e.g. 150 for kick")
@@ -463,9 +551,11 @@ def main(argv: list[str] | None = None) -> int:
                 smooth=args.smooth_beats, tempo_factor=args.tempo_factor, tracker=args.tracker,
                 backtrack=not args.no_backtrack, delta=args.delta, ref_highpass=args.ref_highpass,
                 ref_lowpass=args.ref_lowpass, anchor=args.anchor, beats=beats,
-                first_downbeat=None if args.first_downbeat is None else args.first_downbeat - args.start)
+                first_downbeat=None if args.first_downbeat is None else [t - args.start for t in args.first_downbeat],
+                clean=not args.no_clean_beats)
     span = f"{args.start:g}-{args.start + len(y) / sr:g} s, " if args.start or args.duration else ""
-    print(f"File: {args.audio} ({span}{len(y) / sr:.1f} s; times below are from the excerpt's start)")
+    rel = "; times below are from the excerpt's start" if span else ""
+    print(f"File: {args.audio} ({span}{len(y) / sr:.1f} s{rel})")
     print(report(r, args.min_count, band_text(args.highpass, args.lowpass)))
     if args.beats_out:
         sm = smooth_beats(r.beats.beats, args.smooth_beats)  # (r.beats has the tempo factor applied already)
