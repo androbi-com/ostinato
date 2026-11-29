@@ -112,7 +112,7 @@ class SavedState:
 
     def summary(self) -> str:
         d = self.data
-        lines = [f"State {self.name!r}: saved {d.get('saved_at', '?')} from {d['device'].get('title') or '?'} "
+        lines = [f"Sequence {self.name!r}: saved {d.get('saved_at', '?')} from {d['device'].get('title') or '?'} "
                  f"({d['device'].get('firmware') or '?'})" + (f", tempo {d['tempo']:g}" if d.get("tempo") else "")
                  + (" [exact copy included]" if d.get("exact") else ""),
                  f"File: {self.path}"]
@@ -124,6 +124,10 @@ class SavedState:
                          + (f", pan {t['pan']}" if t.get("pan") else "") + (" (muted)" if t.get("muted") else "")
                          + (f"; {len(seq.sounding())} notes/hits over {seq.grid.steps if seq.grid else '?'} steps"
                             if seq else ""))
+        if d.get("groove"):
+            from .session import Session
+
+            lines.append("  grooves: " + Session.groove_summary_of(d["groove"], feels=True))
         return "\n".join(lines)
 
 

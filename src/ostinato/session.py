@@ -464,42 +464,87 @@ class Session:
                 "feels": {str(t): f.to_dict() for t, f in sorted(self._feels.items())}}
 
     def _groove_from(self, data: dict) -> None:
-        """The grooves from _groove_data (not the rendered ones, nor the bypass). Kept before the pool (a track's own
-        groove, with "plays"): a measured preset is played as it is, any other own groove becomes a groove of the pool;
-        by its track, where it was on."""
+        """The grooves from _groove_data (not the rendered ones, nor the bypass); older data too (_groove_normal)."""
+        d = self._groove_normal(data)
+        self._groove = Groove.from_dict(d["groove"]) if d.get("groove") else None
+        self._use = GrooveUse.from_dict(d.get("use"))
+        self._mode = d["mode"]
+        self._pool = [PoolGroove.from_dict(x) for x in d["pool"]]
+        self._assign = {int(t): i for t, i in d["assign"].items()}
+        self._feels = {int(t): TrackFeel.from_dict(f) for t, f in d["feels"].items()
+                       if not TrackFeel.from_dict(f).default}
+
+    @classmethod
+    def _groove_normal(cls, data: dict) -> dict:
+        """Grooves as _groove_data keeps them, from data of this version or an older one. Kept before the pool (a
+        track's own groove, with "plays"): a measured preset (by its name, or else by its steps: saved before the
+        preset had a name) is played as it is, any other own groove becomes a groove of the pool; by its track, where
+        it was on. Per-track grooves then."""
         from .music import grooves as GR
 
-        self._groove = Groove.from_dict(data["groove"]) if data.get("groove") else None
-        self._use = GrooveUse.from_dict(data.get("use"))
-        self._mode = "pool" if data.get("mode") == "pool" else "one"
-        self._pool = [PoolGroove.from_dict(p) for p in data.get("pool") or []]
-        self._assign = {int(t): i if isinstance(i, str) else int(i) for t, i in (data.get("assign") or {}).items()}
-        self._feels = {}
+        mode = "pool" if data.get("mode") == "pool" else "one"
+        pool = [dict(x) for x in data.get("pool") or []]
+        assign = {str(t): i if isinstance(i, str) else int(i) for t, i in (data.get("assign") or {}).items()}
+        feels = {}
         for t, f in (data.get("feels") or {}).items():
-            feel = TrackFeel.from_dict(f)
-            if not feel.default:
-                self._feels[int(t)] = feel
-            if isinstance(f, dict) and f.get("groove"):  # (an own groove: kept before the pool)
-                g = Groove.from_dict(f["groove"])
-                p = GR.by_name().get(g.name)
-                if p is not None and not p.user:  # (a measured preset: played as it is)
-                    if f.get("plays", True):
-                        self._assign[int(t)] = p.name
-                else:
-                    entry = PoolGroove(self._next_pool_id(), self._pool_title(self._short(p.label) if p else f"Track {t}"), g)
-                    self._pool.append(entry)
-                    if f.get("plays", True):
-                        self._assign[int(t)] = entry.id
-                self._mode = "pool"
-        ids = {p.id for p in self._pool}
-        self._assign = {t: i for t, i in self._assign.items() if i in ids or isinstance(i, str)}
+            feels[str(t)] = {"offset": int((f or {}).get("offset") or 0)}
+            if not (isinstance(f, dict) and f.get("groove")):
+                continue
+            g = Groove.from_dict(f["groove"])
+            p = GR.by_name().get(g.name) or cls._measured_like(g)
+            on = f.get("plays", True)
+            if p is not None and not p.user:  # (a measured preset: played as it is)
+                if on:
+                    assign[str(t)] = p.name
+            else:
+                titles = {x["title"].lower() for x in pool}
+                title, n = cls._short(p.label) if p else f"Track {t}", 2
+                base = title
+                while title.lower() in titles:
+                    title, n = f"{base} {n}", n + 1
+                pid = max((int(x["id"]) for x in pool), default=0) + 1
+                pool.append(PoolGroove(pid, title, g).to_dict())
+                if on:
+                    assign[str(t)] = pid
+            mode = "pool"
+        ids = {int(x["id"]) for x in pool}
+        assign = {t: i for t, i in assign.items() if isinstance(i, str) or i in ids}
+        return {"groove": data.get("groove"), "use": data.get("use") or GrooveUse().to_dict(), "mode": mode,
+                "pool": pool, "assign": assign, "feels": {t: f for t, f in feels.items() if f["offset"]}}
+
+    @staticmethod
+    def _measured_like(g: Groove):
+        """The measured preset whose steps the groove has (on its step length), or None."""
+        from .music import grooves as GR
+
+        for p in GR.all_presets():
+            f = GR.fit(p, g.step) if not p.user else None
+            if f is not None and f.values == list(g.values) and f.res == g.res:
+                return p
+        return None
 
     def _groove_summary(self, data: dict | None = None) -> str:
-        """In a few words: the mode and its grooves (now, or as in data from _groove_data)."""
-        d = self._groove_data() if data is None else data
-        if d.get("mode") == "pool":
-            titles = [p.get("title", "?") for p in d.get("pool") or []]
-            return "per-track grooves (" + (", ".join(titles) or "none") + ")"
+        """In a few words: the mode and its grooves (now, or as in data from _groove_data, of any version)."""
+        return self.groove_summary_of(self._groove_data() if data is None else data)
+
+    @classmethod
+    def groove_summary_of(cls, data: dict, feels: bool = False) -> str:
+        """In a few words: the mode and its grooves as in data from _groove_data (of any version); feels: the
+        tracks' push / lay back too."""
+        from .music import grooves as GR
+
+        d = cls._groove_normal(data)
+        pushed = "; ".join(f"track {t} {'laid back' if f['offset'] > 0 else 'pushed'} {abs(f['offset']) * 100 / 64:.1f}%"
+                           for t, f in sorted(d["feels"].items(), key=lambda x: int(x[0]))) if feels else ""
+        return cls._groove_words(d, GR) + (f"; {pushed}" if pushed else "")
+
+    @classmethod
+    def _groove_words(cls, d: dict, GR) -> str:
+        if d["mode"] == "pool":
+            names = [x["title"] for x in d["pool"] if int(x["id"]) in d["assign"].values()]
+            names += sorted({cls._short(GR.by_name()[i].label) for i in d["assign"].values()
+                             if isinstance(i, str) and i in GR.by_name()})
+            return "per-track grooves (" + (", ".join(names) or "every track straight") + ")"
         g = Groove.from_dict(d["groove"]) if d.get("groove") else None
         return g.text() if g else "straight"
 
@@ -1362,8 +1407,8 @@ class Session:
             out.append(f"track {n}: " + ("; ".join(diffs) if diffs else "as saved"))
         sg = s.data.get("groove")
         if sg is not None and self.groove_supported():
-            now = self._groove_data()
-            if any(sg.get(k, now[k] if k in ("mode", "pool", "assign") else None) != v for k, v in now.items()):
+            now, saved = self._groove_normal(self._groove_data()), self._groove_normal(sg)
+            if now != saved:
                 out.append("groove: " + self._groove_summary() + " -> " + self._groove_summary(sg) + " (with the globals)")
             else:
                 out.append("groove: as saved")

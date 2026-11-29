@@ -796,14 +796,17 @@ def test_own_grooves_kept_before_the_pool_become_pool_grooves(virtual, cfgdir):
     data = json.loads(path.read_text(encoding="utf-8"))
     own = {"values": [0, 0, -7, -7], "step": "1/4", "res": 64, "name": "samba_low"}
     data[virtual.name]["feels"] = {"1": {"offset": -6, "groove": own, "plays": True},
-                                   "2": {"offset": 0, "groove": {**own, "name": ""}, "plays": False}}
+                                   "2": {"offset": 0, "groove": {**own, "values": [0, 3, -2, 1], "name": ""},
+                                         "plays": False},
+                                   "3": {"offset": 0, "groove": {**own, "name": ""}}}  # (samba_low, unnamed)
     for k in ("mode", "pool", "assign"):
         data[virtual.name].pop(k, None)
     path.write_text(json.dumps(data), encoding="utf-8")
     s2 = Session(virtual)
     assert s2.groove_mode() == "pool"
     assert [p.title for p in s2.groove_pool()] == ["Track 2"]
-    assert s2.groove_assign() == {1: "samba_low"} and s2.track_feels()[1].offset == -6 and 2 not in s2.track_feels()
+    assert s2.groove_assign() == {1: "samba_low", 3: "samba_low"}  # (by its steps too: saved before it had a name)
+    assert s2.track_feels()[1].offset == -6 and 2 not in s2.track_feels()
 
 
 def test_samba_band_presets():

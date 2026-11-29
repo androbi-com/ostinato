@@ -419,6 +419,5 @@ function Swing({ values, editable, onShow, onSet }) {
         aria-label=${`Swing: every second step ${pct(v)} late`}
         onInput=${e => onShow(+e.target.value)} onChange=${e => onSet(+e.target.value)} />
       <span class="mix-value">${pure ? `${pct(v)} · ${swingText(v)}` : "—"}</span>
-      <span class="hint">${pure ? "every second step late (drum machine swing in %)" : why}</span>
     </div>`;
 }
