@@ -523,7 +523,10 @@ def register(mcp, session) -> list[str]:
             preset: a feel measured in recordings (see GROOVES.md), fitted to the tracks' step length: "samba",
               "jazz_swing_medium", "jazz_swing_fast" (both on 1/8 steps), "breakbeat_swing", "breakbeat_swing_late2"
               (a bar of 1/16 steps), "viennese_waltz" (1/4 or
-              1/8 steps), "jembe_manjanin" (8T steps), "jembe_woloso". Same conditions as percents.
+              1/8 steps), "jembe_manjanin" (8T steps), "jembe_woloso"; per instrument, each as a track's own
+              groove (two bars of 1/16 steps, 2:3 son clave, the bell straight): "son_salsa_bass",
+              "son_salsa_piano"; samba per frequency band, each as a track's own groove: "samba_low" (surdo),
+              "samba_mid" (pandeiro, cavaquinho), "samba_high" (shaker, tamborim). Same conditions as percents.
             Without any of them: the groove, which tracks play it, the presets that go onto the tracks now, and what
             can be changed now."""
             if (e := ready()):

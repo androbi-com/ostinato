@@ -61,6 +61,25 @@ body.
 **Preset "Samba"** (1/16 steps): `0, 0, −8, −6` /64, which is 0, 0, −12.5 %, −9.4 % of a sixteenth. These are the
 means of the three bands in Naveda et al. The second sixteenth stays on the grid, because no study found it late.
 
+**Presets per band:** "Samba: low band (surdo)" `0, 0, −7, −7`, "Samba: mid band (pandeiro, cavaquinho)"
+`0, 0, −8, −5`, and "Samba: high band (shaker, tamborim)" `0, 0, −8, −7`. A beat's offset × 256 gives 1/64 of a
+sixteenth. Each is meant as one track's **own groove** (see
+[Laid back and pushed](#laid-back-and-pushed-timing-between-instruments)), so that every instrument plays its band's
+timing.
+
+The bands come from filtering the mix, not from separate instruments, so assigning a band to an instrument is an
+approximation. The differences between the bands are small: at most 3/64 of a sixteenth, about 3 ms at 103 BPM.
+Against straight timing they are clear: about 18 ms on the 3rd sixteenth. Two effects are not in the presets: the
+surdo's slightly late first sixteenth (no checked figure) and the phrase-level speeding up and slowing down.
+
+An example to try, on General MIDI at 103 BPM, every track one bar of sixteenths:
+
+- the surdo: a low tom-like instrument, beat 1 short and beat 2 open and strong, with the low band;
+- the cavaquinho: a steel-string guitar's syncopated chords, with the mid band;
+- the drums: a shaker on every sixteenth (the 4th accented) and the tamborim's *teleco-teco*, with the high band.
+
+The drums are one track, so everything on it shares the high band's timing.
+
 ## Jazz swing: a ratio that depends on the tempo
 
 Swing is the long–short division of each beat's eighth notes. The textbook value is the triplet, 2 : 1. Measurements
@@ -88,8 +107,10 @@ show that real swing ratios depend on the instrument and above all on the tempo.
 both on 1/8 steps. These are swing ratios of 2 : 1 and about 1.65 : 1. On sixteenth steps, swing beyond about 1.6 : 1
 would need more than half a step, so these presets apply to tracks with eighth-note steps.
 
-Ostinato's groove applies one feel to the whole ensemble. The ride-against-soloist difference that Friberg and
-Sundström describe would need a groove per track: the presets give the ensemble's average swing.
+The presets give the ensemble's average swing. The ride-against-soloist difference that Friberg and Sundström
+describe can be played with a **per-track feel** (see [Laid back and pushed](#laid-back-and-pushed-timing-between-instruments)):
+for example, the ride on the shared swing and a soloist's track with a flatter swing of its own, or laid back a little.
+No preset holds these figures: the studies give them per recording, not as one pattern.
 
 ## Sixteenth swing in funk and soul drum breaks
 
@@ -153,9 +174,20 @@ drummers changed their sound as well as their timing: laid-back snare strokes we
 between the styles. A sister study ([Câmara et al. 2020b](#ref-camara2020b)) found the same with 21 guitarists and 21
 bassists. The papers describe these offsets in the range of tens of milliseconds.
 
-Ostinato can play this with a **per-track feel** (Groove tab: tick *Per-track feel*; Claude: `ostinato_set_groove` with
-`track` and `offset`): the whole track pushed or laid back, in 1/64 of a sixteenth, added to whatever groove it plays.
-There is no preset with measured figures for it yet: the exact numbers are in tables this review could not read.
+Ostinato plays this with a **per-track feel**. Nothing changes until you choose it: in the Groove tab, tick
+*Per-track feel*; for Claude, use `ostinato_set_groove` with `track`. Each track can then have either or both of:
+
+- **Push / lay back:** the whole track early or late by up to half a sixteenth, in 1/64 of a sixteenth (the slider
+  also shows milliseconds at the current tempo). It is added to whatever groove the track plays. Claude's `offset`
+  is in % of a sixteenth.
+- **An own groove** in place of the shared one. It starts as a copy of the shared groove, or straight where that one
+  doesn't fit. It is edited above the steps (*Edit*) like the shared one, and can be a preset, a swing or a saved
+  groove of yours. It sits on its own grid, so its length only has to divide the track's: a two-bar groove for a
+  clave cycle works, for example. The [son and salsa](#son-and-salsa-each-instrument-its-own-timing) example below
+  uses it with measured figures.
+
+Câmara et al.'s laid-back and pushed offsets are not a preset: their exact numbers are in tables this review could
+not read.
 
 ## Son and salsa: each instrument its own timing
 
@@ -167,8 +199,10 @@ of the two-side (the *ponche*) but on time on the three-side; in another the pia
 two-side. The leans differed between the bands, and so did what the musicians said they intended. The timing is
 also interactive: after a tempo change the bass fell behind for a moment, then caught up.
 
-This needs a groove **per instrument**, not one for all: in Ostinato, a track's **own groove** (a two-bar groove of 32
-sixteenths fits the clave cycle), and the bell straight. As an example, the HCD band (Poole's Tables 7 and 8).
+This needs a groove **per instrument**, not one for all. In Ostinato, the bass and the piano each get an **own
+groove** (a two-bar groove of 32 sixteenths fits the clave cycle), and the bell stays straight, with no shared groove.
+The example below is the HCD band (Poole's Tables 7 and 8), with the bass tumbao and the piano montuno of his Example 2
+(the piano also attacks beats 1 and 3 of the two-side, where Poole measured it 35 and 22 ms early) and the clave for reference.
 Poole gives the tempi in half notes (cut time; his Figure 9a says "minim bpm"): the HCD band's 100 is **200 quarter
 notes a minute**, a usual salsa tempo, so a sixteenth lasts 75 ms and 1 ms = 64/75 of a sixteenth:
 
@@ -180,8 +214,21 @@ notes a minute**, a usual salsa tempo, so a sixteenth lasts 75 ms and 1 ms = 64/
 | Piano, own groove (/64) | −30 | −17 | −19 | −9 | +13 | −5 | +20 | −19 | +3 |
 
 Positive: later than the bell. Only the locations where both play were measured, so the other steps stay at 0.
+
+**Presets "Son/salsa bass (2:3 clave, HCD band)"** and **"Son/salsa piano (2:3 clave, HCD band)"** (1/16 steps, two
+bars) hold the own-groove rows above. Each one is meant for one instrument's track, not for all of them. Set it up
+this way:
+
+1. Give the bass and the piano tracks a length of 32 sixteenths (or 64: the two bars repeat).
+2. Under *Per-track feel*, set each of them to *own groove*.
+3. With *Edit* set to that track, choose its preset.
+4. Leave the bell (and the clave) on no groove.
+
+For Claude: `ostinato_set_groove` with `track`, `own=true` and `preset="son_salsa_bass"` (or `"son_salsa_piano"`).
+The pattern must start on the two-side of the clave, as Poole's cycle does. The milliseconds were converted at
+200 BPM, and the presets keep their proportions at other tempi.
 Not modelled: the random spread around these means (standard deviations of 10 to 33 ms), tempo changes between
-sections, and the musicians reacting to each other.
+sections, a shift when the clave direction changes, and the musicians reacting to each other.
 
 ## Do listeners notice?
 
@@ -196,10 +243,13 @@ stored as a fixed pattern rather than as humanising noise.
 | Preset | Steps | Values (1/64 of a step) | Measured in |
 |---|---|---|---|
 | Samba | 1/16 | 0, 0, −8, −6 | 106 samba recordings ([Naveda et al. 2011](#ref-naveda2011)) |
+| Samba: low / mid / high band, a track's own groove | 1/16 | 0, 0, −7, −7 / 0, 0, −8, −5 / 0, 0, −8, −7 | the same, per frequency band ([Naveda et al. 2011](#ref-naveda2011)) |
 | Jazz swing (medium tempo) | 1/8 | 0, +21 | pianist, 130–140 BPM ([Datseris et al. 2019](#ref-datseris2019)) |
 | Jazz swing (fast tempo) | 1/8 | 0, +16 | pianist, 160–190 BPM ([Datseris et al. 2019](#ref-datseris2019)) |
 | Breakbeat sixteenth swing | 1/16 | 0, +6 | 30 drum breaks ([Frane 2017](#ref-frane2017)) |
 | Breakbeat sixteenth swing with delayed 2 | 1/16 | a bar: 0, +6 repeated, beat 2 (5th sixteenth) +2 | 30 drum breaks ([Frane 2017](#ref-frane2017)) |
+| Son/salsa bass (2:3 clave, HCD band), a track's own groove | 1/16 | two bars: −5, −16, −14, +4, −8 at the 5th, 13th, 21st, 23rd, 29th sixteenth | HCD band vs bell ([Poole 2021](#ref-poole2021)) |
+| Son/salsa piano (2:3 clave, HCD band), a track's own groove | 1/16 | two bars: −30, −17, −19, −9, +13, −5, +20, −19, +3 at the 1st, 5th, 9th, 13th, 15th, 21st, 23rd, 29th, 31st | HCD band vs bell ([Poole 2021](#ref-poole2021)) |
 | Viennese waltz | 1/4 (or 1/8) | 0, −11, −3 | 34 *Blue Danube* recordings ([Yang 2022](#ref-yang2022)) |
 | Jembe: Manjanin | 8T | 0, −12, −13 | jembe ensembles, Bamako ([Polak 2010](#ref-polak2010)) |
 | Jembe: Woloso | 1/8 | 0, +10 | jembe ensembles, Bamako ([Polak 2010](#ref-polak2010)) |
@@ -217,13 +267,23 @@ swung or set step by step, as a preset of yours: in `groove_presets.json` in the
 and deletable. Claude does the same with `ostinato_set_groove` (`swing`, `save_as`, `delete_preset`). These are not
 measured feels, so they are not in the table above.
 
+**Comparing and checking.** The switch at the top of the Groove tab, *Grooves on* / *Straight (all off)*, plays every
+track straight for now: the shared groove, the own grooves and the push / lay back are all kept, so you can hear a
+groove against the grid and switch it back. Claude does the same with `ostinato_set_groove` (`bypass`). Above the
+steps, every track's length bar shows what each step plays right now: no note, a note on time (green), early (amber)
+or late (red). The stronger the colour, the further the note is off the grid. This includes the notes' own nudges,
+the groove and the track's feel.
+
 ## Open questions
 
 - **Tempo dependence.** Jazz swing flattens as the tempo rises, so a preset in steps is right for one range of tempi.
   The two jazz presets cover medium and fast.
-- **One feel per ensemble.** Several studies find different timing per instrument: the ride against the soloist in
-  jazz, the surdo's late first sixteenth in samba, the jembe parts' different proportions. Ostinato's single groove
-  takes the ensemble's common pattern.
+- **Per-instrument presets.** Several studies find different timing per instrument: the ride against the soloist in
+  jazz, the surdo's late first sixteenth in samba, the jembe parts' different proportions. The per-track feel can play
+  all of these. Son/salsa (the bass and the piano of one band) and samba (per frequency band) have presets per
+  instrument; the others are still one pattern for the ensemble.
+- **Random spread and interaction.** The studies report a spread around each mean (Poole: 10 to 33 ms). Ostinato
+  plays the means only, and so does not model looseness, tempo changes or musicians reacting to each other.
 - **Missing figures.** Laid-back and pushed offsets ([Câmara et al. 2020](#ref-camara2020)), the samba pandeiro
   durations ([Haugen & Godøy 2014](#ref-haugen2014)) and jembe Sunun ([Polak 2010](#ref-polak2010)) would make further
   presets once their tables are checked.

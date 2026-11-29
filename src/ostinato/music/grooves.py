@@ -34,6 +34,16 @@ PRESETS: tuple[Preset, ...] = (
     Preset("samba", "Samba", Fraction(1, 4), (0, 0, -8, -6),
            "3rd and 4th sixteenth of each beat early (about 12% and 9% of a sixteenth)",
            "Naveda, Gouyon, Guedes & Leman 2011: 106 samba recordings, mean 103 BPM"),
+    # samba per frequency band (each a track's own groove; the bands are roughly instruments): beats x 256
+    Preset("samba_low", "Samba: low band (surdo)", Fraction(1, 4), (0, 0, -7, -7),
+           "a low instrument's own groove (surdo): 3rd and 4th sixteenth early, about equally",
+           "Naveda, Gouyon, Guedes & Leman 2011: low band, -0.026 / -0.028 beats"),
+    Preset("samba_mid", "Samba: mid band (pandeiro, cavaquinho)", Fraction(1, 4), (0, 0, -8, -5),
+           "a middle instrument's own groove: 3rd sixteenth early, the 4th less",
+           "Naveda, Gouyon, Guedes & Leman 2011: mid band, -0.031 / -0.018 beats"),
+    Preset("samba_high", "Samba: high band (shaker, tamborim)", Fraction(1, 4), (0, 0, -8, -7),
+           "a high instrument's own groove (shaker, tamborim): 3rd and 4th sixteenth early",
+           "Naveda, Gouyon, Guedes & Leman 2011: high band, -0.032 / -0.027 beats"),
     Preset("jazz_swing_medium", "Jazz swing (medium tempo)", Fraction(1, 2), (0, 21),
            "swing ratio 2:1, off-beat eighth a third of an eighth late; for about 120-150 BPM",
            "Datseris et al. 2019: ratios 1.9-2.1 at 130-140 BPM; Friberg & Sundström 2002"),
@@ -47,6 +57,20 @@ PRESETS: tuple[Preset, ...] = (
            (0, 6, 0, 6, 2, 6, 0, 6, 0, 6, 0, 6, 0, 6, 0, 6),
            "the breakbeat swing over a bar, beat 2 (the backbeat snare) slightly late: beat 1 lasts 25.21% of the bar",
            "Frane 2017: median ratio 1.2:1; backbeat delay at beat 2, not at beat 4"),
+    # son / salsa: one groove per instrument (a track's own groove), over the two-bar 2:3 son clave cycle (the two-side
+    # first), against a straight bell; Poole's ms at 200 BPM (a sixteenth 75 ms): 1 ms = 64/75 of a sixteenth
+    Preset("son_salsa_bass", "Son/salsa bass (2:3 clave, HCD band)", Fraction(1, 4),
+           (0, 0, 0, 0, -5, 0, 0, 0, 0, 0, 0, 0, -16, 0, 0, 0,
+            0, 0, 0, 0, -14, 0, 4, 0, 0, 0, 0, 0, -8, 0, 0, 0),
+           "a bass track's own groove: two bars of 2:3 son clave, the tumbao against a straight bell; "
+           "the ponche (beat 4 of the two-side) early",
+           "Poole 2021: HCD band, montuno, bass vs bell (Tables 7, 8), at 200 BPM"),
+    Preset("son_salsa_piano", "Son/salsa piano (2:3 clave, HCD band)", Fraction(1, 4),
+           (-30, 0, 0, 0, -17, 0, 0, 0, -19, 0, 0, 0, -9, 0, 13, 0,
+            0, 0, 0, 0, -5, 0, 20, 0, 0, 0, 0, 0, -19, 0, 3, 0),
+           "a piano track's own groove: two bars of 2:3 son clave, the montuno against a straight bell; "
+           "on-beats early, off-beats late",
+           "Poole 2021: HCD band, montuno, piano vs bell (Tables 7, 8), at 200 BPM"),
     Preset("viennese_waltz", "Viennese waltz", Fraction(1), (0, -11, -3),
            "short-long-medium beats (about 1 : 1.4 : 1.3): the second beat comes early",
            "Yang 2022: 34 recordings of The Blue Danube, Viennese orchestras"),

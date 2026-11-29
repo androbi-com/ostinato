@@ -753,6 +753,44 @@ def test_track_feel_push_and_own_groove(virtual, cfgdir):
         s.set_track_feel(1, offset=40)
 
 
+def test_samba_band_presets():
+    """Naveda et al.'s offsets per band (beats; a beat is 256/64 of a sixteenth); their mean is the Samba preset."""
+    from ostinato.music import grooves as GR
+
+    bands = {"samba_low": (-0.026, -0.028), "samba_mid": (-0.031, -0.018), "samba_high": (-0.032, -0.027)}
+    for name, (third, fourth) in bands.items():
+        assert GR.BY_NAME[name].values == (0, 0, round(third * 256), round(fourth * 256))
+    mean = [sum(GR.BY_NAME[n].values[i] for n in bands) / 3 for i in range(4)]
+    assert [round(x) for x in mean] == list(GR.BY_NAME["samba"].values)
+
+
+def test_son_salsa_presets_per_instrument(virtual, cfgdir):
+    """The son/salsa presets are Poole's HCD figures (ms vs the bell at 200 BPM: 1 ms = 64/75 of a sixteenth), each a
+    track's own groove over the two-bar clave cycle; the bell, with no groove, stays straight."""
+    from ostinato.music import grooves as GR
+
+    ms = {"son_salsa_bass": {5: -6, 13: -19, 21: -16, 23: 5, 29: -9},
+          "son_salsa_piano": {1: -35, 5: -20, 9: -22, 13: -10, 15: 15, 21: -6, 23: 23, 29: -22, 31: 4}}
+    for name, at in ms.items():
+        p = GR.BY_NAME[name]
+        assert len(p.values) == 32 and p.step == F(1, 4)
+        assert {i + 1: v for i, v in enumerate(p.values) if v} == {s: round(x * 64 / 75) for s, x in at.items()}
+    s = Session(virtual)
+    for t in (1, 2, 3):
+        s.set_length(t, steps=32)
+    s.write(4, seq(*[ev(i, 56) for i in range(0, 32, 2)], steps=32, kind="drums"), "bell")
+    s.write(1, seq(ev(4, 45), ev(12, 50), steps=32), "bass")
+    s.write(2, seq(ev(0, 57, 60, 64), ev(14, 57, 60, 64), steps=32), "piano")
+    s.set_track_feel(1, own=True)
+    s.set_track_feel(2, own=True)
+    s.set_groove_preset("son_salsa_bass", track=1)
+    s.set_groove_preset("Son/salsa piano (2:3 clave, HCD band)", track=2)  # (by its label too)
+    raw = lambda t: {e.start: e.offset for e in virtual.reader.read(t).events}
+    assert raw(1) == {F(1): F(-5, 256), F(3): F(-16, 256)}  # (beat 2, the ponche on beat 4)
+    assert raw(2) == {F(0): F(-30, 256), F(7, 2): F(13, 256)}  # (beat 1 early, the "and" of 4 late)
+    assert set(raw(4).values()) == {0}  # (the bell straight)
+
+
 def test_grooves_off_and_on_again(virtual, cfgdir):
     """Bypass: every track straight for now, the groove and the tracks' feels kept (also edits made meanwhile); off
     again: as they were. Kept over a restart too."""
