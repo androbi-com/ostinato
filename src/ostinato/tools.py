@@ -488,9 +488,13 @@ def register(mcp, session) -> list[str]:
                                       remove: bool = False, preset: str | None = None, swing: float | None = None,
                                       save_as: str | None = None, delete_preset: str | None = None,
                                       track: int | None = None, offset: float | None = None,
-                                      own: bool | None = None, bypass: bool | None = None) -> str:
+                                      mode: str | None = None, pool: str | int | None = None,
+                                      pool_add: str | None = None, pool_remove: str | int | None = None,
+                                      assign: str | int | None = None,
+                                      bypass: bool | None = None, reset: bool = False) -> str:
             """The groove: per step, how late (+) or early (-) it is played, in % of a step (with 1/16 steps, +10 is a
-            tenth of a sixteenth late). There is one groove. Its steps can be set only while every track has the
+            tenth of a sixteenth late). Two modes (mode=): "one", one groove for all (described first), and
+            "per_track", per-track grooves (below). In mode "one" there is one groove. Its steps can be set only while every track has the
             same step length (ostinato_set_length), and its length (2 steps or more) must divide every track's length
             (64 and 32 steps: 2 to 32): else it is refused. The list repeats over the pattern ([0, 15]: swung
             sixteenths). In steps, not milliseconds: it follows the tempo. Ostinato keeps it and writes it into the steps' timing offsets (the FM-1's nudges);
@@ -508,14 +512,23 @@ def register(mcp, session) -> list[str]:
             preset="custom": keep the steps, but as a custom groove (no longer the preset's).
             swing: a drum machine's swing, in % of a step: every second step that much late, the others on time (its
               length stays; a new groove has 2 steps). Only while the groove is a pure swing (or straight).
-            Per-track feel (optional; without it every track plays the shared groove as above):
-            track: work on that track's own groove instead of the shared one (percents, straight, preset, swing,
-              save_as; remove=true takes the own groove away: the shared one again). Its own groove is on its own
-              grid (its length must divide the track's length), e.g. 32 sixteenths for a two-bar clave cycle.
-            own: true gives the track a groove of its own (a copy of the shared one where it fits, else straight),
-              false takes it away.
+            mode: "one" or "per_track". Each mode keeps its own setup; the first switch to "per_track" puts the one
+              groove into the pool, played by the tracks that played it.
+            Per-track grooves: each track plays a measured preset as it is (where it goes onto the track), a groove
+              of the pool (the user's grooves, changeable), or none (straight). A pool groove changed changes on every
+              track that plays it.
+            pool_add: a copy of a preset (by name; a measured one to change it) into the pool, or "" for a straight
+              one of 2 steps (named "Groove").
+            pool_remove: a groove out of the pool, by its title or id (its tracks play straight).
+            pool: the pool's groove (title or id) that percents, straight, preset (its steps from a preset), swing,
+              save_as and remove (every step to 0) work on, instead of the one groove. Its length must divide the
+              lengths of the tracks that play it, e.g. 32 sixteenths for a two-bar clave cycle.
+            assign: with track, what it plays: a pool groove (title or id), or a measured preset (name or label);
+              "" or "none": straight. Only where it fits the track (the step length, a length dividing the track's).
             offset: with track, the whole track late (+, laid back) or early (-, pushed), in % of a sixteenth
-              (-50..+48; 1 ms at 100 BPM is 0.67%).
+              (-50..+48; 1 ms at 100 BPM is 0.67%), in either mode.
+            reset=true: every groove away (the one groove, the pool and the tracks' push / lay back); every track
+              plays straight (the user's presets stay; the mode too).
             bypass: true plays every track straight for now (the groove, its tracks and the tracks' feels are
               kept), false brings them back: to compare a groove with straight.
             save_as: save the groove as a preset of the user's under this name (listed with the shipped ones; the
@@ -523,9 +536,9 @@ def register(mcp, session) -> list[str]:
             preset: a feel measured in recordings (see GROOVES.md), fitted to the tracks' step length: "samba",
               "jazz_swing_medium", "jazz_swing_fast" (both on 1/8 steps), "breakbeat_swing", "breakbeat_swing_late2"
               (a bar of 1/16 steps), "viennese_waltz" (1/4 or
-              1/8 steps), "jembe_manjanin" (8T steps), "jembe_woloso"; per instrument, each as a track's own
+              1/8 steps), "jembe_manjanin" (8T steps), "jembe_woloso"; per instrument, each as one track's
               groove (two bars of 1/16 steps, 2:3 son clave, the bell straight): "son_salsa_bass",
-              "son_salsa_piano"; samba per frequency band, each as a track's own groove: "samba_low" (surdo),
+              "son_salsa_piano"; samba per frequency band, each as one track's groove (per_track): "samba_low" (surdo),
               "samba_mid" (pandeiro, cavaquinho), "samba_high" (shaker, tamborim). Same conditions as percents.
             Without any of them: the groove, which tracks play it, the presets that go onto the tracks now, and what
             can be changed now."""
@@ -535,6 +548,8 @@ def register(mcp, session) -> list[str]:
                 return "This device cannot play timing offsets, so it cannot play a groove."
 
             def now() -> str:
+                if session.groove_mode() == "pool":
+                    return pooled()
                 g = session.groove()
                 if g is None:
                     _, why = session.groove_grid()
@@ -563,16 +578,33 @@ def register(mcp, session) -> list[str]:
                 return "\n".join(lines)
 
             def feels() -> list[str]:
-                out = []
-                for t, f in sorted(session.track_feels().items()):
-                    parts = []
-                    if f.offset:
-                        parts.append(f"{'laid back' if f.offset > 0 else 'pushed'} {abs(f.offset) * 100 / 64:.1f}% "
-                                     "of a sixteenth")
-                    if f.groove is not None:
-                        parts.append("own " + f.groove.text())
-                    out.append(f"Track {t} feel: " + "; ".join(parts) + ".")
-                return out
+                return [f"Track {t}: {'laid back' if f.offset > 0 else 'pushed'} {abs(f.offset) * 100 / 64:.1f}% of a "
+                        "sixteenth." for t, f in sorted(session.track_feels().items())]
+
+            def pooled() -> str:
+                from .music import grooves as GR
+
+                lines = ["Grooves are OFF for now (bypass): every track plays straight; what follows is kept."] \
+                    if session.groove_bypassed() else []
+                lines.append("Mode: per-track grooves (each track plays a groove of the pool, or none).")
+                pool, assign, grids = session.groove_pool(), session.groove_assign(), session.grids()
+                for t, a in sorted(assign.items()):
+                    if isinstance(a, str) and (p := GR.by_name().get(a)) is not None:
+                        lines.append(f"Track {t} plays the measured preset {p.label!r} ({a}).")
+                for e in pool:
+                    p = GR.by_name().get(e.groove.name)
+                    users = [t for t, i in assign.items() if i == e.id]
+                    lines.append(f"Pool groove {e.id} {e.title!r}: {e.groove.text()}"
+                                 + (f" (the preset {p.label!r})" if p else " (custom)")
+                                 + "; played by " + (", ".join(f"track {t}" for t in sorted(users)) or "no track")
+                                 + "; fits " + (", ".join(f"track {t}" for t, gr in grids.items()
+                                                          if e.groove.fits(gr)) or "no track") + ".")
+                if not pool:
+                    lines.append("The pool is empty: pool_add puts a preset (or a straight groove) into it.")
+                straight = [t for t in grids if t not in assign]
+                if straight:
+                    lines.append("Straight: " + ", ".join(f"track {t}" for t in straight) + ".")
+                return "\n".join(lines + feels())
 
             def presets() -> str:
                 ps = session.groove_presets()
@@ -582,35 +614,55 @@ def register(mcp, session) -> list[str]:
                          "No preset goes onto the tracks now.")
                         + " Each preset goes onto (step length, pattern length): " + " | ".join(every) + ".")
             if percents is None and not straight and apply_to is None and not remove and preset is None and \
-                    swing is None and not save_as and not delete_preset and offset is None and own is None and \
-                    bypass is None:
+                    swing is None and not save_as and not delete_preset and offset is None and mode is None and \
+                    pool is None and pool_add is None and pool_remove is None and assign is None and bypass is None \
+                    and not reset:
                 return "\n".join([await _run(now), await _run(presets)])
             out = []
             try:
+                if reset:
+                    await _run(session.reset_grooves)
+                    return "Grooves reset: no groove, no track feel; every track plays straight."
                 if bypass is not None:
                     on = await _run(session.set_groove_bypass, bypass)
                     out.append("Grooves off: every track plays straight (all kept)." if on else "Grooves on again.")
-                if track is not None and (offset is not None or own is not None or remove):
-                    await _run(session.set_track_feel, track,
-                               None if offset is None else round(float(offset) * 64 / 100),
-                               False if remove else own)
-                    out.append(f"Track {track}: feel set.")
-                    remove = False
+                if mode is not None:
+                    m = await _run(session.set_groove_mode, mode)
+                    out.append("Mode: " + ("one groove for all." if m == "one" else "per-track grooves."))
+                if pool_add is not None:
+                    e = await _run(session.pool_add, pool_add or None)
+                    out.append(f"Into the pool: {e.title!r} (id {e.id}).")
+                if pool_remove is not None:
+                    e = await _run(session.pool_remove, pool_remove)
+                    out.append(f"Out of the pool: {e.title!r}.")
+                if track is not None and offset is not None:
+                    await _run(session.set_track_feel, track, round(float(offset) * 64 / 100))
+                    out.append(f"Track {track}: push / lay back set.")
+                if track is not None and assign is not None:
+                    a = None if str(assign).strip().lower() in ("", "none", "straight") else assign
+                    try:  # (a groove of the pool, or else a measured preset)
+                        what = await _run(session.assign_groove, track, a)
+                    except ValueError as ex:
+                        if a is None or "no groove" not in str(ex):
+                            raise
+                        what = await _run(session.assign_groove, track, None, str(a))
+                    out.append(f"Track {track} plays " + (repr(what) if what else "straight") + ".")
+                target = None if pool is None else (await _run(session.find_pool, pool)).id  # (None: the one)
                 if delete_preset:
                     out.append(f"Preset {await _run(session.delete_groove_preset, delete_preset)!r} deleted.")
                 if swing is not None:
-                    await _run(session.set_groove_swing, swing, "server", track)
+                    await _run(session.set_groove_swing, swing, "server", target)
                 if straight and not remove:
-                    after = await _run(session.set_groove_straight, "server", track)
+                    after = await _run(session.set_groove_straight, "server", target)
                     out.append("Groove: every step at 0%." if after else "There is no groove.")
                 elif preset is not None and preset.strip().lower() == "custom" and not remove:
-                    await _run(session.set_groove_custom, "server", track)
+                    await _run(session.set_groove_custom, "server", target)
                 elif preset is not None and not remove:
-                    before, after = await _run(session.set_groove_preset, preset, "server", track)
+                    before, after = await _run(session.set_groove_preset, preset, "server", target)
                     out.append(f"Groove set from the preset; was {before.text() if before else 'straight'}.")
                 elif remove or percents is not None:
                     before, after = await _run(session.set_groove, None if remove else percents, resolution,
-                                               "server", track)
+                                               "server", target)
                     text = "Groove: " + (after.text() if after else "straight (no groove)")
                     if after and percents and any(abs(p - q) > 1e-9 for p, q in zip(percents, after.percents)):
                         text += f" (rounded to 1/{after.res} of a step)"
@@ -624,7 +676,7 @@ def register(mcp, session) -> list[str]:
                     else:
                         return 'apply_to: "all" or a list of tracks, e.g. [1, 4]'
                 if save_as:
-                    await _run(session.save_groove_preset, save_as, "server", track)
+                    await _run(session.save_groove_preset, save_as, "server", target)
                     out.append(f"Saved as the preset {save_as!r}.")
             except (ValueError, RuntimeError) as ex:
                 return "\n".join(out + [f"Not changed: {ex}."])

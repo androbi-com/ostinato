@@ -619,8 +619,9 @@ def test_one_groove_and_its_tracks(virtual):
     assert s.groove_tracks() == [1, 4]
     assert s.set_groove_use(None, {2: True}).tracks == [1, 2, 4]
     assert s.set_groove_use(True).all and s.groove_tracks() == [1, 2, 3, 4]
-    with pytest.raises(ValueError, match="all tracks"):
-        s.set_groove_use(None, {2: False})
+    off2 = s.set_groove_use(None, {2: False})  # (one by one from "all": every track that fits, then 2 off)
+    assert not off2.all and off2.tracks == [1, 3, 4]
+    s.set_groove_use(True)
     # kept in a saved state
     s.set_groove_use(False, {3: False})
     s.save_state("swung")
@@ -720,9 +721,10 @@ def test_swing_and_your_own_groove_presets(virtual, cfgdir):
     assert "user_my_late_two" not in GR.by_name() and s.groove().name == "" and s.groove().values[4] == 2
 
 
-def test_track_feel_push_and_own_groove(virtual, cfgdir):
-    """Per track: a push / lay back added to whatever it plays, and a groove of its own instead of the shared one
-    (on its grid, e.g. two bars). What the tools read stays without it; on the device it is in the offsets."""
+def test_track_feel_push_and_per_track_grooves(virtual, cfgdir):
+    """Per track: a push / lay back added to whatever it plays (either mode). Per-track grooves: a pool of grooves,
+    each track playing one of them (on its grid, e.g. two bars) or none. What the tools read stays without them; on
+    the device they are in the offsets."""
     from ostinato.model import TrackFeel
 
     s = Session(virtual)
@@ -731,26 +733,77 @@ def test_track_feel_push_and_own_groove(virtual, cfgdir):
     s.write(4, seq(*[ev(i, 36) for i in range(0, 32, 4)], steps=32, kind="drums"), "kicks")
     s.write(1, seq(ev(4, 45), ev(12, 50), steps=32), "bass")  # (beats 2 and 4 of bar 1)
     raw = lambda t: {e.start: e.offset for e in virtual.reader.read(t).events}
-    s.set_groove([0, 9.375])  # (the shared groove: 16th swing; on beats it is 0)
+    s.set_groove([0, 9.375])  # (the one groove: 16th swing; on beats it is 0)
     assert raw(1) == {F(1): 0, F(3): 0}
     f = s.set_track_feel(1, offset=-6)  # (pushed: 6/64 of a sixteenth early)
-    assert f == TrackFeel(-6, None) and raw(1) == {F(1): F(-6, 256), F(3): F(-6, 256)}
+    assert f == TrackFeel(-6) and raw(1) == {F(1): F(-6, 256), F(3): F(-6, 256)}
     assert s.read(1).events[0].offset == 0  # (read: without it)
-    s.set_track_feel(1, own=True)  # (a copy of the shared groove)
-    assert s.track_feels()[1].groove.values == [0, 6]
+    s.set_groove_use(tracks={1: False})  # (one by one, from "all": the others keep it)
+    assert s.groove_use().tracks == [2, 3, 4] and raw(1) == {F(1): F(-6, 256), F(3): F(-6, 256)}
+    s.set_groove_use(tracks={1: True})
+    # per-track grooves: the first switch puts the one groove into the pool, for the tracks that played it
+    assert s.set_groove_mode("per_track") == "pool"
+    pool = s.groove_pool()
+    assert [(p.id, p.title, p.groove.values) for p in pool] == [(1, "Groove", [0, 6])]
+    assert s.groove_assign() == {1: 1, 2: 1, 3: 1, 4: 1}
+    clave = s.pool_add()  # (a straight one, 2 steps)
+    assert clave.title == "Groove 2" and clave.groove.values == [0, 0]
     own = [0] * 32
     own[12] = 8 * 100 / 64  # (late on beat 4 of the two-side only)
-    s.set_groove(own, track=1)
-    assert raw(1) == {F(1): F(-6, 256), F(3): F(2, 256)}  # (beat 4: +8 own, -6 pushed)
-    assert raw(4)[F(0)] == 0  # (the others: the shared groove)
+    s.set_groove(own, pool=clave.id)
+    s.assign_groove(1, clave.id)
+    assert raw(1) == {F(1): F(-6, 256), F(3): F(2, 256)}  # (beat 4: +8 its groove, -6 pushed)
+    assert raw(4)[F(0)] == 0  # (the others: the first groove)
     with pytest.raises(ValueError, match="divide 32"):
-        s.set_groove([0, 1, 2], track=1)
+        s.set_groove([0, 1, 2], pool=clave.id)
+    samba = s.pool_add("samba_low")  # (a copy of a measured preset, to change it: its short name)
+    assert samba.title == "Samba: low band" and samba.groove.name == "samba_low"
+    assert s.find_pool("samba: LOW band").id == samba.id  # (by its title too)
+    assert "samba_mid" in s.measured_for(3) and "jazz_swing_fast" not in s.measured_for(3)  # (1/16 steps: not 1/8)
+    assert s.assign_groove(3, preset="samba_mid") == "Samba: mid band (pandeiro, cavaquinho)"  # (as it is)
+    assert s.groove_assign()[3] == "samba_mid" and s.groove_pool()[-1].id == samba.id  # (not into the pool)
+    with pytest.raises(ValueError, match="does not go onto"):
+        s.assign_groove(3, preset="jazz_swing_fast")
     s2 = Session(virtual)  # (kept)
-    assert s2.track_feels()[1].offset == -6 and s2.track_feels()[1].groove.values[12] == 8
-    s.set_track_feel(1, offset=0, own=False)
-    assert 1 not in s.track_feels() and raw(1) == {F(1): 0, F(3): 0}
+    assert s2.groove_mode() == "pool" and s2.track_feels()[1].offset == -6
+    assert [p.title for p in s2.groove_pool()] == ["Groove", "Groove 2", "Samba: low band"]
+    assert s2.groove_assign()[1] == clave.id and s2.groove_assign()[3] == "samba_mid"
+    s.assign_groove(1, None)  # (straight, still pushed)
+    assert raw(1) == {F(1): F(-6, 256), F(3): F(-6, 256)}
+    s.assign_groove(1, clave.id)
+    s.pool_remove(clave.id)  # (its tracks: straight)
+    assert 1 not in s.groove_assign() and raw(1) == {F(1): F(-6, 256), F(3): F(-6, 256)}
+    assert s.set_groove_mode("one") == "one"  # (each mode keeps its own setup)
+    assert s.groove().values == [0, 6] and s.groove_tracks() == [1, 2, 3, 4]
+    s.set_groove_bypass(True)
+    s.reset_grooves()  # (everything away: the one groove, the pool, the feels, the bypass)
+    assert s.groove() is None and s.track_feels() == {} and not s.groove_bypassed() and s.groove_pool() == []
+    assert raw(1) == {F(1): 0, F(3): 0} and Session(virtual).track_feels() == {}
     with pytest.raises(ValueError):
         s.set_track_feel(1, offset=40)
+
+
+def test_own_grooves_kept_before_the_pool_become_pool_grooves(virtual, cfgdir):
+    """grooves.json from before the pool: a track's own groove that is a measured preset is played as it is, any
+    other becomes a groove of the pool; by its track where it was on; per-track grooves mode."""
+    import json
+
+    from ostinato.config import config_dir
+
+    s = Session(virtual)
+    s.set_groove([0, 9.375])
+    path = config_dir() / "grooves.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    own = {"values": [0, 0, -7, -7], "step": "1/4", "res": 64, "name": "samba_low"}
+    data[virtual.name]["feels"] = {"1": {"offset": -6, "groove": own, "plays": True},
+                                   "2": {"offset": 0, "groove": {**own, "name": ""}, "plays": False}}
+    for k in ("mode", "pool", "assign"):
+        data[virtual.name].pop(k, None)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    s2 = Session(virtual)
+    assert s2.groove_mode() == "pool"
+    assert [p.title for p in s2.groove_pool()] == ["Track 2"]
+    assert s2.groove_assign() == {1: "samba_low"} and s2.track_feels()[1].offset == -6 and 2 not in s2.track_feels()
 
 
 def test_samba_band_presets():
@@ -766,7 +819,7 @@ def test_samba_band_presets():
 
 def test_son_salsa_presets_per_instrument(virtual, cfgdir):
     """The son/salsa presets are Poole's HCD figures (ms vs the bell at 200 BPM: 1 ms = 64/75 of a sixteenth), each a
-    track's own groove over the two-bar clave cycle; the bell, with no groove, stays straight."""
+    track's groove (per-track grooves) over the two-bar clave cycle; the bell, with no groove, stays straight."""
     from ostinato.music import grooves as GR
 
     ms = {"son_salsa_bass": {5: -6, 13: -19, 21: -16, 23: 5, 29: -9},
@@ -781,10 +834,9 @@ def test_son_salsa_presets_per_instrument(virtual, cfgdir):
     s.write(4, seq(*[ev(i, 56) for i in range(0, 32, 2)], steps=32, kind="drums"), "bell")
     s.write(1, seq(ev(4, 45), ev(12, 50), steps=32), "bass")
     s.write(2, seq(ev(0, 57, 60, 64), ev(14, 57, 60, 64), steps=32), "piano")
-    s.set_track_feel(1, own=True)
-    s.set_track_feel(2, own=True)
-    s.set_groove_preset("son_salsa_bass", track=1)
-    s.set_groove_preset("Son/salsa piano (2:3 clave, HCD band)", track=2)  # (by its label too)
+    s.set_groove_mode("per_track")
+    s.assign_groove(1, preset="son_salsa_bass")  # (measured: played as it is)
+    s.assign_groove(2, preset="Son/salsa piano (2:3 clave, HCD band)")  # (by its label too)
     raw = lambda t: {e.start: e.offset for e in virtual.reader.read(t).events}
     assert raw(1) == {F(1): F(-5, 256), F(3): F(-16, 256)}  # (beat 2, the ponche on beat 4)
     assert raw(2) == {F(0): F(-30, 256), F(7, 2): F(13, 256)}  # (beat 1 early, the "and" of 4 late)

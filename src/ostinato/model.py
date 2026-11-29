@@ -166,12 +166,9 @@ FEEL_MAX = 32  # at most half a sixteenth either way (as a groove's range)
 
 @dataclass
 class TrackFeel:
-    """How one track sits against the others (both optional; the default changes nothing):
-    - offset: the whole track late (laid back, +) or early (pushed, -), in 1/64 of a sixteenth (FEEL_UNIT beats);
-    - groove: a groove of its own, played instead of the shared one (on its own grid: e.g. a bass that is late on one
-      beat of a two-bar clave cycle only). The track plays it with the offset added."""
+    """How one track sits against the others: offset, the whole track late (laid back, +) or early (pushed, -), in
+    1/64 of a sixteenth (FEEL_UNIT beats), added to whatever groove it plays (0: the default, changes nothing)."""
     offset: int = 0
-    groove: "Groove | None" = None
 
     def __post_init__(self) -> None:
         if isinstance(self.offset, bool) or not isinstance(self.offset, int) or not -FEEL_MAX <= self.offset < FEEL_MAX:
@@ -180,16 +177,31 @@ class TrackFeel:
 
     @property
     def default(self) -> bool:
-        return self.offset == 0 and self.groove is None
+        return self.offset == 0
 
     def to_dict(self) -> dict:
-        return {"offset": self.offset, "groove": self.groove.to_dict() if self.groove else None}
+        return {"offset": self.offset}
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "TrackFeel":
-        if not d:
-            return cls()
-        return cls(int(d.get("offset") or 0), Groove.from_dict(d["groove"]) if d.get("groove") else None)
+        return cls(int((d or {}).get("offset") or 0))
+
+
+@dataclass
+class PoolGroove:
+    """A groove of the pool (per-track grooves mode): any track can play it (where it fits the track), and every
+    track that plays it changes with it. id: fixed, title: what it is called (a preset's label at first; a preset's
+    groove changed keeps its title, as a custom groove: groove.name "")."""
+    id: int
+    title: str
+    groove: Groove
+
+    def to_dict(self) -> dict:
+        return {"id": self.id, "title": self.title, "groove": self.groove.to_dict()}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "PoolGroove":
+        return cls(int(d["id"]), str(d["title"]), Groove.from_dict(d["groove"]))
 
 
 @dataclass

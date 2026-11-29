@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any
 
-from .model import (FEEL_UNIT, DeviceEvent, Grid, Groove, GrooveUse, Key, Meter, MixValue, Sequence, TrackFeel,
+from .model import (FEEL_UNIT, DeviceEvent, Grid, Groove, GrooveUse, Key, Meter, MixValue, Sequence, PoolGroove, TrackFeel,
                     TrackInfo, WriteReport)
 from .music import meter as MT
 
@@ -435,23 +435,73 @@ class Session:
     def _load_grooves(self) -> None:
         from .config import config_dir
 
-        self._groove: Groove | None = None
+        self._groove: Groove | None = None  # the one groove for all (mode "one")
         self._use = GrooveUse()
+        self._mode = "one"  # "one": one groove for all (the tracks chosen); "pool": per-track grooves, from the pool
+        self._pool: list[PoolGroove] = []  # the per-track grooves (mode "pool")
+        # track -> what it plays in per-track mode: a pool groove (its id), or a measured preset (its name), fitted to
+        # the track's steps; none: straight
+        self._assign: dict[int, int | str] = {}
         self._rendered: dict[int, Groove | None] = {}  # track -> the groove written into it on the device
-        self._feels: dict[int, TrackFeel] = {}  # track -> its push / lay back and own groove (the default: none)
+        self._feels: dict[int, TrackFeel] = {}  # track -> its push / lay back (the default: none)
         self._bypass = False  # every groove off for now (all kept): to compare with straight
         self._grids_seen: dict[int, tuple] | None = None  # the tracks' lengths the use was last checked against
         try:
             data = json.loads((config_dir() / "grooves.json").read_text(encoding="utf-8")).get(self.backend.name) or {}
-            self._groove = Groove.from_dict(data["groove"]) if data.get("groove") else None
-            self._use = GrooveUse.from_dict(data.get("use"))
+            self._groove_from(data)
             self._rendered = {int(t): Groove.from_dict(g) if g else None for t, g in (data.get("rendered") or {}).items()}
-            self._feels = {int(t): TrackFeel.from_dict(f) for t, f in (data.get("feels") or {}).items()}
             self._bypass = bool(data.get("bypass"))
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
             log.warning("grooves.json: %s", e)
+
+    def _groove_data(self) -> dict:
+        """The grooves as kept (grooves.json, a saved state): both modes' setups and the tracks' feels."""
+        return {"groove": self._groove.to_dict() if self._groove else None, "use": self._use.to_dict(),
+                "mode": self._mode, "pool": [p.to_dict() for p in self._pool],
+                "assign": {str(t): i for t, i in sorted(self._assign.items())},
+                "feels": {str(t): f.to_dict() for t, f in sorted(self._feels.items())}}
+
+    def _groove_from(self, data: dict) -> None:
+        """The grooves from _groove_data (not the rendered ones, nor the bypass). Kept before the pool (a track's own
+        groove, with "plays"): a measured preset is played as it is, any other own groove becomes a groove of the pool;
+        by its track, where it was on."""
+        from .music import grooves as GR
+
+        self._groove = Groove.from_dict(data["groove"]) if data.get("groove") else None
+        self._use = GrooveUse.from_dict(data.get("use"))
+        self._mode = "pool" if data.get("mode") == "pool" else "one"
+        self._pool = [PoolGroove.from_dict(p) for p in data.get("pool") or []]
+        self._assign = {int(t): i if isinstance(i, str) else int(i) for t, i in (data.get("assign") or {}).items()}
+        self._feels = {}
+        for t, f in (data.get("feels") or {}).items():
+            feel = TrackFeel.from_dict(f)
+            if not feel.default:
+                self._feels[int(t)] = feel
+            if isinstance(f, dict) and f.get("groove"):  # (an own groove: kept before the pool)
+                g = Groove.from_dict(f["groove"])
+                p = GR.by_name().get(g.name)
+                if p is not None and not p.user:  # (a measured preset: played as it is)
+                    if f.get("plays", True):
+                        self._assign[int(t)] = p.name
+                else:
+                    entry = PoolGroove(self._next_pool_id(), self._pool_title(self._short(p.label) if p else f"Track {t}"), g)
+                    self._pool.append(entry)
+                    if f.get("plays", True):
+                        self._assign[int(t)] = entry.id
+                self._mode = "pool"
+        ids = {p.id for p in self._pool}
+        self._assign = {t: i for t, i in self._assign.items() if i in ids or isinstance(i, str)}
+
+    def _groove_summary(self, data: dict | None = None) -> str:
+        """In a few words: the mode and its grooves (now, or as in data from _groove_data)."""
+        d = self._groove_data() if data is None else data
+        if d.get("mode") == "pool":
+            titles = [p.get("title", "?") for p in d.get("pool") or []]
+            return "per-track grooves (" + (", ".join(titles) or "none") + ")"
+        g = Groove.from_dict(d["groove"]) if d.get("groove") else None
+        return g.text() if g else "straight"
 
     def _save_grooves(self) -> None:
         from .config import config_dir
@@ -461,11 +511,9 @@ class Session:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}
-        data[self.backend.name] = {"groove": self._groove.to_dict() if self._groove else None,
-                                   "use": self._use.to_dict(),
+        data[self.backend.name] = {**self._groove_data(),
                                    "rendered": {str(t): g.to_dict() if g else None
                                                 for t, g in sorted(self._rendered.items())},
-                                   "feels": {str(t): f.to_dict() for t, f in sorted(self._feels.items())},
                                    "bypass": self._bypass}
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -493,14 +541,39 @@ class Session:
         return {t.track: self.backend.reader.read(t.track).grid for t in self.tracks()}
 
     def _wanted(self, track: int, grids: dict[int, Grid | None]) -> Groove | None:
-        """What the track plays: its own groove (where it fits the track) or the shared one (where it plays it),
-        with the track's push / lay back added. Bypassed: straight."""
+        """What the track plays: the one groove for all (where it plays it), or in per-track mode the pool's groove
+        chosen for it (where it fits the track), with the track's push / lay back added. Bypassed: straight."""
         if self._bypass:
             return None
         f = self._feels.get(track)
-        own = f.groove if f is not None and f.groove is not None and f.groove.fits(grids.get(track)) else None
-        base = own if own is not None else self._groove if self._use.plays(self._groove, track, grids) else None
+        base = self._played(track, grids)
         return self._with_offset(base, f.offset if f is not None else 0, grids.get(track))
+
+    def _played(self, track: int, grids: dict[int, Grid | None]) -> Groove | None:
+        """The groove the track plays (its push / lay back aside; the bypass aside)."""
+        if self._mode == "pool":
+            a = self._assign.get(track)
+            if isinstance(a, str):  # (a measured preset, on the track's steps)
+                return self._preset_on(a, grids.get(track))
+            p = self._pool_entry(a)
+            return p.groove if p is not None and p.groove.fits(grids.get(track)) else None
+        return self._groove if self._use.plays(self._groove, track, grids) else None
+
+    @staticmethod
+    def _preset_on(name: str, grid: Grid | None) -> Groove | None:
+        """The preset fitted to the grid's step length, where it goes onto that track (else None)."""
+        from .music import grooves as GR
+
+        p = GR.by_name().get(name)
+        g = GR.fit(p, grid.step) if p is not None and grid is not None else None
+        return g if g is not None and g.fits(grid) else None
+
+    def measured_for(self, track: int) -> list[str]:
+        """The measured presets that go onto the track as it is (its step length and length): per-track grooves."""
+        from .music import grooves as GR
+
+        grid = self.grids().get(track)
+        return [p.name for p in GR.all_presets() if not p.user and self._preset_on(p.name, grid) is not None]
 
     @staticmethod
     def _with_offset(base: Groove | None, offset: int, grid: Grid | None) -> Groove | None:
@@ -518,7 +591,7 @@ class Session:
     def _check_lengths(self) -> None:
         """A track's length changed (here or on the device): "all" is switched off, a track that no longer fits loses
         the groove (GrooveUse.after_lengths), and the tracks are written again where that changes them."""
-        if (self._groove is None and not self._feels) or not self.groove_supported():
+        if (self._groove is None and not self._feels and not self._pool) or not self.groove_supported():
             return
         with self._lock:
             now = self._raw_grids()
@@ -592,35 +665,40 @@ class Session:
                           "more; now " + ", ".join(f"track {t}: {g.steps} × {g.name}" for t, g in grids.items()))
         return Grid(first.step, common, first.name), None
 
-    # The groove edited: the shared one (track None), or a track's own (TrackFeel.groove, on that track's grid).
-    def _target(self, track: int | None) -> Groove | None:
-        if track is None:
+    # The groove edited: the one for all (pool None), or a groove of the pool (its id; on its own grid).
+    def _target(self, pool: int | None) -> Groove | None:
+        if pool is None:
             return self._groove
-        self.track_info(track)
-        f = self._feels.get(track)
-        return f.groove if f else None
+        return self._need_pool(pool).groove
 
-    def _target_grid(self, track: int | None) -> Grid:
-        """The grid the edited groove is on: the tracks' common one, or the track's. ValueError when there is none."""
-        if track is None:
+    def _target_grid(self, pool: int | None) -> Grid:
+        """The grid the edited groove is on: the tracks' common one; a pool's groove, its step length, and as steps
+        the greatest common divisor of the lengths of the tracks that play it (none: of every track with that step
+        length; none either: 64). ValueError when there is none."""
+        if pool is None:
             grid, why = self.groove_grid()
             if why:
                 raise ValueError(why)
             return grid
-        grid = self.read(track).grid
-        if grid is None:
-            raise ValueError(f"track {track} has no step grid")
-        return grid
+        g = self._need_pool(pool).groove
+        grids = self.grids()
+        same = {t: gr for t, gr in grids.items() if gr is not None and gr.step == g.step}
+        users = [gr for t, gr in same.items() if self._assign.get(t) == pool] or list(same.values())
+        if not users:
+            return Grid(g.step, 64, f"{float(g.step):g} beats")
+        return Grid(g.step, math.gcd(*(gr.steps for gr in users)), users[0].name)
 
-    def _store(self, track: int | None, before: Groove | None, new: Groove | None, source: str) -> Groove | None:
-        if track is None:
+    def _store(self, pool: int | None, before: Groove | None, new: Groove | None, source: str) -> Groove | None:
+        if pool is None:
             return self._put_groove(before, new, source)
         with self._lock:
-            f = self._feels.get(track) or TrackFeel()
-            self._set_feel(track, TrackFeel(f.offset, new))
+            p = self._need_pool(pool)
+            if new is None:
+                new = Groove([0] * len(p.groove.values), p.groove.step, p.groove.res)
+            p.groove = new
             self._sync()
-        self.log("groove", track, ("own groove: " + new.text() + (f" (preset {new.name})" if new.name else ""))
-                 if new else "own groove off: the shared groove", source=source)
+        self.log("groove", None, f"{p.title}: " + new.text() + (f" (preset {new.name})" if new.name else ""),
+                 source=source)
         return new
 
     def _set_feel(self, track: int, f: TrackFeel) -> None:
@@ -630,25 +708,25 @@ class Session:
             self._feels[track] = f
 
     def set_groove(self, percents: list[float] | None, res: int = 64, source: str = "server",
-                   track: int | None = None) -> tuple[Groove | None, Groove | None]:
+                   pool: int | None = None) -> tuple[Groove | None, Groove | None]:
         """percents: per step, % of a step late (+) or early (-), repeated over the pattern; None or []: straight
         (always possible). Rounded to 1/res of a step. Only when every track has the same step length, and the
         groove's steps divide every track's length (ValueError otherwise). A new groove (none before) is applied to all
-        tracks; changed steps keep the tracks it is applied to. track: that track's own groove instead (on its grid;
-        None or []: it has none, the shared groove again). -> (before, after)."""
+        tracks; changed steps keep the tracks it is applied to. pool: that groove of the pool instead (on its grid;
+        None or []: none (a pool's groove: every step at 0)). -> (before, after)."""
         self._need_groove()
-        before = self._target(track)
+        before = self._target(pool)
         new = None
         if percents:
-            grid = self._target_grid(track)
+            grid = self._target_grid(pool)
             if grid.steps % len(percents):
-                where = "every track" if track is None else f"track {track}"
+                where = "every track" if pool is None else "the tracks that play it"
                 raise ValueError(f"a groove of {len(percents)} steps does not repeat evenly on {where}: its "
                                  f"length must divide {grid.steps} ("
                                  + ", ".join(str(n) for n in range(2, min(grid.steps, 64) + 1) if grid.steps % n == 0)
                                  + ")")
             new = Groove.from_percents(percents, grid.step, res)
-        return before, self._store(track, before, new, source)
+        return before, self._store(pool, before, new, source)
 
     def _put_groove(self, before: Groove | None, new: Groove | None, source: str) -> Groove | None:
         with self._lock:
@@ -661,22 +739,22 @@ class Session:
                  else "groove off (straight)", source=source)
         return new
 
-    def set_groove_straight(self, source: str = "server", track: int | None = None) -> Groove | None:
-        """Every step of the groove (or of the track's own) to 0: its length and the tracks that play it stay. Always
+    def set_groove_straight(self, source: str = "server", pool: int | None = None) -> Groove | None:
+        """Every step of the groove (or the pool's) to 0: its length and the tracks that play it stay. Always
         possible. -> the groove (None: there is none)."""
         self._need_groove()
-        g = self._target(track)
+        g = self._target(pool)
         if g is None or not any(g.values):
             return g
-        return self._store(track, g, Groove([0] * len(g.values), g.step, g.res), source)
+        return self._store(pool, g, Groove([0] * len(g.values), g.step, g.res), source)
 
-    def set_groove_custom(self, source: str = "server", track: int | None = None) -> Groove | None:
+    def set_groove_custom(self, source: str = "server", pool: int | None = None) -> Groove | None:
         """The groove stays as it is, but is no longer a preset: a custom groove. -> the groove."""
         self._need_groove()
-        g = self._target(track)
+        g = self._target(pool)
         if g is None or not g.name:
             return g
-        return self._store(track, g, Groove(list(g.values), g.step, g.res), source)
+        return self._store(pool, g, Groove(list(g.values), g.step, g.res), source)
 
     def groove_presets(self) -> list[tuple[object, bool, str]]:
         """Every preset (music.grooves.Preset), whether it goes onto the tracks now (their common step length and a
@@ -692,9 +770,9 @@ class Session:
             out.append((p, g is not None and grid.steps % len(g.values) == 0, GR.compat_text(p, names)))
         return out
 
-    def set_groove_preset(self, name: str, source: str = "server", track: int | None = None
+    def set_groove_preset(self, name: str, source: str = "server", pool: int | None = None
                           ) -> tuple[Groove | None, Groove | None]:
-        """The groove (or the track's own) becomes a preset (music.grooves), fitted to the step length. ValueError when
+        """The groove (or the pool's) becomes a preset (music.grooves), fitted to the step length. ValueError when
         the tracks differ in length or the preset does not go onto their steps. -> (before, after)."""
         from .music import grooves as GR
 
@@ -705,17 +783,17 @@ class Session:
             next((x for x in presets.values() if x.label.lower() == key.lower()), None)
         if p is None:
             raise ValueError(f"no groove preset {name!r} (presets: {', '.join(presets)})")
-        grid = self._target_grid(track)
+        grid = self._target_grid(pool)
         g = GR.fit(p, grid.step)
         if g is None:
             raise ValueError(f"the preset {p.label!r} does not go onto {grid.name} steps (it was measured on steps of "
                              f"{p.step} beats)")
         if grid.steps % len(g.values):
             raise ValueError(f"the preset {p.label!r} needs a pattern length of a multiple of {len(g.values)} steps")
-        before = self._target(track)
-        return before, self._store(track, before, g, source)
+        before = self._target(pool)
+        return before, self._store(pool, before, g, source)
 
-    def set_groove_swing(self, percent: float, source: str = "server", track: int | None = None
+    def set_groove_swing(self, percent: float, source: str = "server", pool: int | None = None
                          ) -> tuple[Groove | None, Groove | None]:
         """A drum machine's swing: every second step of the groove late by `percent` of a step (0: straight), the
         others on time. Only on a pure swing (music.grooves.is_swing: straight is one); its length stays, a new one
@@ -723,7 +801,7 @@ class Session:
         from .music import grooves as GR
 
         self._need_groove()
-        g = self._target(track)
+        g = self._target(pool)
         if not GR.is_swing(g):
             raise ValueError("the groove is not a pure swing (every second step equally late, the others on time): "
                              "make it straight first")
@@ -731,27 +809,27 @@ class Session:
         p = float(percent)
         if not 0 <= p <= 48.5:
             raise ValueError("a swing is 0% (straight) to 48% of a step late")
-        return self.set_groove([p if i % 2 else 0 for i in range(n)], g.res if g is not None else 64, source, track)
+        return self.set_groove([p if i % 2 else 0 for i in range(n)], g.res if g is not None else 64, source, pool)
 
-    def save_groove_preset(self, label: str, source: str = "server", track: int | None = None) -> Groove:
-        """The groove (or the track's own) as a preset of the user's (music.grooves.save_user); it is that preset from
+    def save_groove_preset(self, label: str, source: str = "server", pool: int | None = None) -> Groove:
+        """The groove (or the pool's) as a preset of the user's (music.grooves.save_user); it is that preset from
         now on. ValueError without a groove. -> the groove."""
         from .music import grooves as GR
 
         self._need_groove()
-        g = self._target(track)
+        g = self._target(pool)
         if g is None:
             raise ValueError("there is no groove to save (set one first)")
         p = GR.save_user(label, g)
-        self.log("groove", track, f"groove saved as preset {p.label!r}", source=source)
-        return self._store(track, g, Groove(list(g.values), g.step, g.res, p.name), source)
+        self.log("groove", None, f"groove saved as preset {p.label!r}", source=source)
+        return self._store(pool, g, Groove(list(g.values), g.step, g.res, p.name), source)
 
     def delete_groove_preset(self, name: str, source: str = "server") -> str:
         """Delete a preset of the user's; grooves set from it stay, as custom ones. -> its label."""
         from .music import grooves as GR
 
         p = GR.delete_user(name)
-        for t in [None, *self._feels]:
+        for t in [None, *(x.id for x in self._pool)]:
             g = self._target(t)
             if g is not None and g.name == p.name:
                 self._store(t, g, Groove(list(g.values), g.step, g.res), source)
@@ -795,42 +873,210 @@ class Session:
                  source=source)
         return self._bypass
 
-    # ---------------------------------------------------------- per-track feel
+    def reset_grooves(self, source: str = "server") -> None:
+        """Every groove away: the one for all, the pool and the tracks' push / lay back; grooves on again (no bypass).
+        Every track plays straight; the mode stays. (The user's presets stay.)"""
+        self._need_groove()
+        with self._lock:
+            if self._groove is None and not self._feels and not self._bypass and not self._pool:
+                return
+            self._groove, self._feels, self._use, self._bypass = None, {}, GrooveUse(), False
+            self._pool, self._assign = [], {}
+            self._sync()
+        self.log("groove", None, "grooves reset: every track straight", source=source)
+
+    # ---------------------------------------------------------- per-track feel: push / lay back
     def track_feels(self) -> dict[int, TrackFeel]:
-        """The tracks whose feel is not the default: a push / lay back, and / or a groove of their own."""
+        """The tracks pushed or laid back (the others: on time)."""
         self._need_groove()
         return dict(self._feels)
 
-    def set_track_feel(self, track: int, offset: int | None = None, own: bool | None = None,
-                       source: str = "server") -> TrackFeel:
-        """offset: the whole track late (+, laid back) or early (-, pushed), in 1/64 of a sixteenth (-32..31).
-        own: True gives the track a groove of its own (a copy of the shared groove where it fits the track, else a
-        straight one of 2 steps), False takes it away (the shared groove again). -> the feel now."""
+    def set_track_feel(self, track: int, offset: int, source: str = "server") -> TrackFeel:
+        """The whole track late (+, laid back) or early (-, pushed), in 1/64 of a sixteenth (-32..31), whatever groove
+        it plays (in either mode). -> the feel."""
         self._need_groove()
         self.track_info(track)
         with self._lock:
             f = self._feels.get(track) or TrackFeel()
-            new = TrackFeel(f.offset if offset is None else int(offset), f.groove)
-            if own is False:
-                new = TrackFeel(new.offset, None)
-            elif own and f.groove is None:
-                grid = self._target_grid(track)
-                shared = self._groove
-                g = Groove(list(shared.values), shared.step, shared.res) if shared is not None and shared.fits(grid) \
-                    else Groove([0, 0], grid.step, 64)
-                new = TrackFeel(new.offset, g)
+            new = TrackFeel(int(offset))
             if new == f:
                 return f
             self._set_feel(track, new)
             self._sync()
-        parts = []
-        if new.offset != f.offset:
-            parts.append(f"{'laid back' if new.offset > 0 else 'pushed' if new.offset < 0 else 'on time'}"
-                         + (f" {abs(new.offset) * 100 / 64:.1f}% of a sixteenth" if new.offset else ""))
-        if (new.groove is None) != (f.groove is None):
-            parts.append("own groove" if new.groove is not None else "the shared groove again")
-        self.log("groove", track, "feel: " + ", ".join(parts), source=source)
+        self.log("groove", track, "feel: " + (f"{'laid back' if new.offset > 0 else 'pushed'} "
+                                              f"{abs(new.offset) * 100 / 64:.1f}% of a sixteenth"
+                                              if new.offset else "on time"), source=source)
         return new
+
+    # ---------------------------------------------------------- the mode, and the pool (per-track grooves)
+    def groove_mode(self) -> str:
+        """"one": one groove for all (each track plays it or not); "pool": per-track grooves (each track plays a
+        measured preset, one of the pool's (the user's grooves), or none)."""
+        return self._mode
+
+    def set_groove_mode(self, mode: str, source: str = "server") -> str:
+        """Switch between the modes; each keeps its own setup. The first time per-track grooves are chosen (the pool
+        empty), the one groove for all goes into the pool, played by the tracks that played it. -> the mode."""
+        self._need_groove()
+        mode = {"one": "one", "pool": "pool", "per_track": "pool", "per-track": "pool"}.get(str(mode).strip().lower())
+        if mode is None:
+            raise ValueError('the groove mode is "one" (one groove for all) or "per_track" (grooves from the pool)')
+        with self._lock:
+            if mode == self._mode:
+                return mode
+            if mode == "pool" and not self._pool and not self._assign and self._groove is not None:
+                from .music import grooves as GR
+
+                grids = self.grids()
+                users = [t for t in grids if self._use.plays(self._groove, t, grids)]
+                p = GR.by_name().get(self._groove.name)
+                if p is not None and not p.user:  # (a measured preset: played as it is)
+                    self._assign = {t: p.name for t in users}
+                else:
+                    self._pool = [PoolGroove(1, self._pool_title(self._short(p.label) if p else "Groove"),
+                                             self._groove)]
+                    self._assign = {t: 1 for t in users}
+            self._mode = mode
+            self._sync()
+        self.log("groove", None, "one groove for all" if mode == "one" else "per-track grooves", source=source)
+        return mode
+
+    def groove_pool(self) -> list[PoolGroove]:
+        self._need_groove()
+        return list(self._pool)
+
+    def pool_grid(self, pool: int) -> Grid:
+        """The grid a groove of the pool is edited on (its step length; as steps, what the tracks playing it allow)."""
+        return self._target_grid(pool)
+
+    def groove_assign(self) -> dict[int, int | str]:
+        """Per-track grooves: track -> the id of the pool's groove it plays, or the measured preset's name (the
+        others: straight)."""
+        self._need_groove()
+        return dict(self._assign)
+
+    def _pool_entry(self, pool: int | None) -> PoolGroove | None:
+        return next((p for p in self._pool if p.id == pool), None)
+
+    def _need_pool(self, pool: int) -> PoolGroove:
+        p = self._pool_entry(pool)
+        if p is None:
+            raise ValueError(f"no groove {pool} in the pool (it has: "
+                             + (", ".join(f"{x.id} {x.title!r}" for x in self._pool) or "none") + ")")
+        return p
+
+    def find_pool(self, key: int | str) -> PoolGroove:
+        """A groove of the pool by its id or its title (case aside). ValueError when there is none."""
+        if isinstance(key, int) or str(key).strip().isdigit():
+            return self._need_pool(int(key))
+        p = next((x for x in self._pool if x.title.lower() == str(key).strip().lower()), None)
+        if p is None:
+            raise ValueError(f"no groove {key!r} in the pool (it has: "
+                             + (", ".join(repr(x.title) for x in self._pool) or "none") + ")")
+        return p
+
+    def _next_pool_id(self) -> int:
+        return max((p.id for p in self._pool), default=0) + 1
+
+    def _pool_title(self, base: str) -> str:
+        """base, or "base 2", "base 3"... where the pool has it already."""
+        titles = {p.title.lower() for p in self._pool}
+        if base.lower() not in titles:
+            return base
+        n = 2
+        while f"{base} {n}".lower() in titles:
+            n += 1
+        return f"{base} {n}"
+
+    @staticmethod
+    def _short(label: str) -> str:
+        """A preset's label without what it says in brackets: "Samba: low band (surdo)" -> "Samba: low band"."""
+        return label.split(" (")[0].strip() or label
+
+    @staticmethod
+    def _preset_label(g: Groove | None) -> str | None:
+        from .music import grooves as GR
+
+        p = GR.by_name().get(g.name) if g is not None and g.name else None
+        return p.label if p else None
+
+    def pool_add(self, preset: str | None = None, source: str = "server") -> PoolGroove:
+        """A groove of the user's into the pool: a copy of a preset (by name or label; a measured one, to change it),
+        fitted to the tracks' step length (where they differ: the first one it goes onto, the most used first), or
+        None: a straight one of 2 steps. -> it."""
+        from .music import grooves as GR
+
+        self._need_groove()
+        grids = [g for g in self.grids().values() if g is not None]
+        if not grids:
+            raise ValueError("a groove needs a track with a step grid")
+        steps = sorted({g.step for g in grids}, key=lambda st: -sum(g.step == st for g in grids))
+        if preset is None or not str(preset).strip():
+            g, title = Groove([0, 0], steps[0], 64), "Groove"
+        else:
+            presets = GR.by_name()
+            key = str(preset).strip()
+            p = presets.get(key) or presets.get(key.lower().replace(" ", "_").replace("-", "_")) or \
+                next((x for x in presets.values() if x.label.lower() == key.lower()), None)
+            if p is None:
+                raise ValueError(f"no groove preset {preset!r} (presets: {', '.join(presets)})")
+            g = next((x for x in (GR.fit(p, st) for st in steps) if x is not None), None)
+            if g is None:
+                raise ValueError(f"the preset {p.label!r} does not go onto the tracks' steps (it was measured on "
+                                 f"steps of {p.step} beats)")
+            title = self._short(p.label)
+        with self._lock:
+            entry = PoolGroove(self._next_pool_id(), self._pool_title(title), g)
+            self._pool.append(entry)
+            self._save_grooves()
+        self.log("groove", None, f"into the pool: {entry.title} ({g.text()})", source=source)
+        return entry
+
+    def pool_remove(self, pool: int | str, source: str = "server") -> PoolGroove:
+        """A groove out of the pool; the tracks that played it play straight. -> it."""
+        self._need_groove()
+        with self._lock:
+            p = self.find_pool(pool)
+            self._pool = [x for x in self._pool if x.id != p.id]
+            self._assign = {t: i for t, i in self._assign.items() if i != p.id or isinstance(i, str)}
+            self._sync()
+        self.log("groove", None, f"out of the pool: {p.title}", source=source)
+        return p
+
+    def assign_groove(self, track: int, pool: int | str | None = None, preset: str | None = None,
+                      source: str = "server") -> str | None:
+        """Per-track grooves: the track plays a groove of the pool (by id or title), or a measured preset (by name or
+        label: preset=, played as it is, on the track's steps), or none (both None: straight). Only where it fits the
+        track. -> what it plays (the pool groove's title, the preset's label), or None."""
+        from .music import grooves as GR
+
+        self._need_groove()
+        self.track_info(track)
+        with self._lock:
+            grid = self.grids().get(track)
+            where = f"track {track}" + (f" ({grid.steps} × {grid.name})" if grid else " (no step grid)")
+            if preset is not None and str(preset).strip():
+                presets = GR.by_name()
+                key = str(preset).strip()
+                p = presets.get(key) or presets.get(key.lower().replace(" ", "_").replace("-", "_")) or \
+                    next((x for x in presets.values() if x.label.lower() == key.lower()), None)
+                if p is None or p.user:
+                    raise ValueError(f"no measured preset {preset!r} (the user's grooves are in the pool)")
+                if self._preset_on(p.name, grid) is None:
+                    raise ValueError(f"the preset {p.label!r} does not go onto {where}")
+                self._assign[track], what = p.name, p.label
+            elif pool is not None and pool != "":
+                e = self.find_pool(pool)
+                if not e.groove.fits(grid):
+                    raise ValueError(f"{e.title!r} ({len(e.groove.values)} steps of {float(e.groove.step):g} beats) "
+                                     f"does not fit {where}")
+                self._assign[track], what = e.id, e.title
+            else:
+                self._assign.pop(track, None)
+                what = None
+            self._sync()
+        self.log("groove", track, f"plays {what}" if what else "plays straight", source=source)
+        return what
 
     def set_groove_use(self, all_tracks: bool | None = None, tracks: dict[int, bool] | None = None,
                        source: str = "server") -> GrooveUse:
@@ -853,11 +1099,11 @@ class Session:
                     new = GrooveUse(True, [])
                 else:
                     new = GrooveUse(False, [t for t in grids if g.fits(grids[t])])
+            if tracks and new.all:  # (one by one from "all": every track that fits, then those given)
+                new = GrooveUse(False, [t for t in grids if g.fits(grids[t])])
             for t, on in (tracks or {}).items():
                 if t not in grids:
                     raise ValueError(f"no track {t}")
-                if new.all:
-                    raise ValueError("the groove is applied to all tracks: switch that off to choose tracks")
                 if on and not g.fits(grids[t]):
                     gr = grids[t]
                     raise ValueError(f"track {t} ({gr.steps} × {gr.name}) does not fit the groove ({len(g.values)} "
@@ -873,9 +1119,8 @@ class Session:
 
     def groove_state(self) -> dict:
         """For a saved state: the groove, its tracks, and what is written into each track on the device."""
-        return {"groove": self._groove.to_dict() if self._groove else None, "use": self._use.to_dict(),
-                "rendered": {str(t): g.to_dict() if g else None for t, g in sorted(self._rendered.items())},
-                "feels": {str(t): f.to_dict() for t, f in sorted(self._feels.items())}}
+        return {**self._groove_data(),
+                "rendered": {str(t): g.to_dict() if g else None for t, g in sorted(self._rendered.items())}}
 
     def track_muted(self, track: int) -> bool:
         if self.backend.mixer is None:
@@ -964,7 +1209,7 @@ class Session:
         if self.backend.writer is None:
             raise NotSupported("this device cannot be written to")
         with self._lock:
-            grooved = self._groove is not None and self.groove_supported()
+            grooved = (self._groove is not None or bool(self._pool) or bool(self._feels)) and self.groove_supported()
             if grooved:
                 self._check_lengths()  # (lengths changed on the device first)
             before = self.read(track)
@@ -977,7 +1222,7 @@ class Session:
                     self._use = use
                     self.log("groove", None, f"track {track}'s length changed: the groove is no longer applied to all "
                              "tracks; it plays on " + (", ".join(f"track {t}" for t in use.tracks) or "no track"))
-                want = self._groove if use.plays(self._groove, track, new) else None
+                want = self._wanted(track, new)  # (in either mode, its push / lay back too)
             report = self.backend.writer.write(track, self._shifted(seq, want, 1), label)
             if grooved or self._rendered.get(track) is not None:
                 self._rendered[track] = want
@@ -1117,10 +1362,9 @@ class Session:
             out.append(f"track {n}: " + ("; ".join(diffs) if diffs else "as saved"))
         sg = s.data.get("groove")
         if sg is not None and self.groove_supported():
-            saved = Groove.from_dict(sg["groove"]) if sg.get("groove") else None
-            if not self._same_groove(saved, self._groove) or GrooveUse.from_dict(sg.get("use")) != self._use:
-                out.append("groove: " + (self._groove.text() if self._groove else "straight") + " -> "
-                           + (saved.text() if saved else "straight") + " (with the globals)")
+            now = self._groove_data()
+            if any(sg.get(k, now[k] if k in ("mode", "pool", "assign") else None) != v for k, v in now.items()):
+                out.append("groove: " + self._groove_summary() + " -> " + self._groove_summary(sg) + " (with the globals)")
             else:
                 out.append("groove: as saved")
         return out
@@ -1248,10 +1492,8 @@ class Session:
                     for t in (all_tracks if exact else tracks):  # (the device's own data: as it was written then)
                         self._rendered[t] = rendered.get(t)
                 if (exact or "globals" in parts) and "groove" in sg:
-                    self._groove = Groove.from_dict(sg["groove"]) if sg.get("groove") else None
-                    self._use = GrooveUse.from_dict(sg.get("use"))
-                    self._feels = {int(t): TrackFeel.from_dict(f) for t, f in (sg.get("feels") or {}).items()}
-                    out.append("groove: " + (self._groove.text() if self._groove else "straight"))
+                    self._groove_from(sg)
+                    out.append("groove: " + self._groove_summary())
                 self._grids_seen = None
                 self._sync()
             if "notes" in (parts or ("notes",)):

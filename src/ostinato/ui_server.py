@@ -210,14 +210,14 @@ def register(mcp, manager) -> None:
     # ---- the page
     @mcp.custom_route("/", methods=["GET"])
     async def page(request: Request):
-        return Response((UI_DIR / "index.html").read_bytes(), media_type=STATIC["index.html"])
+        return Response((UI_DIR / "index.html").read_bytes(), media_type=STATIC["index.html"], headers=NO_CACHE)
 
     @mcp.custom_route("/ui/{name:path}", methods=["GET"])
     async def static(request: Request):
         name = request.path_params["name"]
         if name not in STATIC:
             return Response("not found", status_code=404)
-        return Response((UI_DIR / name).read_bytes(), media_type=STATIC[name])
+        return Response((UI_DIR / name).read_bytes(), media_type=STATIC[name], headers=NO_CACHE)
 
     # ---- state
     @mcp.custom_route("/api/ui/state", methods=["GET"])
@@ -291,9 +291,25 @@ def register(mcp, manager) -> None:
                                              for p, fits, compat in presets]
                         groove["swing"] = GR.is_swing(g)  # (a pure swing: the swing control works on it)
                         groove["bypass"] = s.groove_bypassed()  # (every groove off for now, all kept)
-                        groove["feels"] = {str(t): {"offset": f.offset, "groove": _groove_json(f.groove),
-                                                    "swing": GR.is_swing(f.groove)}
-                                           for t, f in s.track_feels().items()}
+                        groove["feels"] = {str(t): {"offset": f.offset} for t, f in s.track_feels().items()}
+                        groove["mode"] = s.groove_mode()  # ("one": one groove for all; "pool": per-track grooves)
+                        shipped = {p.name for p, _, _ in presets if not p.user}
+                        pool = []
+                        for e in s.groove_pool():
+                            pg = s.pool_grid(e.id)
+                            pool.append({"id": e.id, "title": e.title, "groove": _groove_json(e.groove),
+                                         "measured": e.groove.name in shipped,  # (else: the user's, or custom)
+                                         "preset": e.groove.name if e.groove.name in names else None,
+                                         "swing": GR.is_swing(e.groove),
+                                         "grid": {"steps": pg.steps, "step": float(pg.step), "name": pg.name},
+                                         "fits": [t for t, gr in grids.items() if e.groove.fits(gr)]})
+                        groove["pool"] = pool
+                        assign = s.groove_assign()
+                        groove["assign"] = {str(t): i for t, i in assign.items() if not isinstance(i, str)}
+                        groove["assign_preset"] = {str(t): i for t, i in assign.items() if isinstance(i, str)}
+                        if groove["mode"] == "pool":  # (per track: the measured presets that go onto it)
+                            for row in groove["lengths"]:
+                                row["measured"] = s.measured_for(row["track"])
                     sk = s.shared_key()
                     keys = {"shared": {"root": sk.root, "scale": sk.scale, "name": SC.key_name(sk)},
                             "roots": list(SC.NOTE_NAMES), "scales": list(SC.SCALES)}
@@ -475,8 +491,10 @@ def register(mcp, manager) -> None:
     @mcp.custom_route("/api/ui/groove", methods=["POST"])
     async def groove(request: Request):
         """{"values": [n, ...], "res": 64} (per step, in 1/res of a step), {"straight": true}, {"custom": true},
-        {"swing": %}, {"preset": name}, {"save_as": name}, {"delete_preset": name}: the shared groove, or with
-        "track": n that track's own groove (values: [] takes it away)."""
+        {"swing": %}, {"preset": name}, {"save_as": name}, {"delete_preset": name}: the one groove for all, or with
+        "pool": id that groove of the pool. {"reset": true}: every groove away (the tracks' feels too).
+        {"mode": "one" | "pool"}: one groove for all, or per-track grooves. {"pool_add": preset name, or "" for a
+        straight one}, {"pool_remove": id}: the pool."""
         s, err = session_or_error()
         if err:
             return err
@@ -484,7 +502,20 @@ def register(mcp, manager) -> None:
         try:
             res = int(d.get("res") or 64)
             values = d.get("values")
-            track = int(d["track"]) if d.get("track") is not None else None
+            track = int(d["pool"]) if d.get("pool") is not None else None  # (the pool's groove edited; None: the one)
+            if d.get("mode"):
+                mode = await run(s.set_groove_mode, str(d["mode"]))
+                return JSONResponse({"mode": mode, "text": "one groove for all" if mode == "one" else
+                                     "per-track grooves"})
+            if "pool_add" in d:
+                e = await run(s.pool_add, d["pool_add"] or None)
+                return JSONResponse({"pool": e.id, "text": f"{e.title} added to the pool"})
+            if d.get("pool_remove") is not None:
+                e = await run(s.pool_remove, int(d["pool_remove"]))
+                return JSONResponse({"text": f"{e.title} removed from the pool"})
+            if d.get("reset"):
+                await run(s.reset_grooves)
+                return JSONResponse({"groove": None, "text": "grooves reset: every track straight"})
             if "bypass" in d:
                 on = await run(s.set_groove_bypass, bool(d["bypass"]))
                 return JSONResponse({"bypass": on, "text": "grooves off: straight" if on else "grooves on"})
@@ -519,17 +550,22 @@ def register(mcp, manager) -> None:
 
     @mcp.custom_route("/api/ui/groove/feel", methods=["POST"])
     async def groove_feel(request: Request):
-        """{"track": n, "offset": n (1/64 of a sixteenth, + laid back, - pushed)} and / or {"track": n, "own": bool}:
-        a track's push / lay back, and whether it has a groove of its own."""
+        """{"track": n, "offset": n (1/64 of a sixteenth, + laid back, - pushed)}: a track's push / lay back;
+        {"track": n, "assign": id or null}: per-track grooves, the pool's groove it plays (null: straight);
+        {"track": n, "assign_preset": name}: a measured preset, played as it is."""
         s, err = session_or_error()
         if err:
             return err
         d = await body(request)
         try:
             t = int(d["track"])
-            offset = int(d["offset"]) if d.get("offset") is not None else None
-            own = bool(d["own"]) if "own" in d else None
-            f = await run(s.set_track_feel, t, offset, own)
+            if d.get("assign_preset"):
+                what = await run(s.assign_groove, t, None, str(d["assign_preset"]))
+                return JSONResponse({"text": f"track {t}: {what}"})
+            if "assign" in d:
+                what = await run(s.assign_groove, t, int(d["assign"]) if d["assign"] is not None else None)
+                return JSONResponse({"text": f"track {t}: " + (what or "straight")})
+            f = await run(s.set_track_feel, t, int(d["offset"]))
         except (ValueError, RuntimeError, TypeError, KeyError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse({"feel": f.to_dict(), "text": f"track {t}: feel set"})
@@ -760,8 +796,13 @@ def register(mcp, manager) -> None:
                              "exists": conf.path.exists()})
 
 
+# the page's files are asked for again on every load (a browser keeps none from an older version of Ostinato)
+NO_CACHE = {"Cache-Control": "no-cache"}
+
+
 def _groove_json(g) -> dict | None:
-    return {"values": list(g.values), "res": g.res, "step": float(g.step)} if g else None
+    # name: the preset it is (None: a custom groove)
+    return {"values": list(g.values), "res": g.res, "step": float(g.step), "name": g.name} if g else None
 
 
 def _mix_json(m) -> dict | None:
