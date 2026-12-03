@@ -1,7 +1,7 @@
 // The Settings tab: a form for every setup, generated from the defaults files and their _ui hints.
 import { api, toast } from "./api.js";
 import { $, h } from "./dom.js";
-import { state } from "./store.js";
+import { NOTE_NAMES, clone, fields } from "./form.js";
 
 // fetch the setups and show them in their groups
 export async function loadSetups() {
@@ -17,10 +17,6 @@ export async function loadSetups() {
     box.append(h("div", { class: "setup-group" }, h("h2", { text: g }), ...list.map(setupCard)));
   }
 }
-
-// a deep copy; some_name -> some name
-const clone = o => JSON.parse(JSON.stringify(o));
-const humanize = k => k.replace(/_/g, " ");
 
 // the same values, whatever the order of their keys
 const stable = v => JSON.stringify(v, (k, x) => x && typeof x === "object" && !Array.isArray(x)
@@ -41,7 +37,7 @@ function setupCard(su) {
     for (const k of Object.keys(draft)) if (!(k in values)) delete draft[k];
     body.replaceChildren(
       su.schema._doc ? h("p", { class: "doc", text: su.schema._doc.replace(/ Copy this file.*$/, "").replace(/ Keys starting with _ are comments\./, "") }) : null,
-      ...fields(su.schema, draft, "", ui),
+      ...fields(su.schema, draft, "", ui, { widgets: { "drum-keys": drumKeys } }),
       h("div", { class: "foot" },
         h("button", { class: "ghost", onclick: reset, title: "Remove your file: the defaults again" }, "Reset to defaults"),
         h("span", { class: "path", text: su.path }),
@@ -87,170 +83,6 @@ function setupCard(su) {
   };
   fill(su.values, su.notes);
   return details;
-}
-
-// a setting's [min, max, step] from the _ui hints, its own or its table's
-function rangeFor(ui, path) {
-  const r = ui.ranges || {};
-  if (r[path]) return r[path];
-  const parent = path.split(".").slice(0, -1).join(".");
-  return r[parent + ".*"];
-}
-
-// a setting's kind of select from the _ui hints, its own or its table's ("channel": 1-16, "note": a MIDI note or off)
-function selectFor(ui, path) {
-  const s = ui.selects || {};
-  return s[path] || s[path.split(".").slice(0, -1).join(".") + ".*"];
-}
-
-// a table's layout from the _ui hints: "row" (all in one row), "grid" (8 to a row, the name above its control)
-function layoutFor(ui, path) {
-  return (ui.layout || {})[path] || "";
-}
-
-const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-// the options of a select kind: [value, text]
-function selectOptions(kind) {
-  if (kind === "channel") return Array.from({ length: 16 }, (_, i) => [i + 1, String(i + 1)]);
-  if (kind === "note") return [[-1, "off"], ...Array.from({ length: 128 }, (_, p) =>
-    [p, `${NOTE_NAMES[p % 12]}${Math.floor(p / 12) - 1} (${p})`])];
-  return [];
-}
-
-// a setting's choices from the _ui hints ("#track": the device's tracks)
-function choicesFor(ui, path) {
-  const c = (ui.choices || {})[path];
-  if (!c) return null;
-  const out = [];
-  for (const x of c) {
-    if (x === "#track") (state.value ? state.value.tracks : []).forEach(t => out.push(t.track));
-    else out.push(x);
-  }
-  return out;
-}
-
-// a number field, with a slider next to it when it has a range
-function numberControl(get, set, range, isInt) {
-  const num = h("input", { type: "number", value: get(), step: range ? range[2] : isInt ? 1 : "any",
-    min: range ? range[0] : null, max: range ? range[1] : null, style: "width:6.5em" });
-  num.oninput = () => { const v = num.value === "" ? 0 : Number(num.value); set(v); if (rng) rng.value = v; };
-  let rng = null;
-  if (range) {
-    rng = h("input", { type: "range", min: range[0], max: range[1], step: range[2], value: get() });
-    rng.oninput = () => { set(Number(rng.value)); num.value = rng.value; };
-  }
-  return [rng, num].filter(Boolean);
-}
-
-// the control for a value, by the kind of its default (dv)
-function control(dv, getter, setter, path, ui) {
-  const choices = choicesFor(ui, path);
-  // a list: checkboxes when the choices are known, else text with commas
-  if (Array.isArray(dv)) {
-    if (choices) {
-      return [h("div", { class: "ctl" }, ...choices.map(c => {
-        const cb = h("input", { type: "checkbox", checked: (getter() || []).includes(c) });
-        cb.onchange = () => {
-          const cur = new Set(getter() || []);
-          cb.checked ? cur.add(c) : cur.delete(c);
-          setter(choices.filter(x => cur.has(x)));
-        };
-        return h("label", {}, cb, " " + c);
-      }))];
-    }
-    const t = h("input", { type: "text", value: (getter() || []).join(", ") });
-    t.oninput = () => setter(t.value.split(",").map(x => x.trim()).filter(Boolean));
-    return [t];
-  }
-  // a number chosen from a list (a MIDI channel, a note)
-  const kind = selectFor(ui, path);
-  if (kind) {
-    const sel = h("select", { class: `pick ${kind}` }, ...selectOptions(kind).map(([v, text]) =>
-      h("option", { value: String(v), selected: Number(getter()) === v, text })));
-    sel.onchange = () => setter(Number(sel.value));
-    return [sel];
-  }
-  // on / off
-  if (typeof dv === "boolean") {
-    const cb = h("input", { type: "checkbox", checked: !!getter() });
-    cb.onchange = () => setter(cb.checked);
-    return [cb];
-  }
-  // one of several
-  if (choices) {
-    const shown = (ui.labels || {})[path] || {};  // (how a choice is shown, e.g. "General MIDI")
-    const sel = h("select", {}, ...choices.map(c => h("option", { value: String(c), selected: String(getter()) === String(c),
-      text: typeof c === "number" ? `track ${c}` : shown[c] || c })));
-    sel.onchange = () => { const c = choices.find(x => String(x) === sel.value); setter(c); };
-    return [sel];
-  }
-  if (typeof dv === "number") return numberControl(getter, setter, rangeFor(ui, path), Number.isInteger(dv) && !rangeFor(ui, path));
-  // a number that may be left empty
-  if (dv === null) {
-    const t = h("input", { type: "number", value: getter() ?? "", style: "width:12em",
-      placeholder: (ui.placeholders || {})[path] || "empty: random" });
-    t.oninput = () => setter(t.value === "" ? null : Number(t.value));
-    return [t];
-  }
-  const t = h("input", { type: "text", value: getter() ?? "" });
-  t.oninput = () => setter(t.value);
-  return [t];
-}
-
-// a row per setting: its name, its control, its help text
-function fields(schema, draft, prefix, ui) {
-  const out = [];
-  for (const [k, dv] of Object.entries(schema)) {
-    if (k.startsWith("_")) continue;
-    const path = prefix ? `${prefix}.${k}` : k;
-    if ((ui.hidden || []).includes(path)) continue;  // (set by another setting's control)
-    const help = schema["_" + k];
-    let ctl;
-    if ((ui.widgets || {})[path] === "drum-keys") {
-      ctl = drumKeys(draft, k, path, ui);
-    } else if (dv && typeof dv === "object" && !Array.isArray(dv) && dv._open) {
-      ctl = openTable(draft, k, path, ui);
-    } else if (dv && typeof dv === "object" && !Array.isArray(dv)) {
-      ctl = h("fieldset", { class: `sub ${layoutFor(ui, path)}` }, ...subRows(dv, draft, k, path, ui, ""));
-    } else {
-      ctl = h("div", { class: "ctl" }, ...control(dv, () => draft[k], v => (draft[k] = v), path, ui));
-    }
-    out.push(h("div", { class: "field" }, h("label", { text: humanize(k) }), ctl,
-      help ? h("div", { class: "help", text: help }) : null));
-  }
-  return out;
-}
-
-// rows for a nested table (deeper tables flatten into "approach below", "approach above"...)
-function subRows(dv, parent, k, path, ui, label) {
-  if (!parent[k] || typeof parent[k] !== "object") parent[k] = clone(dv);
-  const sub = parent[k];
-  return Object.entries(dv).filter(([kk]) => !kk.startsWith("_")).flatMap(([kk, ddv]) => {
-    const name = (label ? label + " " : "") + humanize(kk);
-    if (ddv && typeof ddv === "object" && !Array.isArray(ddv)) return subRows(ddv, sub, kk, `${path}.${kk}`, ui, name);
-    return [h("div", { class: "row" }, h("span", { class: "k", text: name, title: name }),
-      ...control(ddv, () => sub[kk], v => (sub[kk] = v), `${path}.${kk}`, ui))];
-  });
-}
-
-// a table the user can add rows to and remove rows from
-function openTable(draft, k, path, ui) {
-  const box = h("fieldset", { class: "sub" });
-  const render = () => {
-    const tbl = draft[k] || {};
-    box.replaceChildren(...Object.keys(tbl).sort((a, b) => Number(a) - Number(b)).map(kk =>
-      h("div", { class: "row" }, h("span", { class: "k", text: kk }),
-        ...numberControl(() => tbl[kk], v => (tbl[kk] = v), rangeFor(ui, `${path}.${kk}`), false),
-        h("button", { class: "small", title: "Remove", onclick: () => { delete tbl[kk]; render(); } }, "×"))),
-      h("div", { class: "row" }, h("button", { class: "small", onclick: () => {
-        const keys = Object.keys(tbl).map(Number).filter(n => !isNaN(n));
-        tbl[String(keys.length ? Math.max(...keys) + 1 : 1)] = 0.1;
-        draft[k] = tbl;
-        render();
-      } }, "+ add")));
-  };
-  render();
-  return box;
 }
 
 

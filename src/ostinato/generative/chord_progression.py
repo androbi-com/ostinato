@@ -274,6 +274,7 @@ class ChordProgression(Generator):
     kinds = ("melodic", "chords")
     order = 2
     initializes = True
+    asks = ("progression", "chord_length", "voicing", "voice_leading", "register", "rhythm")
 
     @classmethod
     def check(cls, cfg: dict, notes: list[str]) -> dict:

@@ -319,6 +319,26 @@ def test_settings(ui, tmp_path):
     assert st == 200 and not r["exists"] and r["values"]["intensity_gain"] == 0.5
 
 
+def test_algorithm_options_before_a_run(ui):
+    c, _, _ = ui
+    _, s = c.json("GET", "/api/ui/state")
+    cp = next(a for a in s["algorithms"] if a["name"] == "chord_progression")
+    assert cp["asks"][:3] == ["progression", "chord_length", "voicing"]
+    assert next(a for a in s["algorithms"] if a["name"] == "melodic_swapper")["asks"] == []
+    # one setup, for the options form: its schema (the choices of progression: the names in its table) and values
+    st, su = c.json("GET", "/api/ui/setups/generators:chord_progression")
+    assert st == 200 and su["id"] == "generators:chord_progression" and su["values"]["progression"] == "ii-V7-I"
+    assert su["schema"]["_ui"]["choices"]["progression"] == ["@progressions"] and "I-IV-V-I" in su["values"]["progressions"]
+    assert c.json("GET", "/api/ui/setups/generators:nothing")[0] == 404
+    # a run with the options chosen (the setup itself unchanged)
+    st, r = c.json("POST", "/api/ui/track/1/generate", {"algorithm": "chord_progression", "options": {
+        "progression": "I-IV-V-I", "voicing": "seventh", "chord_length": "quarter"}})
+    assert st == 200 and "I-IV-V-I: C-F-G-C" in r["text"] and "seventh" in r["text"]
+    _, t = c.json("GET", "/api/ui/track/1")
+    assert [e["start"] for e in t["events"]][:4] == [0, 1, 2, 3] and all(len(e["notes"]) <= 4 for e in t["events"])
+    assert c.json("GET", "/api/ui/setups/generators:chord_progression")[1]["values"]["voicing"] == "triad"
+
+
 def test_length_and_signature(ui):
     c, _, _ = ui
     _, s = c.json("GET", "/api/ui/state")

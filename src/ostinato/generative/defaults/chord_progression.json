@@ -50,6 +50,9 @@
   "_progressions": "Name -> roman numerals. Upper case: major, lower case: minor; ° diminished, ø half-diminished, + augmented; 7, maj7, 6, sus2, sus4; b or # in front lowers or raises the degree; :2 makes a chord twice as long. A progression with i (and no I) counts in the minor scale (VI in C: Ab); \"minor:\" or \"major:\" in front says it.",
   "_ui": {
     "choices": {
+      "progression": [
+        "@progressions"
+      ],
       "chord_length": [
         "auto",
         "2 bars",
@@ -126,8 +129,8 @@
       ]
     },
     "selects": {
-      "note_range.low": "note",
-      "note_range.high": "note"
+      "note_range.low": "pitch",
+      "note_range.high": "pitch"
     }
   }
 }

@@ -263,7 +263,7 @@ def register(mcp, manager) -> None:
                               "runs": a.runs, "depth": a.depth, "last": a.last, "warnings": a.warnings}
                              for a in (eng.armed.values() if eng else [])]
                     algos = [{"name": n, "description": G.REGISTRY[n].description, "kinds": list(G.REGISTRY[n].kinds),
-                              "initializes": G.REGISTRY[n].initializes}
+                              "initializes": G.REGISTRY[n].initializes, "asks": list(G.REGISTRY[n].asks)}
                              for n in G.names()]
                     ctrls = ([{"name": n, "kind": k, "description": d} for n, k, d in s.backend.controls.sources()]
                              if s.backend.controls else [])
@@ -880,11 +880,15 @@ def register(mcp, manager) -> None:
     def find_setup(sid: str):
         return next((c for c in _setup_classes(manager) if _setup_id(c) == sid), None)
 
-    @mcp.custom_route("/api/ui/setups/{sid}", methods=["PUT", "DELETE"])
+    @mcp.custom_route("/api/ui/setups/{sid}", methods=["GET", "PUT", "DELETE"])
     async def setup_save(request: Request):
         cls = find_setup(request.path_params["sid"])
         if cls is None:
             return JSONResponse({"error": "no such setup"}, status_code=404)
+        if request.method == "GET":  # (one setup: e.g. for an algorithm's options before a run)
+            d = await run(cls.describe)
+            d["id"] = request.path_params["sid"]
+            return JSONResponse(d)
         if request.method == "DELETE":
             conf = await run(cls.reset)
         else:

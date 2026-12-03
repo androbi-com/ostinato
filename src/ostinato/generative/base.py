@@ -3,7 +3,8 @@ the tracks), returns (GenResult: the new Sequence), and how its setup is loaded 
 the user's JSON in <setup folder>/generators/<name>.json).
 
 Adding an algorithm: a module in ostinato/generative/ with a Generator subclass decorated @register, and its defaults in
-ostinato/generative/defaults/<name>.json (also the schema); optionally `check` to clamp values the JSON types cannot.
+ostinato/generative/defaults/<name>.json (also the schema); optionally `check` to clamp values the JSON types cannot,
+and `asks`: the few settings the Tracks view asks for before each run (the rest stay in the Settings tab).
 """
 from __future__ import annotations
 
@@ -51,6 +52,7 @@ class Generator(Setup):
     kinds: ClassVar[tuple[str, ...]] = ("melodic", "chords")  # the sequence kinds it works on
     initializes: ClassVar[bool] = False  # it makes a new pattern rather than varying the one there is
     order: ClassVar[int] = 100  # where lists show it (the first that fits a track is the UI's default)
+    asks: ClassVar[tuple[str, ...]] = ()  # the settings (paths) to choose before a run in the Tracks view: its dialog
 
     def __init__(self, cfg: dict):
         self.cfg = cfg

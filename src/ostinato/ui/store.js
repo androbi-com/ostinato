@@ -13,6 +13,8 @@ export const views = signal({});         // "roll" (default) / "staff"
 export const algoChoice = signal({});
 export const controlChoice = signal({});
 export const collapsed = signal(readCollapsed());  // (remembered in this browser)
+export const optionsOpen = signal({});   // the algorithm whose options are shown (before a run)
+export const lastOptions = signal(readStored("ostinato.options"));  // {algorithm: the options of its last run}
 
 // does the device have this capability ("mixer", "writer"...)?
 export function can(cap) { return !!state.value && state.value.capabilities.includes(cap); }
@@ -29,8 +31,20 @@ export function isVirtual(st) { return !!st.status.virtual; }
 export function setKey(sig, key, value) { sig.value = { ...sig.value, [key]: value }; }
 
 // the folded tracks, as this browser remembers them
-function readCollapsed() {
-  try { return JSON.parse(localStorage.getItem("ostinato.collapsed") || "{}") || {}; } catch (e) { return {}; }
+function readCollapsed() { return readStored("ostinato.collapsed"); }
+
+// an object this browser keeps ({} when it has none)
+function readStored(name) {
+  try { return JSON.parse(localStorage.getItem(name) || "{}") || {}; } catch (e) { return {}; }
+}
+
+// the options an algorithm last ran with on a track, remembered in this browser
+export function rememberOptions(track, algorithm, options) {
+  setKey(lastOptions, track, { ...(lastOptions.value[track] || {}), [algorithm]: options });
+  keepOptions();
+}
+export function keepOptions() {
+  try { localStorage.setItem("ostinato.options", JSON.stringify(lastOptions.value)); } catch (e) { /* (not kept) */ }
 }
 
 // fold / unfold a track, and remember it

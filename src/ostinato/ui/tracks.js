@@ -1,12 +1,13 @@
 // The Tracks tab: a card per track with its sound, mix, notes (piano roll or staff), algorithms and generative mode.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { signal, useSignal } from "@preact/signals";
-import { api } from "./api.js";
+import { api, toast } from "./api.js";
+import { clone, fields } from "./form.js";
 import { html } from "./html.js";
 import { drawRoll } from "./roll.js";
 import {
-  act, algoChoice, can, collapsed, controlChoice, isVirtual, notesVersion, released, setKey, state, toggleTrack, trackData,
-  views,
+  act, algoChoice, can, collapsed, controlChoice, isVirtual, keepOptions, lastOptions, notesVersion, optionsOpen, released,
+  rememberOptions, setKey, state, toggleTrack, trackData, views,
 } from "./store.js";
 
 // the cards, or why there are none
@@ -65,8 +66,9 @@ async function removeTrack(t) {
                "Undo does not bring it back.")) return;
   const r = await projectOp("remove_track", { track: t.track }, "Remove track");
   if (r) {
-    for (const sig of [views, algoChoice, controlChoice, collapsed]) shiftDown(sig, t.track);
+    for (const sig of [views, algoChoice, controlChoice, collapsed, optionsOpen, lastOptions]) shiftDown(sig, t.track);
     try { localStorage.setItem("ostinato.collapsed", JSON.stringify(collapsed.value)); } catch (e) { /* (not kept) */ }
+    keepOptions();
   }
 }
 
@@ -208,6 +210,9 @@ function TrackCard({ t, st }) {
   const view = views.value[t.track] || "roll";
   const data = trackData.value[t.track];
   const known = data && !data.error;
+  // the options of the algorithm chosen, when asked for
+  const algo = chosenAlgo(t, st);
+  const showOptions = can("writer") && algo && optionsOpen.value[t.track] === algo.name && algo.asks.length > 0;
   // the Steps / Staff buttons
   const viewButton = (name, label) => html`
     <button aria-pressed=${view === name} onClick=${() => setKey(views, t.track, name)}>${label}</button>`;
@@ -237,6 +242,7 @@ function TrackCard({ t, st }) {
       <!-- the body: buttons, then the notes -->
       <div class="track-body" id=${`track-body-${t.track}`}>
         <div class="track-actions"><${TrackActions} t=${t} st=${st} /></div>
+        ${showOptions && html`<${GenOptions} key=${algo.name} t=${t} algo=${algo} data=${data} />`}
         ${!folded && (view === "staff" ? html`<${Staff} track=${t.track} />` : html`<${Roll} data=${data} />`)}
       </div>
     </article>`;
@@ -417,7 +423,7 @@ function TrackActions({ t, st }) {
   const post = (what, body, label) => act(`/api/ui/track/${t.track}/${what}`, body, label);
   // the algorithms for this kind of track, and the one chosen
   const algos = st.algorithms.filter(a => a.kinds.includes(t.kind));
-  const algo = (algos.find(a => a.name === algoChoice.value[t.track]) || algos[0] || {}).name;
+  const algo = (chosenAlgo(t, st) || {}).name;
   return html`
     <!-- mute, level, pan -->
     ${can("mixer") && html`
@@ -440,18 +446,105 @@ function TrackActions({ t, st }) {
                   : html`<${Arm} t=${t} st=${st} algo=${algo} post=${post} />`}`}`}`;
 }
 
-// choose an algorithm and run it once
+// the algorithm chosen for a track (else the first for its kind)
+function chosenAlgo(t, st) {
+  const algos = st.algorithms.filter(a => a.kinds.includes(t.kind));
+  return algos.find(a => a.name === algoChoice.value[t.track]) || algos[0];
+}
+
+// choose an algorithm and run it once; one that asks for options first opens them (and can run again with the last)
 function Vary({ t, algos, algo, armed, post }) {
-  const initialize = algos.some(a => a.name === algo && a.initializes);
+  const a = algos.find(x => x.name === algo) || {};
+  const initialize = !!a.initializes;
+  const asks = (a.asks || []).length > 0;
+  const open = optionsOpen.value[t.track] === algo;
+  const last = asks && (lastOptions.value[t.track] || {})[algo];
+  const label = initialize ? "Initialize" : "Vary";
   return html`
     <div class="group">
       <select aria-label="Algorithm" value=${algo} onChange=${e => setKey(algoChoice, t.track, e.target.value)}>
-        ${algos.map(a => html`<option key=${a.name} value=${a.name} title=${a.description}>${spaced(a.name)}</option>`)}
+        ${algos.map(x => html`<option key=${x.name} value=${x.name} title=${x.description}>${spaced(x.name)}</option>`)}
       </select>
-      <button class="ghost" disabled=${!!armed}
-        title=${initialize ? "Replace the sequence with generated notes" : "Run the algorithm once"}
-        onClick=${() => post("generate", { algorithm: algo }, initialize ? "Initialize" : "Vary")}>
-        ${initialize ? "Initialize" : "Vary"}</button>
+      ${asks
+        ? html`
+          <button class=${open ? "primary" : "ghost"} disabled=${!!armed} aria-expanded=${open}
+            title=${open ? "Hide the options" : "Choose the options, then generate"}
+            onClick=${() => setKey(optionsOpen, t.track, open ? null : algo)}>${label}…</button>
+          ${last && html`<button class="ghost" disabled=${!!armed} aria-label="Again with the last options"
+            title=${`Again with the last options: ${optionsText(last)}`}
+            onClick=${() => post("generate", { algorithm: algo, options: last }, label)}>↻</button>`}`
+        : html`<button class="ghost" disabled=${!!armed}
+            title=${initialize ? "Replace the sequence with generated notes" : "Run the algorithm once"}
+            onClick=${() => post("generate", { algorithm: algo }, label)}>${label}</button>`}
+    </div>`;
+}
+
+// {voicing: "triad", ...} -> "voicing triad · ..."
+const optionsText = o => Object.entries(o).map(([k, v]) =>
+  `${spaced(k)} ${v && typeof v === "object" ? optionsText(v) : v}`).join(" · ");
+
+// a value in a nested object by its path ("note_range.low"), and setting one
+const getPath = (o, path) => path.split(".").reduce((x, k) => (x == null ? undefined : x[k]), o);
+function setPath(o, path, v) {
+  const ks = path.split(".");
+  let x = o;
+  for (const k of ks.slice(0, -1)) x = x[k] && typeof x[k] === "object" ? x[k] : (x[k] = {});
+  x[ks[ks.length - 1]] = v;
+}
+
+// An algorithm's options before a run: the few it asks for (the rest are in the Settings tab), as it last ran on this
+// track, else as set in the Settings tab. Generate runs it (the panel stays: change, generate again); Save as default
+// puts them in the Settings tab.
+function GenOptions({ t, algo, data }) {
+  const box = useRef(null);
+  const draft = useRef(null);
+  const [setup, setSetup] = useState(null);
+  const [error, setError] = useState("");
+  const sid = encodeURIComponent(`generators:${algo.name}`);
+  useEffect(() => {
+    let live = true;
+    api(`/api/ui/setups/${sid}`).then(su => live && setSetup(su)).catch(e => live && setError(e.message));
+    return () => { live = false; };
+  }, [sid]);
+  // the form, with the last options on this track over the setup's values
+  useLayoutEffect(() => {
+    if (!setup || !box.current) return;
+    const d = clone(setup.values);
+    const last = (lastOptions.value[t.track] || {})[algo.name] || {};
+    for (const p of algo.asks) if (getPath(last, p) !== undefined) setPath(d, p, clone(getPath(last, p)));
+    draft.current = d;
+    box.current.replaceChildren(...fields(setup.schema, d, "", setup.schema._ui || {}, { only: algo.asks, help: false }));
+  }, [setup]);
+  const chosen = () => {
+    const o = {};
+    for (const p of algo.asks) setPath(o, p, clone(getPath(draft.current, p)));
+    return o;
+  };
+  const generate = () => {
+    const o = chosen();
+    rememberOptions(t.track, algo.name, o);
+    act(`/api/ui/track/${t.track}/generate`, { algorithm: algo.name, options: o }, algo.initializes ? "Initialize" : "Vary");
+  };
+  const save = async () => {
+    try {
+      const r = await api(`/api/ui/setups/${sid}`, "PUT", { values: draft.current });
+      toast(`${spaced(algo.name)}: saved as the default` + (r.notes.length ? ` (notes: ${r.notes.join("; ")})` : ""));
+    } catch (e) { toast(`Not saved: ${e.message}`, true); }
+  };
+  const steps = data && data.grid ? `${data.grid.steps} steps` : "";
+  const where = [t.kind !== "drums" && (t.key ? `in ${t.key}` : "no key on this track"), steps].filter(Boolean).join(" · ");
+  return html`
+    <div class="gen-options" role="group" aria-label=${`Options of ${spaced(algo.name)}`}>
+      <div class="gen-head"><b>${spaced(algo.name)}</b>${where && html`<span class="hint">${where}</span>`}</div>
+      ${error ? html`<div class="notice">${error}</div>` : html`<div class="gen-fields" ref=${box}>${!setup && "loading…"}</div>`}
+      <div class="gen-foot">
+        <button class="primary" disabled=${!setup} onClick=${generate}
+          title=${algo.initializes ? "Replace the sequence with generated notes" : "Run the algorithm once"}>Generate</button>
+        <button class="ghost" disabled=${!setup} onClick=${save}
+          title="Keep these choices in the Settings tab (also for generative mode)">Save as default</button>
+        <button class="ghost" onClick=${() => setKey(optionsOpen, t.track, null)}>Close</button>
+        <span class="hint">more settings: Settings tab → Algorithms</span>
+      </div>
     </div>`;
 }
 

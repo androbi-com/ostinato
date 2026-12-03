@@ -1055,6 +1055,16 @@ def register(mcp, session) -> list[str]:
                 out.append(f"  setup: {conf.path} ({'exists' if conf.path.exists() else 'not created: defaults in use'}"
                            f"; values from {conf.source})")
                 out += [f"  ! {x}" for x in conf.notes]
+                if cls.asks:
+                    choices = cls.defaults().get("_ui", {}).get("choices", {})
+
+                    def offered(path):
+                        c = choices.get(path)
+                        if c and str(c[0]).startswith("@"):  # (the names in one of its tables)
+                            c = list(conf.values.get(c[0][1:], {}))
+                        return f"{path} ({' / '.join(map(str, c))})" if c else path
+                    out.append("  options to choose for a run (ostinato_generate options): "
+                               + "; ".join(offered(p) for p in cls.asks))
                 if algorithm:
                     out.append("  values: " + json.dumps(conf.values, indent=2).replace("\n", "\n  "))
             if create_config:
