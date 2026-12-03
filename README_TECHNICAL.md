@@ -217,13 +217,16 @@ canonicalize script path"): `uv sync --reinstall`, or `uv run python -m pytest` 
   Claude and generative runs show up within a second. Per track: the **sound menu** (presets grouped by engine; kits
   on the drum track), the pattern's **steps**, **step length** and **time signature**, **Mute**, **Level** and **Pan**
   sliders (sent when let go; double-click Pan to centre it), an algorithm and **Vary** or, for those that replace the
-  pattern, **Initialize** (one run), **Undo**, **Clear** (asks first), and, where the device has `controls`, generative
+  pattern, **Initialize** (one run; for an algorithm with `asks`, **Vary…** / **Initialize…** opens a panel with those
+  options: Generate, Save as default, Close; **↻** runs again with the last options, which the browser keeps per track
+  and algorithm), **Undo**, **Clear** (asks first), and, where the device has `controls`, generative
   mode (**Arm** with a control such as the knob; **Disarm** keeps the notes, **Restore** goes back).
 - **States**: save the device now (name, note, with or without the exact copy); the saved states (Load, Delete); the
   loaded state with its comparison with the device, track and part checkboxes, the exact-copy option and **Apply to
   the device** (asks first).
 - **Settings**: a form for every setup (the algorithms, `gesture.json`, the backend's own: SLOOP's knob, the virtual
-  device's sound, clock and drum keys), generated from the defaults files and their `_ui` hints. Every change is saved
+  device's sound, clock and drum keys), generated from the defaults files and their `_ui` hints (`ui/form.js`, which
+  the options panel shares; a choice `"@name"` offers the names in the setup's table `name`). Every change is saved
   at once (typing: after a pause) to your file in the setup folder (checked: a bad value falls back to its default, and
   the card says so; the form is drawn again only when the server changed a value); **Reset to defaults** removes it.
 - **Activity**: the change log (device edits, writes, runs, undos, sounds, mix, states, time signatures, play / stop, tempo, connection,
@@ -324,6 +327,12 @@ the schema. Your setup: `%APPDATA%\ostinato\generators\<name>.json` (`ostinato_g
 a missing or broken file means the defaults, a wrong value its default, and the tools say which. All parameters:
 [ALGORITHMS.md](ALGORITHMS.md).
 
+A run gets a `GenContext`: a copy of the track's sequence (with its meter), the track's key and every track's (to
+borrow one), a random generator, the intensity, and `max_notes` (what the device can start together). `asks` names
+the few settings the page asks for before each run (`/api/ui/state` gives them with each algorithm; the panel reads
+the setup from `GET /api/ui/setups/generators:<name>` and sends its choices as the run's `options`, over the setup);
+the rest stay in the Settings tab.
+
 **melodic_swapper** swaps 1-3 notes per run (`notes_per_trigger`; times `1 + intensity_gain x (intensity - 1)` for a
 longer turn) for new notes of the scale, keeping start, length, articulations and the device's extras. The scale is
 the track's own key or, on a chromatic track, borrowed from another track (`scale_source`: auto / own / a track);
@@ -332,6 +341,12 @@ previous note (`max_leap`, `motion`), favouring root / third / fifth (`tone_weig
 `transition.probability`, a chromatic approach note.
 
 **initialize_fotf** (drums) replaces the pattern with the bass drum on every beat of the track's time signature.
+
+**chord_progression** replaces a sequence with a progression of roman numerals (`parse`) on the tonic of the track's
+key: each chord's tones by `voicing` (trimmed to `max_notes`), every close-position placement in the register
+(`candidates`), and either the one nearest the register's middle or, smooth, the path with the least voice movement
+around the loop plus a pull towards the middle (`lead`: a shortest path over the chords for each first placement).
+The chord length is the longest of bars, half notes, beats, eighths and a step that fits the whole progression.
 
 **random_initializer** replaces a sequence with random notes on its existing grid. `density` controls how many
 steps receive notes, `note_range` and `length_steps` constrain pitch and gate lengths, and `max_leap` shapes the
@@ -457,7 +472,7 @@ The simulator (`backends/fm1_sloop/sim.py`) is seeded from the SLOOP web editor'
 | --- | --- |
 | `model.py` | The generic model |
 | `music/` | `scales.py`, `views.py` (text), `notation.py` (staffs), `notes_io.py` (JSON / MIDI in, fit), `meter.py` (time signatures), `drums.py` (GM voices) |
-| `generative/` | `base.py`, `melodic_swapper.py`, `random_initializer.py`, `initialize_fotf.py`, `art.py` (art_mutate / spice / dice), `engine.py` (runs, generative mode, gestures), `defaults/` |
+| `generative/` | `base.py`, `melodic_swapper.py`, `random_initializer.py`, `initialize_fotf.py`, `chord_progression.py`, `art.py` (art_mutate / spice / dice), `engine.py` (runs, generative mode, gestures), `defaults/` |
 | `session.py`, `tools.py` | The session (undo, change log, engine, mix, sounds, playback, saved states); the generic tools by capability |
 | `states.py` | Saved-state files: format, Sequence <-> JSON, list / read / write / delete |
 | `setup.py`, `config.py` | JSON setups (defaults + yours, checked); the setup folder |
@@ -465,7 +480,7 @@ The simulator (`backends/fm1_sloop/sim.py`) is seeded from the SLOOP web editor'
 | `backends/fm1_sloop/` | `backend.py` (capabilities, steps <-> events), `states.py` (capture / apply), `keys.py`, `controls.py`, `protocol.py`, `link.py`, `device.py` (sync, writes, presets, mix, LIVE, backup objects), `state.py`, `render.py` (overview, parameters), `sim.py` + `data/` (simulator) |
 | `backends/virtual_gm/` | `player.py` (the device's process: memory, sequencer, MIDI output), `link.py` (the pipe to it), `backend.py` (capabilities, settings, states), `gm.py` (names) |
 | `device_server.py`, `shim.py`, `midi.py`, `owner.py` | `ostinato-device`, `ostinato-mcp`, MIDI ports, the single-instance lock |
-| `ui_server.py`, `ui/` | The browser UI: the access gate, the `/api/ui/*` routes; the page, as ES modules without a build step: `store.js` (the page's state as signals, polling, actions), `api.js`, the Preact components `header.js` and `tracks.js`, `roll.js` (the piano roll), `states.js` / `settings.js` / `activity.js` (build their DOM with `dom.js`), `app.js` (the start); `vendor/` holds Preact, htm and signals unmodified (versions and licenses in its README) |
+| `ui_server.py`, `ui/` | The browser UI: the access gate, the `/api/ui/*` routes; the page, as ES modules without a build step: `store.js` (the page's state as signals, polling, actions), `api.js`, the Preact components `header.js` and `tracks.js`, `roll.js` (the piano roll), `states.js` / `settings.js` / `activity.js` (build their DOM with `dom.js`), `form.js` (forms from a setup's defaults: the Settings tab, an algorithm's options), `app.js` (the start); `vendor/` holds Preact, htm and signals unmodified (versions and licenses in its README) |
 | `launcher.py`, `tray.py`, `icon.py`, `claude_config.py` | The Windows bundle: one CLI for everything, the tray app, the drawn icon, Claude Desktop's config (below) |
 
 ### The Windows installer
@@ -519,7 +534,7 @@ with any change to the dependencies.
 | --- | --- |
 | `test_music.py` | Scales and spelling, notes in, fitting to a device's limits, text views, staffs |
 | `test_meter.py` | Time signatures and pattern lengths: the rule, staffs, views, writing, session, tools |
-| `test_generative.py`, `test_art.py` | The algorithms and gestures; the session on SLOOP (undo, clear, sounds, mix) |
+| `test_generative.py`, `test_art.py`, `test_progression.py` | The algorithms and gestures; the session on SLOOP (undo, clear, sounds, mix) |
 | `test_protocol.py`, `test_backend_sloop.py`, `test_sync.py` | SLOOP: encoders / parsers, the capabilities on the simulator, pushes |
 | `test_virtual.py`, `test_switch.py` | The virtual device (sequencer, player, backend); changing the device while the server runs |
 | `test_states.py` | Saved states: save, load, compare, apply whole / in part / exactly, undo |

@@ -1,6 +1,6 @@
 # Generative Algorithms
 
-Ostinato currently provides six registered generative algorithms. Algorithm setups are JSON files in
+Ostinato currently provides seven registered generative algorithms. Algorithm setups are JSON files in
 `%APPDATA%\ostinato\generators\` on Windows (or `~/.config/ostinato/generators/` on other platforms). Set
 `OSTINATO_CONFIG_DIR` to use a different setup folder.
 
@@ -10,9 +10,16 @@ documentation fields, not parameters.
 
 They work on every device, the virtual one included. Run an algorithm with **Vary** / **Initialize** on the page or with
 `ostinato_generate`, or, on a device with controls (the FM-1), arm it on a track with `ostinato_generative_mode`. The list
-starts with the two that replace the pattern. Direct runs and
+starts with the three that replace the pattern. Direct runs and
 knob/button runs write a result back to the track and remain undoable. The optional `seed` parameter makes a
 randomized result repeatable; `null` makes the run vary.
+
+Some algorithms ask for a few options before each run (`chord_progression`: the progression, chord length, voicing,
+voice leading, register and rhythm). On the page their button reads **Initialize…** / **Vary…** and opens a panel
+in the track card with those options, as they last ran on the track (else as set in the Settings tab): **Generate**
+runs it (the panel stays open to change something and generate again), **Save as default** keeps the choices in the
+Settings tab (which generative mode also uses), and **↻** next to the button runs again with the last options.
+Through Claude they are `ostinato_generate` `options`; `ostinato_generators` lists them with their choices.
 
 ## `melodic_swapper`
 
@@ -76,6 +83,53 @@ configured MIDI range and in the selected track or borrowed scale.
 Replaces the pattern with a simple four on the floor: the bass drum on every beat of the track's time signature
 (quarters; dotted quarters in 6/8, 9/8 and 12/8; a 3/8 bar is one beat), nothing else. The pattern's length and grid
 stay. Every bar starts with a kick. It has no parameters.
+
+## `chord_progression`
+
+**Track kinds:** melodic and chord tracks. **Asks before a run:** `progression`, `chord_length`, `voicing`,
+`voice_leading`, `register`, `rhythm`.
+
+Replaces the sequence with a known chord progression (ii-V7-I, I-IV-V-I, i-VI-III-VII...) in the track's key. The
+pattern keeps its length and grid. With chord length `auto`, every chord gets the longest note value that fits the
+whole progression in the pattern: four chords in 16 steps of 4/4 are quarter notes, in 32 steps half notes, in 64
+whole notes; 3/4 and 6/8 count their own bars and beats. The progression then repeats until the pattern is full.
+
+**Progressions** are roman numerals relative to the tonic of the track's key (or a borrowed one), written in the
+`progressions` table or directly as `progression` (e.g. `"I vi IV V7"`):
+
+- Upper case is a major chord, lower case minor; `°` (or `o`, `dim`) diminished, `ø` half-diminished (with its
+  seventh), `+` (or `aug`) augmented.
+- `7` is a dominant seventh on a major chord, a minor seventh on a minor one, a diminished seventh on a diminished
+  one; `maj7` (or `M7`) a major seventh; `6` a sixth; `sus2`, `sus4` replace the third.
+- `b` or `#` in front lowers or raises the degree (`bVII`: Bb in C major).
+- `:2` makes a chord last two chord lengths (`ii7 V7 Imaj7:2`: the I is held as long as the other two together).
+- The degrees count in the major scale, or in the natural minor when the progression has `i` and no `I` (VI in C
+  minor: Ab). `minor:` or `major:` in front says it. A minor progression on a major-key track (or the other way
+  round) takes its chords from the same tonic in its own mode, and the result says so.
+
+The chords are spelled by their degree (`Bb`, not `A#`), and the result lists each chord as it is voiced
+(`Dm7/C: C4 D4 F4 A4`).
+
+| Parameter | Default | Description / accepted values |
+|---|---:|---|
+| `progression` | `"ii-V7-I"` | A name in `progressions`, or roman numerals written out. Anything else: a note, and the first in the table. |
+| `chord_length` | `"auto"` | `"auto"` (see above), `"2 bars"`, `"bar"`, `"half"`, `"quarter"`, `"eighth"`. Lengths are rounded to the grid. |
+| `voicing` | `"triad"` | `"triad"` (1-3-5, sevenths left out), `"as written"`, `"seventh"` (1-3-5-7 on every chord: the scale's seventh, so Imaj7, ii7, V7, viiø7), `"shell"` (1-3-7), `"no fifth"` (1-3 and a written seventh), `"fifth in bass"`, `"power"` (1-5-8). |
+| `voice_leading` | `"smooth"` | `"root position"`: every chord stacked from its root near the register's middle. `"smooth"`: the inversions that move the notes least from chord to chord, the last chord back to the first too (the pattern loops). `"smooth, bass on root"`: the same with the root lowest. |
+| `register` | `"middle"` | `"low"` (E2-E4), `"middle"` (E3-E5), `"high"` (E4-E6), or `"custom"` (`note_range`). |
+| `rhythm` | `"held"` | `"held"`: each chord sounds for its whole length; `"every beat"`: struck again on every beat. |
+| `repeat` | `true` | Repeat the progression until the pattern is full; `false`: once, then silence. |
+| `bass_octave` | `false` | Add the lowest note again an octave lower. |
+| `legato` | `1.0` | Range `0.05..1`: how much of its length a chord sounds (at least one step). |
+| `velocity` | `90` | Range `1..127`. |
+| `tonic` | `"key"` | `"key"`: the root of the track's key; or a note name (`C`, `C#` ... `B`). A track with no scale uses the root of its key. |
+| `scale_source` | `"auto"` | `"own"`, `"auto"`, or an integer track number for a borrowed key. |
+| `note_range.low` | `52` | With register `"custom"`: the lowest note (MIDI, 60 is C4). |
+| `note_range.high` | `76` | With register `"custom"`: the highest note. A chord that cannot fit goes an octave beyond. |
+| `progressions` | 15 progressions | Open table of names to roman numerals; the Settings tab edits, renames, adds and removes them, and the options panel lists them. Shipped: ii-V7-I, I-IV-V-I, I-V-vi-IV, vi-IV-I-V, I-vi-IV-V, I-vi-ii-V7, I-bVII-IV-I, i-VI-III-VII, i-iv-V-i, i-VI-VII-i, iiø7-V7-i, Andalusian (i-VII-VI-V), circle of fifths, Pachelbel, 12-bar blues. |
+
+A chord never has more notes than the device can start together (4 on the FM-1): the fifth goes first, then the
+root, the seventh, the third, never the bass. The result is always the same for the same options (no `seed`).
 
 ## `art_mutate`
 

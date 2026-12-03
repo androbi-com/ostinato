@@ -79,11 +79,13 @@ on the page, in the tray menu, or ask Claude. It never switches away from it by 
 - **Undo** any of this, step by step (up to 30 steps per track).
 
 ### 🎲 Generate
-- **Start** from a random pattern in the track's key, or a four on the floor on the drums.
+- **Start** from a random pattern in the track's key, a known chord progression (ii-V7-I, I-V-vi-IV, a 12-bar
+  blues... as triads, sevenths or shells, with smooth voice leading), or a four on the floor on the drums.
 - **Vary** what is there: swap notes within the scale, mutate a phrase, add spice (gate lengths, ratchets, rests).
 - **Generative mode** (FM-1) puts it on the device: turn a knob and the pattern evolves as it plays, turn it back to undo.
 
-All six algorithms and their settings are in [ALGORITHMS.md](ALGORITHMS.md).
+Some algorithms ask for a few options first (**Initialize…** opens them in the track: choose, **Generate**, change,
+generate again). All seven algorithms and their settings are in [ALGORITHMS.md](ALGORITHMS.md).
 
 ### 🎛️ Sound and mix
 - **Choose a sound** for each track: General MIDI standalone, every factory preset on the FM-1 (153 on SLOOP 2.8, across
