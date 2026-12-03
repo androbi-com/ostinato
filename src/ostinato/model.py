@@ -197,6 +197,7 @@ def device_data(e: "Event") -> dict[str, dict]:
 # What an Ostinato sequence can hold, whatever device plays it (a device with smaller limits, e.g. fewer steps, makes
 # them Ostinato's while it is connected: ostinato.session). Change MAX_STEPS here, and only here.
 MAX_STEPS = 1024  # steps per track's pattern
+MAX_TRACKS = 256  # tracks in a sequence (at least one)
 MAX_NOTES, MAX_HITS = 16, 32  # notes started together on a melodic step; hits on a drum step
 GRIDS = {"1/4": Fraction(1), "1/8": Fraction(1, 2), "1/16": Fraction(1, 4), "1/32": Fraction(1, 8),
          "8T": Fraction(1, 3), "16T": Fraction(1, 6), "1/2": Fraction(2), "1BAR": Fraction(4), "2BAR": Fraction(8)}

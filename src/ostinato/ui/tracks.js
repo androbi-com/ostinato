@@ -22,7 +22,7 @@ export function Tracks() {
           : released(st) ? "The device is released. Reconnect takes it back (e.g. after its own editor)."
           : "No device detected yet. Plug it in by USB; the device server looks for it every few seconds."}</p>
         ${!st.status.connected && !isVirtual(st) && html`
-          <p>No device at hand? The virtual device has four tracks of up to 64 steps and plays them on this computer with
+          <p>No device at hand? The virtual device plays any number of tracks (up to 1024 steps each) on this computer with
             General MIDI sounds.</p>
           <button class="primary" onClick=${() => act("/api/ui/virtual", {}, "Virtual device")}>Use the virtual device</button>`}
       </div>`;
@@ -30,7 +30,44 @@ export function Tracks() {
   return html`
     ${st.project && html`<${ProjectBar} project=${st.project} />`}
     ${st.keys && st.tracks.some(t => t.kind !== "drums") && html`<${SharedKey} keys=${st.keys} />`}
-    ${st.tracks.map(t => html`<${TrackCard} key=${t.track} t=${t} st=${st} />`)}`;
+    ${st.tracks.map(t => html`<${TrackCard} key=${t.track} t=${t} st=${st} />`)}
+    <${AddTrack} st=${st} />`;
+}
+
+// ---------------------------------------------------------------- adding and removing tracks
+const MAX_TRACKS = 256;
+
+function AddTrack({ st }) {
+  const full = st.tracks.length >= MAX_TRACKS;
+  const add = kind => projectOp("add_track", { kind }, "Add track");
+  return html`
+    <div class="add-track">
+      <button class="ghost" disabled=${full} title="An empty melodic track at the end (a piano to start with)"
+        onClick=${() => add("melodic")}>+ Melodic track</button>
+      <button class="ghost" disabled=${full} title="An empty drum track at the end (the standard kit)"
+        onClick=${() => add("drums")}>+ Drum track</button>
+      <span class="hint">${st.tracks.length} of ${MAX_TRACKS} tracks</span>
+    </div>`;
+}
+
+// what this page keeps per track number (folded, view, algorithm): the tracks after a removed one move up one
+function shiftDown(sig, removed) {
+  const next = {};
+  for (const [k, v] of Object.entries(sig.value)) {
+    const n = Number(k);
+    if (n < removed) next[n] = v; else if (n > removed) next[n - 1] = v;
+  }
+  sig.value = next;
+}
+
+async function removeTrack(t) {
+  if (!confirm(`Remove track ${t.track} (${t.kind})? Its notes, sound and mix go; the tracks after it move up one. ` +
+               "Undo does not bring it back.")) return;
+  const r = await projectOp("remove_track", { track: t.track }, "Remove track");
+  if (r) {
+    for (const sig of [views, algoChoice, controlChoice, collapsed]) shiftDown(sig, t.track);
+    try { localStorage.setItem("ostinato.collapsed", JSON.stringify(collapsed.value)); } catch (e) { /* (not kept) */ }
+  }
 }
 
 // ---------------------------------------------------------------- the project and its sequence
@@ -192,6 +229,10 @@ function TrackCard({ t, st }) {
         ${t.muted && html`<span class="tag">MUTED</span>`}
         <span class="spacer"></span>
         <div class="seg" role="group">${viewButton("roll", "Steps")}${viewButton("staff", "Staff")}</div>
+        <button class="remove-track" title=${st.tracks.length < 2 ? "A sequence has at least one track"
+            : st.armed.some(a => a.track === t.track) ? "Disarm the generative mode first" : "Remove this track"}
+          aria-label=${`Remove track ${t.track}`} disabled=${st.tracks.length < 2 || st.armed.length > 0}
+          onClick=${() => removeTrack(t)}>×</button>
       </div>
       <!-- the body: buttons, then the notes -->
       <div class="track-body" id=${`track-body-${t.track}`}>

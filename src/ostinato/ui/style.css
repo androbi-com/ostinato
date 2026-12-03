@@ -119,6 +119,12 @@ select.track-title.sound { max-width: 260px; font: inherit; font-weight: 600; }
 .track-key { display: inline-flex; align-items: center; gap: 4px; }
 .track-key select, .shared-key select { padding: 3px 6px; font-size: 13px; width: auto; min-width: 0; }
 .track-head .spacer { flex: 1; }
+.remove-track { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent;
+  color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; }
+.remove-track:hover:not(:disabled) { background: var(--grid); color: var(--ink); }
+.remove-track:disabled { opacity: .35; cursor: default; }
+.add-track { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
+.add-track .hint { color: var(--muted); font-size: 12px; }
 .pattern { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 13px; }
 .pattern input[type="number"] { width: 4.2em; padding: 3px 6px; font-size: 13px; }
 .pattern select, select.signature { padding: 3px 6px; font-size: 13px; }

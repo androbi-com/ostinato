@@ -326,7 +326,7 @@ function drumKeys(draft, k, path, ui) {
     const hear = (note, el) => {
       el.classList.add("hit");
       setTimeout(() => el.classList.remove("hit"), 180);
-      const ch = Number((draft.channels || {}).track_4) || 10;
+      const ch = Number(draft.drum_channel) || 10;
       api("/api/ui/audition", "POST", { note, channel: ch }).catch(e => toast(`Not played: ${e.message}`, true));
     };
     const pads = padsOf(labelsOf);

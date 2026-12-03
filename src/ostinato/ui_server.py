@@ -767,7 +767,8 @@ def register(mcp, manager) -> None:
         save {exact?} (the current sequence, kept now; exact: with the device's own copy), revert {} (the current
         sequence as last kept), rename {name, new}, duplicate {new} (the current one saved as a new sequence, which
         becomes the current one), delete_sequence {name}, new {name?} (an empty project with one empty sequence),
-        open {name} (another project), adopt_folder {} (create the projects folder and move the projects there)."""
+        open {name} (another project), adopt_folder {} (create the projects folder and move the projects there),
+        add_track {kind: melodic / drums}, remove_track {track} (the ones after it move up one)."""
         from . import projects as PJ
         from . import states as ST
 
@@ -809,6 +810,12 @@ def register(mcp, manager) -> None:
                 return JSONResponse({"text": out[0], "lines": out})
             if op == "adopt_folder":
                 return JSONResponse({"text": await run(s.adopt_folder)})
+            if op == "add_track":
+                kind = "drums" if d.get("kind") == "drums" else "melodic"
+                n = await run(s.add_track, kind, "ui")
+                return JSONResponse({"text": f"track {n} added ({kind})", "track": n})
+            if op == "remove_track":
+                return JSONResponse({"text": await run(s.remove_track, int(d.get("track") or 0), "ui")})
             if op == "new":
                 out = await run(s.new_project, name)
                 return JSONResponse({"text": out[0], "lines": out})
@@ -830,7 +837,8 @@ def register(mcp, manager) -> None:
     @mcp.custom_route("/api/ui/transfer/{op}", methods=["POST"])
     async def transfer_op(request: Request):
         """send (Ostinato's sequence onto the device, linked), take (the device's into Ostinato, linked), restore
-        {name} (a saved sequence's exact copy of the device back onto it, then taken)."""
+        {name} (a saved sequence's exact copy of the device back onto it, then taken), tracks {tracks: [n...] or
+        null} (the tracks a device with tracks of its own plays; null: the default)."""
         from . import states as ST
 
         s, err = session_or_error()
@@ -846,7 +854,11 @@ def register(mcp, manager) -> None:
             if op == "restore":
                 out = await run(s.restore_exact, str(d.get("name") or ""))
                 return JSONResponse({"text": "; ".join(out)})
-        except (ST.StateError, ValueError, RuntimeError) as e:
+            if op == "tracks":
+                tracks = d.get("tracks")
+                return JSONResponse({"text": await run(s.set_device_tracks,
+                                                       None if tracks is None else [int(x) for x in tracks], "ui")})
+        except (ST.StateError, ValueError, RuntimeError, TypeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse({"error": f"no such operation: {op}"}, status_code=404)
 

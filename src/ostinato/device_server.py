@@ -443,8 +443,8 @@ def build_mcp(manager_ref: dict):
 
     @mcp.tool()
     async def ostinato_use_virtual_device() -> str:
-        """Work without hardware: use the virtual device, a sequencer inside this computer (tracks 1-3 melodic, track
-        4 drums, up to 64 steps each) that plays with General MIDI sounds. For when no device is connected; a
+        """Work without hardware: use the virtual device, a sequencer inside this computer (as many tracks as
+        Ostinato's sequence has, melodic or drums, up to 1024 steps each) that plays with General MIDI sounds. For when no device is connected; a
         connected one is released. Its patterns are kept on this computer. All other tools then work on it.
         ostinato_connect switches to a real device, ostinato_disconnect closes it."""
         def use():

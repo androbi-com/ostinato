@@ -133,20 +133,20 @@ def test_rename_and_delete_sequences(virtual):
 
 
 def test_a_new_project_starts_as_empty_as_can_be(virtual):
-    """A piano on the melodic tracks, the standard kit, no key, nothing to undo from the sequence left."""
+    """One melodic track with a piano, no key, nothing to undo from the sequence left."""
     s = Session(virtual)
     s.write(1, seq(ev(0, 60)), "a")
     s.set_sound(1, "Vibraphone")
-    s.set_sound(4, "Room")
+    s.add_track("drums")
     s.set_key(None, "D", "major")
     assert s.undo_depth(1) == 1
     s.new_project("Fresh")
-    assert [s.instrument(t) for t in (1, 2, 3)] == ["Acoustic Grand Piano"] * 3
-    assert "Standard" in s.instrument(4)
-    assert s.shared_key().scale == "chromatic" and all(s.undo_depth(t) == 0 for t in (1, 2, 3, 4))
+    assert [(t.kind, t.instrument) for t in s.tracks()] == [("melodic", "Acoustic Grand Piano")]
+    assert s.shared_key().scale == "chromatic" and s.undo_depth(1) == 0
     s.write(1, seq(ev(0, 60)), "b")
     s.new_sequence("Second")
-    assert s.instrument(1) == "Acoustic Grand Piano" and s.undo_depth(1) == 0
+    assert s.instrument(1) == "Acoustic Grand Piano" and s.undo_depth(1) == 0 and len(s.tracks()) == 1
+    assert "Standard" in s.instrument(s.add_track("drums"))  # (a new drum track: the standard kit)
 
 
 def test_a_file_from_elsewhere_is_copied_into_the_project(virtual, tmp_path):

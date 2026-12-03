@@ -227,7 +227,7 @@ def _from_format1(data: dict):
     from .model import old_level_db
     from .project import DRUMS, NTRK, Project, clamp_db, empty_seq
 
-    p = Project.default()
+    p = Project.legacy()
     p.tempo = float(data.get("tempo") or 120.0)
     sigs = {}
     vproj = (data.get("backend") or {}).get("project") if (data.get("device") or {}).get("backend") == "virtual_gm" else None

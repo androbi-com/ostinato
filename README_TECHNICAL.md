@@ -114,7 +114,7 @@ names; no key: no key signature, sharps; no writer: no writing tools; no transpo
 | Capability | Interface | What it gives | SLOOP | Virtual device |
 | --- | --- | --- | --- | --- |
 | `connection` | Connection | connect / disconnect / status / overview (always) | yes | yes (its process) |
-| `tracks` | Tracks | the tracks and their kind | 4 (3 synth, drums) | 4 (3 melodic, drums) |
+| `tracks` | Tracks | the tracks and their kind | 4 (3 synth, drums): the tracks chosen for it | any number (`flexible_tracks`, `set_track_kinds`) |
 | `reader` / `writer` | SequenceReader / SequenceWriter | a track's Sequence; write one within the device's WriteLimits | yes (steps <-> events) | yes (Sequences as they are) |
 | `keys` | KeyInfo | a device with keys of its own: its key of a track, setting it, its key settings in words, the scales it offers | per track (ROOT / SCL), kept in step with Ostinato's | - (Ostinato's keys) |
 | `instruments` | InstrumentInfo | a track's sound name | engine + preset, drum kit | GM sound, drum kit |
@@ -127,6 +127,24 @@ names; no key: no key signature, sharps; no writer: no writing tools; no transpo
 | `sounds` | SoundSelector | the sounds a track can take, grouped (e.g. by engine); set one by name | factory presets, kits | 128 GM sounds, 8 GS kits |
 | `states` | StateStore | the device's whole state as JSON-able data, written back by part; optionally an exact copy | yes, with exact copy | yes |
 | `transport` | TransportControl | play / stop / toggle, and whether it plays | protocol 12+ | yes |
+
+**Tracks on a device** (`ostinato/devicemap.py`). A sequence has 1 to 256 tracks (`model.MAX_TRACKS`), melodic or
+drums in any order; an empty one has one melodic track. They are added at the end and removed anywhere (the Tracks
+tab, `ostinato_add_track` / `ostinato_remove_track`): the tracks after a removed one move up one, with their undo,
+time signatures, keys, grooves (pool assignments, push / lay back, the tracks "one groove" plays on) and the device
+choice; not the last track, not while the generative mode is armed. The session talks to the backend through
+`MappedBackend`, which takes Ostinato's track numbers:
+
+- A device that takes any number of tracks (`Backend.flexible_tracks`: the virtual device) is given their kinds
+  (`set_track_kinds`) before the sequence is pushed, and plays each track on its own number.
+- A device with tracks of its own (the FM-1: three melodic tracks and a drum track) plays the tracks chosen for it
+  (`Project.device_tracks[<backend>]`, on the Transfer tab or `ostinato_transfer` with `tracks`): at most as many of
+  each kind as it has, the melodic ones on its melodic tracks in order, the drum track on its drum track. By default:
+  the first melodic tracks and the first drum track. Its tracks that play none of the sequence's are emptied when the
+  sequence is sent. For a track it does not play, writes stay in Ostinato, the limits are Ostinato's own, the sounds to
+  choose from are those of a device track of the same kind, and the mix is Ostinato's; the device's notices about its
+  tracks come back with Ostinato's numbers. Taking the device's sequence adds tracks where Ostinato has fewer of a kind
+  than the device (when nothing was chosen).
 
 An external MIDI controller would be another implementation of `controls` (interface only for now). A hardware
 backend also has `probe` (found on the MIDI ports); the virtual device (`virtual`) is chosen by the user; one that cannot
@@ -245,6 +263,7 @@ All named `ostinato_*`; tracks are numbered from 1, notes with 60 = C4.
 | `ostinato_generators`, `ostinato_generate` | writer | The algorithms and their setups; run one now |
 | `ostinato_generative_mode` | writer + controls | Arm a track: a control on the device drives the algorithm |
 | `ostinato_project`, `ostinato_open_project`, `ostinato_new_project`, `ostinato_new_sequence` | - | The project in use, its sequences, other projects: see below |
+| `ostinato_add_track`, `ostinato_remove_track` | - | A track added at the end (melodic or drums), or removed (the ones after it move up one): see Backends, tracks on a device |
 | `ostinato_save_state`, `ostinato_list_states`, `ostinato_load_state`, `ostinato_show_state`, `ostinato_delete_state` | - | The project's sequences: keep, list, open, show, delete |
 | `ostinato_link_info` | (SLOOP's own) | Diagnostics of the MIDI link |
 
@@ -287,8 +306,8 @@ exact     {format, length, base64} | null   the device's own copy of its project
 
 - **Save** (`ostinato_save_state`): no name, the current sequence; a new name, "save as" (it becomes the current one);
   a `.json` path, a copy anywhere. A file from elsewhere opened by path is copied into the project first.
-- **New project** (`ostinato_new_project`): an empty project with one empty sequence (a piano on the melodic
-  tracks, the standard kit, no key). **New sequence**: the same in the project in use. Deleting the current sequence
+- **New project** (`ostinato_new_project`): an empty project with one empty sequence (one melodic track with a
+  piano, no key; a drum track added later gets the standard kit). **New sequence**: the same in the project in use. Deleting the current sequence
   opens the one next to it first; a project's last sequence stays.
 - **Exact** (SLOOP): the Transfer tab keeps the device's own copy in the current sequence, and puts one back
   (`Session.restore_exact`: everything at once, while stopped).
@@ -374,8 +393,15 @@ The editor protocol (SysEx `F0 7D 46 4C <cmd> ... F7`, every data byte 7 bit) is
 
 ## The virtual device (`backends/virtual_gm/`)
 
-A device inside the computer: what makes Ostinato work standalone, without hardware. Its patterns have SLOOP's layout (three melodic tracks and
-drums, up to 64 steps of the same step lengths, 4 notes a step), so what is made on it fits an FM-1.
+A device inside the computer: what makes Ostinato work standalone, without hardware. It plays Ostinato's sequence as
+it is: any number of tracks (as many, and of the kinds, as the sequence has: `set_track_kinds`, the player's `tracks`
+command), every pattern up to 1024 steps.
+
+- **Channels and ports** (`player.routes`): the melodic tracks take the channels other than the drum channel (10, or
+  `drum_channel` with an external sound) in order, the drum tracks the drum channel; 15 melodic tracks and one drum
+  track to a port. More tracks go to the next of `more_outputs` (the settings: output ports after the first), and past
+  the last port they share channels from the first port on. The extra ports are opened with the first, while
+  playing. An older `channels` setting (one per track of the four of before) becomes `drum_channel` (track 4's).
 
 - **A process of its own** (`player.py`, started as `ostinato virtual-player`) holds the patterns, the clock and the
   MIDI output. In the device server's process, drawing staffs made notes up to 46 ms late. The backend talks to it in
@@ -388,8 +414,8 @@ drums, up to 64 steps of the same step lengths, 4 notes a step), so what is made
 - **The output**: `auto` takes only a synth it knows by name (Microsoft GS Wavetable, FluidSynth, TiMidity), never
   another instrument that is plugged in. The Microsoft synth can be opened once, so it is held only while playing, and
   given back 3 s after the stop. An output that fails while playing is reported, and the clock goes on.
-- **External sound** (setting `sound`): notes only, no program changes. The channels are the settings' (`channels`),
-  and the drum track goes through the drum keys (`drum_keys`: note → GM voice, each voice on one key at most;
+- **External sound** (setting `sound`): notes only, no program changes. The channels are as above (the drum channel
+  is the setting `drum_channel`), and the drum tracks go through the drum keys (`drum_keys`: note → GM voice, each voice on one key at most;
   `drummaps.py`). Its presets are in `defaults/drummaps.json`: General MIDI, MPC classic and MPC chromatic C1 (bank
   A), Live Impulse with its 8 slots, which start empty; each a name, `cols` (pads to a row; 0: a piano) and its keys in
   pad order (note, label, voice). A `drummaps.json` in `virtual_gm\` of the setup folder adds presets or replaces

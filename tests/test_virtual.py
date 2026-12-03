@@ -6,7 +6,7 @@ from fractions import Fraction as F
 
 import pytest
 
-from conftest import wait_for
+from conftest import LEGACY, four_tracks, wait_for
 from ostinato import states as ST
 from ostinato.backends.virtual_gm import player as PL
 from ostinato.backends.virtual_gm.backend import DeviceSetup, VirtualBackend
@@ -40,7 +40,8 @@ class Rig:
 
     def __init__(self):
         self.now, self.sent = 0.0, []
-        self.s = PL.Sequencer(lambda m: self.sent.append((round(self.now, 3), *m)))
+        self.s = PL.Sequencer(lambda port, m: self.sent.append((round(self.now, 3), *m)))
+        self.s.set_tracks(LEGACY, PL.routes(LEGACY))
 
     def play(self, until, d=1 / 64):
         while self.now < until:
@@ -161,6 +162,7 @@ def rig(tmp_path):
         return outs[-1]
     p = PL.Player(tmp_path / "project.json", "auto", events.append,
                   names=lambda: ["loopMIDI Port 4", "Microsoft GS Wavetable Synth 0"], opener=opener)
+    p.handle("tracks", {"kinds": LEGACY})
     p.start()
     yield p, outs, events
     p.close()
@@ -239,7 +241,7 @@ def test_project_is_kept(rig, tmp_path):
 
 def test_broken_project_file(tmp_path):
     path = tmp_path / "project.json"
-    d = PL.new_project()
+    d = PL.new_project(LEGACY)
     d["tracks"][1]["seq"]["grid"]["steps"] = 999
     d["tracks"][0]["program"] = 5
     path.write_text(json.dumps(d))
@@ -290,6 +292,7 @@ def test_levels():
 def virtual(cfgdir):
     (cfgdir / "virtual_gm").mkdir()
     (cfgdir / "virtual_gm" / "device.json").write_text('{"output": "none"}')
+    four_tracks()
     b = VirtualBackend()
     b.start(None)
     yield b
@@ -969,7 +972,7 @@ def test_the_mix_is_in_db(virtual, sloop):
     converted when it is written there."""
     from ostinato.project import Project
 
-    p = Project.default().to_dict()
+    p = Project.legacy().to_dict()
     p["tracks"][1] = {**p["tracks"][1], "level": 104}
     del p["tracks"][1]["level_db"]
     p["tracks"][2] = {**p["tracks"][2], "level": 0}

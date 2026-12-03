@@ -41,19 +41,47 @@ export async function loadTransfer() {
         onclick: () => redo("/api/ui/transfer/take", {}, "Take",
           "Take the device's sequence into Ostinato? Ostinato's sequence is replaced (undo per track brings the notes back).") },
         "Take from device") : null));
+  // a device with tracks of its own (the FM-1): which tracks of the sequence it plays, at most as many of each kind
+  const ch = r.choice;
+  const chosen = new Set(ch ? ch.chosen : []);
+  const kindOf = t => (t.kind === "drums" ? "drums" : "melodic");
+  const count = kind => r.tracks.filter(t => chosen.has(t.track) && kindOf(t) === kind).length;
+  const choose = (t, on) => {
+    on ? chosen.add(t.track) : chosen.delete(t.track);
+    redo("/api/ui/transfer/tracks", { tracks: [...chosen].sort((a, b) => a - b) }, "Tracks");
+  };
+  const pick = t => {
+    const on = chosen.has(t.track), full = count(kindOf(t)) >= ch.max[kindOf(t)];
+    const cb = h("input", { type: "checkbox", checked: on, disabled: !on && full,
+      title: on ? `Played on the device's track ${t.device_track}` : full
+        ? `The device has ${ch.max[kindOf(t)]} ${kindOf(t) === "drums" ? "drum" : "melodic"} track(s): untick another first`
+        : "Play this track on the device",
+      "aria-label": `Track ${t.track} on the device` });
+    cb.onchange = () => choose(t, cb.checked);
+    return h("td", {}, cb, on && t.device_track ? h("span", { class: "small", text: ` → ${t.device_track}` }) : null);
+  };
+  const choice = ch ? h("div", { class: "card transfer-choice" },
+    h("h3", { text: "Tracks the device plays" }),
+    h("p", { class: "hint", text: `The device has ${ch.max.melodic} melodic and ${ch.max.drums} drum track(s): tick up to `
+      + `${ch.max.melodic} melodic and ${ch.max.drums} drum track(s) of the sequence (Plays, below). `
+      + (ch.default ? "Now: the first ones of each kind (the default)." : "Now: as chosen.") }),
+    ch.default ? null : h("div", { class: "row" }, h("button", { class: "small ghost",
+      onclick: () => redo("/api/ui/transfer/tracks", { tracks: null }, "Tracks") }, "Back to the default"))) : null;
   // per track: does it fit, and how far is the timing rounded
   const row = t => {
     const lim = t.limits;
     return h("tr", { class: t.fits ? "nofit" : "" },
+      ch ? pick(t) : null,
       h("td", {}, h("strong", { text: String(t.track) }), ` ${t.sound || ""}`),
       h("td", { text: `${t.steps ?? "?"} × ${t.grid ?? "?"}` + (t.notes_max > 1 ? ` · up to ${t.notes_max} notes` : "") }),
       h("td", { class: "small", text: !lim ? "—" : `${lim.max_steps ?? "any"} steps · ${lim.grids.join(" ")} · ${lim.max_notes} notes` }),
-      h("td", { class: t.fits ? "diff" : "same", text: !t.on_device ? "not on this device" : t.fits ? t.fits : "fits" }),
+      h("td", { class: t.fits ? "diff" : "same", text: !t.on_device ? "not played on this device" : t.fits ? t.fits : "fits" }),
       h("td", { class: "small", text: !lim ? "—" : lim.offset_unit == null ? "exact"
         : t.timing ? `rounded to ${+lim.offset_unit.toFixed(3)}% steps: up to ${t.timing}% off` : `${+lim.offset_unit.toFixed(3)}% steps: as is` }));
   };
   const tracks = h("table", { class: "states-list transfer-tracks" },
-    h("thead", {}, h("tr", {}, ...["Track", "Ostinato's pattern", "The device takes", "Fits", "Timing"].map(x => h("th", { text: x })))),
+    h("thead", {}, h("tr", {}, ...[...(ch ? ["Plays"] : []), "Track", "Ostinato's pattern", "The device takes", "Fits", "Timing"]
+      .map(x => h("th", { text: x })))),
     h("tbody", {}, ...r.tracks.map(row)));
   // a device's exact copy, kept in a saved sequence
   const backups = dv.exact ? h("div", { class: "card" },
@@ -68,7 +96,7 @@ export async function loadTransfer() {
       onclick: () => redo("/api/ui/transfer/restore", { name: n }, "Restore",
         `Put the device's exact copy kept in "${n}" back onto the device? Everything on it is replaced.`) }, n)))
       : h("p", { class: "empty", text: "No saved sequence keeps an exact copy of this device yet." })) : null;
-  box.replaceChildren(device, link, h("h3", { text: "Tracks" }), tracks, backups || h("div"));
+  box.replaceChildren(device, link, ...(choice ? [choice] : []), h("h3", { text: "Tracks" }), tracks, backups || h("div"));
 }
 
 // (kept fresh while the tab is shown)

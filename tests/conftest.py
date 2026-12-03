@@ -6,6 +6,16 @@ from ostinato.backends.fm1_sloop.backend import SloopBackend
 from ostinato.backends.fm1_sloop.sim import SimFM1
 
 
+LEGACY = ["melodic", "melodic", "melodic", "drums"]  # (the four tracks of before)
+
+
+def four_tracks():
+    """Ostinato's sequence with the four tracks of before (1-3 melodic, 4 the drums), as many tests use it."""
+    from ostinato.project import Project
+
+    Project.legacy().save()
+
+
 def wait_for(cond, timeout=60.0):  # (only a failure takes that long: a CI runner is slow)
     t0 = time.monotonic()
     while time.monotonic() - t0 < timeout:

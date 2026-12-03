@@ -1,9 +1,10 @@
 """Ostinato's sequence: what Ostinato holds and edits, whatever device plays it (<config>/project.json).
 
-Four tracks (1-3 melodic, 4 the drums), each with its pattern (up to model.MAX_STEPS steps), its sound by name, its
-level (in dB), pan and mute; the tempo; the tracks' time signatures; the grooves (both
-modes, the pool, the tracks' push / lay back: the session's _groove_data, with "bypass"). The keys are Ostinato's too
-(keys.json). Nothing here depends on a device.
+Tracks 1..n (1 to model.MAX_TRACKS; melodic or drums, in any order), each with its pattern (up to model.MAX_STEPS
+steps), its sound by name, its level (in dB), pan and mute; the tempo; the tracks' time signatures; the grooves (both
+modes, the pool, the tracks' push / lay back: the session's _groove_data, with "bypass"); for a device with tracks of
+its own (e.g. the FM-1), which tracks it plays (device_tracks). The keys are Ostinato's too (keys.json). Nothing here
+depends on a device.
 
 A device plays it: the session writes it there over the live link (ostinato.session), within the device's limits,
 which are Ostinato's while that device is connected. A saved sequence (ostinato.states) is this, in a file.
@@ -14,11 +15,11 @@ import json
 import logging
 from dataclasses import dataclass, field
 
-from .model import GRIDS, LEVEL_DB_MAX, LEVEL_DB_MIN, Grid, Sequence, old_level_db
+from .model import GRIDS, LEVEL_DB_MAX, LEVEL_DB_MIN, MAX_TRACKS, Grid, Sequence, old_level_db
 
 log = logging.getLogger("ostinato.project")
 
-NTRK, DRUMS = 4, 4  # (the drum track, 1-based)
+NTRK, DRUMS = 4, 4  # the layout before tracks could be added and removed (1-3 melodic, 4 drums): older files
 DEFAULT_STEPS, DEFAULT_GRID = 16, "1/16"
 
 
@@ -63,11 +64,42 @@ class Project:
     tracks: list[TrackState] = field(default_factory=list)
     signatures: dict[int, str] | None = None  # track -> its fixed time signature ("6/8"; the others: auto)
     grooves: dict | None = None  # the grooves (ostinato.session: _groove_data); None: not set yet
+    # a device with tracks of its own: backend name -> the tracks it plays (chosen on the Transfer tab)
+    device_tracks: dict[str, list[int]] = field(default_factory=dict)
 
     @classmethod
     def default(cls) -> "Project":
+        """An empty sequence: one melodic track."""
+        return cls(120.0, [TrackState(1, "melodic", empty_seq(False))])
+
+    @classmethod
+    def legacy(cls) -> "Project":
+        """The four tracks of before (1-3 melodic, 4 drums): for older files."""
         return cls(120.0, [TrackState(t, "drums" if t == DRUMS else "melodic", empty_seq(t == DRUMS))
                            for t in range(1, NTRK + 1)])
+
+    def add_track(self, kind: str) -> TrackState:
+        """A new, empty track at the end."""
+        if len(self.tracks) >= MAX_TRACKS:
+            raise ValueError(f"a sequence has at most {MAX_TRACKS} tracks")
+        kind = "drums" if kind == "drums" else "melodic"
+        t = TrackState(len(self.tracks) + 1, kind, empty_seq(kind == "drums"))
+        self.tracks.append(t)
+        return t
+
+    def remove_track(self, track: int) -> TrackState:
+        """Take a track out; the ones after it move up one (their time signatures and device places with them)."""
+        t = self.track(track)
+        if len(self.tracks) < 2:
+            raise ValueError("a sequence has at least one track")
+        self.tracks.remove(t)
+        for x in self.tracks:
+            if x.track > track:
+                x.track -= 1
+        if self.signatures is not None:
+            self.signatures = {renumber(n, track): v for n, v in self.signatures.items() if n != track}
+        self.device_tracks = {b: [renumber(n, track) for n in xs if n != track] for b, xs in self.device_tracks.items()}
+        return t
 
     def track(self, track: int) -> TrackState:
         for t in self.tracks:
@@ -81,16 +113,18 @@ class Project:
     def to_dict(self) -> dict:
         return {"format": 1, "tempo": self.tempo, "tracks": [t.to_dict() for t in self.tracks],
                 "signatures": None if self.signatures is None else {str(t): v for t, v in sorted(self.signatures.items())},
-                "grooves": self.grooves}
+                "grooves": self.grooves, "device_tracks": {b: list(xs) for b, xs in self.device_tracks.items()}}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Project":
         tracks = [TrackState.from_dict(x) for x in d.get("tracks") or []]
-        if [t.track for t in tracks] != list(range(1, NTRK + 1)):
-            raise ValueError(f"an Ostinato sequence has tracks 1..{NTRK}")
+        if not 1 <= len(tracks) <= MAX_TRACKS or [t.track for t in tracks] != list(range(1, len(tracks) + 1)):
+            raise ValueError(f"an Ostinato sequence has tracks 1..n (n: 1 to {MAX_TRACKS})")
         sigs = d.get("signatures")
+        dev = {str(b): [int(n) for n in xs if 1 <= int(n) <= len(tracks)]
+               for b, xs in (d.get("device_tracks") or {}).items() if isinstance(xs, list)}
         return cls(float(d.get("tempo") or 120.0), tracks,
-                   None if sigs is None else {int(t): str(v) for t, v in sigs.items()}, d.get("grooves"))
+                   None if sigs is None else {int(t): str(v) for t, v in sigs.items()}, d.get("grooves"), dev)
 
     # ---- the file
     @staticmethod
@@ -130,7 +164,7 @@ class Project:
             rendered = {}
         try:
             d = json.loads(path.read_text(encoding="utf-8"))
-            p = cls.default()
+            p = cls.legacy()
             p.tempo = float(d["tempo"])
             for t, x in zip(p.tracks, d["tracks"]):
                 t.seq = seq_from_dict(x["seq"])
@@ -157,6 +191,11 @@ class Project:
             tmp.replace(path)
         except OSError as e:
             log.warning("saving project.json: %s", e)
+
+
+def renumber(n: int, removed: int) -> int:
+    """A track's number after track `removed` was taken out (the ones after it move up one)."""
+    return n - 1 if n > removed else n
 
 
 def clamp_db(db) -> float | None:

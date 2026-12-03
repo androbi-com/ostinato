@@ -4,8 +4,12 @@ up to 46 ms late in the same process).
 
     ostinato virtual-player <project file> [--output auto|none|<part of a MIDI port's name>]
 
-Its sound is General MIDI (program changes, the drums on channel 10), or external: notes only, on the channels of the
-settings, the drums through a drum map, for a DAW, a sampler or a synth. Its clock is its own, or external: it follows
+It plays any number of tracks (1..model.MAX_TRACKS, melodic or drums: cmd "tracks"), each on a MIDI channel of an
+output port (routes): the melodic tracks on the channels other than the drum channel, the drum tracks on the drum
+channel, 16 channels to a port; more tracks than that go to the next port of the settings (outputs), and past the
+last one share channels from the first port on. Its sound is General MIDI (program changes, the drums on channel 10),
+or external: notes only, the drums on the drum channel of the settings through a drum map, for a DAW, a sampler or a
+synth. Its clock is its own, or external: it follows
 the MIDI clock, start, stop, continue and song position of an input port.
 
 It talks JSON lines: requests on stdin {"id": n, "cmd": "...", ...}, replies on stdout {"id": n, "ok": true, ...} or
@@ -36,10 +40,9 @@ from ...states import seq_from_dict, seq_to_dict
 
 log = logging.getLogger("ostinato.virtual")
 
-NTRK = 4
-DRUM_TRACK = 3  # 0-based
-from ...model import MAX_STEPS  # (Ostinato's: the player plays any sequence of Ostinato's)
-CHANNELS = (0, 1, 2, 9)  # the tracks' MIDI channels (9: General MIDI's drums)
+from ...model import MAX_STEPS, MAX_TRACKS  # (Ostinato's: the player plays any sequence of Ostinato's)
+DRUM_CHANNEL = 9  # General MIDI's drums (0-based)
+MAX_OUTPUTS = 15  # more output ports than the first
 TEMPO_RANGE = (40.0, 240.0)
 LEVEL_0DB = 112  # level 0..127 in half dB steps, as SLOOP's; 0: off
 VELOCITY = 100  # of a note that has none
@@ -58,13 +61,14 @@ AUDITION_S = 0.5  # how long a note listened to sounds
 
 
 def default_config(output: str = "auto") -> dict:
-    return {"output": output, "sound": "general midi", "channels": list(CHANNELS), "mix_cc": False, "drum_map": {},
-            "clock": "internal", "clock_input": "", "latency_ms": 0}
+    return {"output": output, "outputs": [], "sound": "general midi", "drum_channel": DRUM_CHANNEL, "mix_cc": False,
+            "drum_map": {}, "clock": "internal", "clock_input": "", "latency_ms": 0}
 
 
 def check_config(d: dict, base: dict | None = None) -> dict:
     """A configuration (any of its keys, the rest from `base`) -> the whole one, or ValueError.
-    channels: 0-based, one per track; drum_map: {played note: sent note, -1: not sent}."""
+    outputs: the output ports after the first (for more tracks than 16 channels hold); drum_channel: 0-based (an
+    external sound's; General MIDI's is 9); drum_map: {played note: sent note, -1: not sent}."""
     c = dict(base or default_config())
     for k, v in d.items():
         if k in ("cmd", "id"):
@@ -78,9 +82,10 @@ def check_config(d: dict, base: dict | None = None) -> dict:
         raise ValueError(f"sound is general midi or external, not {c['sound']!r}")
     if c["clock"] not in ("internal", "external"):
         raise ValueError(f"clock is internal or external, not {c['clock']!r}")
-    if not isinstance(c["channels"], (list, tuple)) or len(c["channels"]) != NTRK:
-        raise ValueError(f"channels: one per track ({NTRK})")
-    c["channels"] = [_int(x, 0, 15) for x in c["channels"]]
+    if not isinstance(c["outputs"], (list, tuple)) or not all(isinstance(x, str) for x in c["outputs"]):
+        raise ValueError("outputs: a list of MIDI ports")
+    c["outputs"] = [x.strip() for x in c["outputs"] if x.strip()][:MAX_OUTPUTS]
+    c["drum_channel"] = _int(c["drum_channel"], 0, 15)
     if not isinstance(c["drum_map"], dict):
         raise ValueError("drum_map: {note: note}")
     c["drum_map"] = {_int(int(k), 0, 127): _int(v, -1, 127) for k, v in c["drum_map"].items()}
@@ -104,15 +109,42 @@ def pan_cc(pan: int) -> int:  # -100..100
 
 # ---------------------------------------------------------------------- the memory
 
-def empty_seq(track: int) -> Sequence:
-    return Sequence("drums" if track == DRUM_TRACK else "melodic", Fraction(4), [], Grid(Fraction(1, 4), 16, "1/16"))
+def routes(kinds: list[str], drum_channel: int = DRUM_CHANNEL, ports: int = 1) -> list[tuple[int, int]]:
+    """Each track's (output port, channel), 0-based: the melodic tracks on the channels other than the drum channel,
+    the drum tracks on the drum channel, one port after another; past the last port, from the first one on again
+    (sharing a channel)."""
+    mel = [c for c in range(16) if c != drum_channel]
+    out, m, d = [], 0, 0
+    for k in kinds:
+        if k == "drums":
+            out.append((d % ports, drum_channel))
+            d += 1
+        else:
+            out.append(((m // len(mel)) % ports, mel[m % len(mel)]))
+            m += 1
+    return out
 
 
-def new_project() -> dict:
-    programs = (0, 33, 48, 0)  # piano, bass, strings; the standard kit
-    return {"virtual_gm": 1, "tempo": 120.0,
-            "tracks": [{"program": programs[t], "level": LEVEL_0DB, "pan": 0, "muted": False,
-                        "seq": seq_to_dict(empty_seq(t))} for t in range(NTRK)]}
+def empty_seq(drum: bool) -> Sequence:
+    return Sequence("drums" if drum else "melodic", Fraction(4), [], Grid(Fraction(1, 4), 16, "1/16"))
+
+
+def new_track(kind: str) -> dict:
+    """An empty track: a piano, the standard kit."""
+    kind = "drums" if kind == "drums" else "melodic"
+    return {"kind": kind, "program": 0, "level": LEVEL_0DB, "pan": 0, "muted": False,
+            "seq": seq_to_dict(empty_seq(kind == "drums"))}
+
+
+def new_project(kinds: list[str] | tuple = ("melodic",)) -> dict:
+    return {"virtual_gm": 2, "tempo": 120.0, "tracks": [new_track(k) for k in kinds]}
+
+
+def check_kinds(kinds) -> list[str]:
+    if not isinstance(kinds, list) or not 1 <= len(kinds) <= MAX_TRACKS or \
+            any(k not in ("melodic", "drums") for k in kinds):
+        raise ValueError(f"kinds: 1..{MAX_TRACKS} of melodic / drums")
+    return list(kinds)
 
 
 def _int(v, lo: int, hi: int) -> int:
@@ -121,14 +153,15 @@ def _int(v, lo: int, hi: int) -> int:
     return max(lo, min(hi, int(v)))
 
 
-def check_seq(track: int, d: dict) -> Sequence:
-    """A pattern as JSON -> the Sequence, or ValueError when the device cannot hold it."""
+def check_seq(kind: str, d: dict, track: int = 0) -> Sequence:
+    """A pattern as JSON for a track of this kind (track: 0-based, for the message) -> the Sequence, or ValueError
+    when the device cannot hold it."""
     try:
         s = seq_from_dict(d)
     except (KeyError, TypeError, AttributeError, ValueError, ZeroDivisionError) as e:
         raise ValueError(f"not a pattern: {e!r}") from e
-    if (s.kind == "drums") != (track == DRUM_TRACK):
-        raise ValueError(f"track {track + 1} is a {'drum' if track == DRUM_TRACK else 'melodic'} track")
+    if (s.kind == "drums") != (kind == "drums"):
+        raise ValueError(f"track {track + 1} is a {'drum' if kind == 'drums' else 'melodic'} track")
     if s.grid is None or not 1 <= s.grid.steps <= MAX_STEPS or s.grid.step <= 0:
         raise ValueError(f"a pattern has 1..{MAX_STEPS} steps")
     if s.length != s.grid.step * s.grid.steps:
@@ -151,15 +184,20 @@ def load_project(path: Path | None) -> tuple[dict, str | None]:
     wrong = []
     try:
         d = json.loads(path.read_text(encoding="utf-8"))
-        if d["virtual_gm"] != 1:
+        if d["virtual_gm"] not in (1, 2):
             raise ValueError("another version's")
-        for t in range(NTRK):
+        tracks = d["tracks"][:MAX_TRACKS]
+        # (version 1: tracks 1-3 melodic, track 4 the drums)
+        kinds = [x.get("kind") or ("drums" if d["virtual_gm"] == 1 and t == 3 else "melodic")
+                 for t, x in enumerate(tracks)] or ["melodic"]
+        p["tracks"] = [new_track(k) for k in kinds]
+        for t, x in enumerate(tracks):
             try:
-                x = d["tracks"][t]
-                check_seq(t, x["seq"])
-                p["tracks"][t] = {"program": _int(x["program"], 0, 127), "level": _int(x["level"], 0, 127),
-                                  "pan": _int(x["pan"], -100, 100), "muted": bool(x["muted"]), "seq": x["seq"]}
-            except (KeyError, IndexError, TypeError, ValueError) as e:
+                check_seq(kinds[t], x["seq"], t)
+                p["tracks"][t] = {"kind": kinds[t], "program": _int(x["program"], 0, 127),
+                                  "level": _int(x["level"], 0, 127), "pan": _int(x["pan"], -100, 100),
+                                  "muted": bool(x["muted"]), "seq": x["seq"]}
+            except (KeyError, IndexError, TypeError, ValueError, AttributeError) as e:
                 wrong.append(f"track {t + 1}: {e!r}")
         p["tempo"] = max(TEMPO_RANGE[0], min(TEMPO_RANGE[1], float(d["tempo"])))
     except (OSError, ValueError, KeyError, TypeError) as e:
@@ -198,21 +236,29 @@ class Sequencer:
     """Beats in, MIDI messages out. Every track loops over its own length, all counted from the start: a pattern
     changed while it plays is heard from here on, in its place."""
 
-    def __init__(self, send: Callable[[list[int]], None]):
-        self.send = send
-        self.channels = list(CHANNELS)
-        self.drum_map: dict[int, int] = {}  # (the drum track's notes: played -> sent, -1: not sent)
-        self.hits: list[list] = [[] for _ in range(NTRK)]
-        self.loop = [4.0] * NTRK
-        self.muted = [False] * NTRK
+    def __init__(self, send: Callable[[int, list[int]], None]):
+        self.send = send  # (port, message)
+        self.drum_map: dict[int, int] = {}  # (the drum tracks' notes: played -> sent, -1: not sent)
         self.pos = 0.0  # beats played so far (what starts before this is done)
-        self._due: list = []  # heap: (beat, 0 off / 1 on, order, channel, pitch, velocity or id, length)
-        self._on: dict[tuple[int, int], int] = {}  # sounding (channel, pitch) -> the id of its note-on
+        self._due: list = []  # heap: (beat, 0 off / 1 on, order, (port, channel), pitch, velocity or id, length)
+        self._on: dict[tuple, int] = {}  # sounding ((port, channel), pitch) -> the id of its note-on
         self._n = itertools.count()
+        self.set_tracks(["melodic"], routes(["melodic"]))
+
+    def set_tracks(self, kinds: list[str], route: list[tuple[int, int]]) -> None:
+        """The tracks: their kinds and (port, channel); the patterns of tracks that stay are kept (set them again
+        where their sound changed)."""
+        self.silence()
+        n = len(kinds)
+        self.drums = [k == "drums" for k in kinds]
+        self.routes = [tuple(r) for r in route]
+        self.hits = (getattr(self, "hits", []) + [[] for _ in range(n)])[:n]
+        self.loop = (getattr(self, "loop", []) + [4.0] * n)[:n]
+        self.muted = (getattr(self, "muted", []) + [False] * n)[:n]
 
     def set_pattern(self, t: int, seq: Sequence) -> None:
         hits = compile_hits(seq)
-        if t == DRUM_TRACK and self.drum_map:
+        if self.drums[t] and self.drum_map:
             hits = [(b, d, self.drum_map.get(p, p), v) for b, d, p, v in hits if self.drum_map.get(p, p) >= 0]
         self.hits[t] = hits
         self.loop[t] = float(seq.length)
@@ -239,26 +285,27 @@ class Sequencer:
         """Play what is due before `beat`. -> the beats of the note-ons (to see how late they were)."""
         if beat <= self.pos:
             return []
-        for t in range(NTRK):
+        for t in range(len(self.hits)):
             if self.muted[t]:
                 continue
             for b, dur, pitch, vel in self._between(t, self.pos, beat):
-                heapq.heappush(self._due, (b, 1, next(self._n), self.channels[t], pitch, vel, dur))
+                heapq.heappush(self._due, (b, 1, next(self._n), self.routes[t], pitch, vel, dur))
         self.pos = beat
         played = []
         while self._due and self._due[0][0] < beat:
-            b, on, _, ch, pitch, x, dur = heapq.heappop(self._due)
+            b, on, _, r, pitch, x, dur = heapq.heappop(self._due)
+            port, ch = r
             if on:
-                if (ch, pitch) in self._on:  # (still sounding: end it first, its own end is then void)
-                    self.send([0x80 | ch, pitch, 0])
+                if (r, pitch) in self._on:  # (still sounding: end it first, its own end is then void)
+                    self.send(port, [0x80 | ch, pitch, 0])
                 nid = next(self._n)
-                self._on[(ch, pitch)] = nid
-                self.send([0x90 | ch, pitch, x])
+                self._on[(r, pitch)] = nid
+                self.send(port, [0x90 | ch, pitch, x])
                 played.append(b)
-                heapq.heappush(self._due, (b + dur, 0, nid, ch, pitch, nid, 0.0))
-            elif self._on.get((ch, pitch)) == x:
-                del self._on[(ch, pitch)]
-                self.send([0x80 | ch, pitch, 0])
+                heapq.heappush(self._due, (b + dur, 0, nid, r, pitch, nid, 0.0))
+            elif self._on.get((r, pitch)) == x:
+                del self._on[(r, pitch)]
+                self.send(port, [0x80 | ch, pitch, 0])
         return played
 
     def next_beat(self, horizon: float) -> float:
@@ -266,7 +313,7 @@ class Sequencer:
         end = self.pos + horizon
         if self._due:
             end = min(end, self._due[0][0])
-        for t in range(NTRK):
+        for t in range(len(self.hits)):
             if not self.muted[t]:
                 for b, *_ in self._between(t, self.pos, end):
                     end = min(end, b)
@@ -274,10 +321,10 @@ class Sequencer:
 
     def silence(self, t: int | None = None) -> None:
         """End what sounds (on one track)."""
-        for ch, pitch in list(self._on):
-            if t is None or ch == self.channels[t]:
-                del self._on[(ch, pitch)]
-                self.send([0x80 | ch, pitch, 0])
+        for r, pitch in list(self._on):
+            if t is None or r == self.routes[t]:
+                del self._on[(r, pitch)]
+                self.send(r[0], [0x80 | r[1], pitch, 0])
 
 
 # ---------------------------------------------------------------------- the MIDI ports
@@ -377,13 +424,13 @@ class Player:
         self._in_names, self._in_opener = in_names, in_opener
         self.cv = threading.Condition(threading.RLock())  # everything below
         self.project, self.warning = load_project(path)
-        self.out = None
+        self.out = None  # the first output port
         self.out_name: str | None = None
         self.out_error: str | None = None
+        self.more: dict[int, object] = {}  # port (1..) -> the output open there (cfg["outputs"])
+        self.more_names: dict[int, str] = {}
         self.seq = Sequencer(self._send)
-        for t, x in enumerate(self.project["tracks"]):
-            self.seq.set_pattern(t, seq_from_dict(x["seq"]))
-            self.seq.muted[t] = x["muted"]
+        self._reroute()
         self.playing = False
         self._t0 = 0.0  # when beat 0 was (at this tempo)
         # the external clock: its input, the last clock (when, which beat), the time between clocks
@@ -418,8 +465,38 @@ class Player:
     def start(self) -> None:
         self._thread.start()
 
+    # ---- the tracks
+    def kinds(self) -> list[str]:
+        return [x["kind"] for x in self.project["tracks"]]
+
+    def _reroute(self) -> None:
+        """The tracks onto the sequencer: their ports and channels, patterns and mutes."""
+        drum = self.cfg["drum_channel"] if self.external else DRUM_CHANNEL
+        self.seq.set_tracks(self.kinds(), routes(self.kinds(), drum, 1 + len(self.cfg["outputs"])))
+        self.seq.drum_map = dict(self.cfg["drum_map"]) if self.external else {}
+        for t, x in enumerate(self.project["tracks"]):
+            self.seq.set_pattern(t, seq_from_dict(x["seq"]))
+            self.seq.muted[t] = x["muted"]
+
     # ---- output
-    def _send(self, data: list[int]) -> None:
+    def _send(self, port: int, data: list[int] | None = None) -> None:
+        if data is None:  # (the first port)
+            port, data = 0, port
+        if port:
+            out = self.more.get(port)
+            if out is None:
+                return
+            try:
+                out.send(data)
+            except Exception as e:
+                log.warning("the MIDI output %s failed: %s", self.more_names.get(port), e)
+                self.more.pop(port, None)
+                self.out_error = f"{self.more_names.get(port)} failed: {e}"
+                try:
+                    out.close()
+                except Exception:
+                    pass
+            return
         if self.out is None:
             return
         try:
@@ -458,29 +535,60 @@ class Player:
         except Exception as e:
             raise ValueError(f"the MIDI output {self.out_name} cannot be opened (another program may be using it): "
                              f"{e}") from e
-        for t in range(NTRK):
+        self._open_more()
+        for t in range(len(self.project["tracks"])):
             self._channel(t)
+
+    def _open_more(self) -> None:
+        """The output ports after the first that tracks play on (the others are not opened)."""
+        used = {p for p, _ in self.seq.routes if p}
+        try:
+            names = self._names() if used else []
+        except Exception as e:
+            log.warning("listing the MIDI outputs: %s", e)
+            names = []
+        for port in sorted(used):
+            if port in self.more:
+                continue
+            want = self.cfg["outputs"][port - 1]
+            name = find_port(want, names)
+            if name is None:
+                self.out_error = f"no MIDI output {want!r} (Settings, virtual device: more outputs)"
+                continue
+            try:
+                self.more[port] = self._opener(name)
+                self.more_names[port] = _base(name)
+            except Exception as e:
+                self.out_error = f"the MIDI output {_base(name)} cannot be opened: {e}"
+        for t, (port, _) in enumerate(self.seq.routes):
+            if port:
+                self._channel(t)
 
     def _channel(self, t: int) -> None:
         """The track's sound (General MIDI only) and mix, to the synth."""
+        port, ch = self.seq.routes[t]
         if not self.external:
-            self._send([0xC0 | self.seq.channels[t], self.project["tracks"][t]["program"]])
+            self._send(port, [0xC0 | ch, self.project["tracks"][t]["program"]])
         self._mix(t)
 
     def _mix(self, t: int) -> None:
         if self.external and not self.cfg["mix_cc"]:
             return
-        x, ch = self.project["tracks"][t], self.seq.channels[t]
-        self._send([0xB0 | ch, 7, level_cc(x["level"])])
-        self._send([0xB0 | ch, 10, pan_cc(x["pan"])])
+        x, (port, ch) = self.project["tracks"][t], self.seq.routes[t]
+        self._send(port, [0xB0 | ch, 7, level_cc(x["level"])])
+        self._send(port, [0xB0 | ch, 10, pan_cc(x["pan"])])
 
     def _close_out(self) -> None:
         self._close_at = None
-        if self.out is None:
-            return
-        for ch in sorted(set(self.seq.channels)):
-            self._send([0xB0 | ch, 123, 0])
-            self._send([0xB0 | ch, 120, 0])
+        for port, ch in sorted(set(self.seq.routes)):
+            self._send(port, [0xB0 | ch, 123, 0])
+            self._send(port, [0xB0 | ch, 120, 0])
+        more, self.more, self.more_names = self.more, {}, {}
+        for out in more.values():
+            try:
+                out.close()
+            except Exception:
+                pass
         out, self.out = self.out, None
         if out is not None:
             out.close()
@@ -683,7 +791,7 @@ class Player:
             name = _base(found) if found else None
         return {"project": self.project, "playing": self.playing, "output": name, "output_error": self.out_error,
                 "warning": self.warning, "sound": self.cfg["sound"], "mix_cc": self.cfg["mix_cc"],
-                "channels": list(self.seq.channels),
+                "routes": [list(r) for r in self.seq.routes], "outputs": dict(self.more_names),
                 "clock": {"mode": self.cfg["clock"], "input": self.clock_name, "error": self.clock_error,
                           "tempo": self.clock_tempo()}}
 
@@ -695,10 +803,27 @@ class Player:
             return fn(d) or {}
 
     def _track(self, d: dict) -> tuple[int, dict]:
-        t = d.get("track")
-        if isinstance(t, bool) or not isinstance(t, int) or not 0 <= t < NTRK:
-            raise ValueError(f"track must be 0..{NTRK - 1}")
+        t, n = d.get("track"), len(self.project["tracks"])
+        if isinstance(t, bool) or not isinstance(t, int) or not 0 <= t < n:
+            raise ValueError(f"track must be 0..{n - 1}")
         return t, self.project["tracks"][t]
+
+    def cmd_tracks(self, d):
+        """The tracks' kinds (melodic / drums), track 1 first: a track of the same kind keeps its pattern, sound and
+        mix; one of another kind (or a new one) starts empty."""
+        kinds = check_kinds(d.get("kinds"))
+        old = self.project["tracks"]
+        if kinds == self.kinds():
+            return self.state()
+        self.project["tracks"] = [old[t] if t < len(old) and old[t]["kind"] == k else new_track(k)
+                                  for t, k in enumerate(kinds)]
+        self._reroute()
+        if self.out is not None:
+            self._open_more()
+            for t in range(len(kinds)):
+                self._channel(t)
+        self._changed()
+        return self.state()
 
     def cmd_state(self, d):
         return self.state()
@@ -711,7 +836,7 @@ class Player:
         old, new = self.cfg, check_config(d, self.cfg)
         if new == old:
             return self.state()
-        sound = any(new[k] != old[k] for k in ("output", "sound", "channels", "drum_map", "mix_cc"))
+        sound = any(new[k] != old[k] for k in ("output", "outputs", "sound", "drum_channel", "drum_map", "mix_cc"))
         if sound:
             self.seq.silence()
             self._close_out()
@@ -720,11 +845,8 @@ class Player:
             self.seq.silence()
             self.seq.rewind()
         self.cfg = new
-        self.seq.channels = list(new["channels"]) if self.external else list(CHANNELS)
-        self.seq.drum_map = dict(new["drum_map"]) if self.external else {}
         if sound:
-            for t, x in enumerate(self.project["tracks"]):
-                self.seq.set_pattern(t, seq_from_dict(x["seq"]))
+            self._reroute()
             if self.playing:
                 try:
                     self._open()
@@ -738,7 +860,7 @@ class Player:
 
     def cmd_pattern(self, d):
         t, x = self._track(d)
-        s = check_seq(t, d["seq"])
+        s = check_seq(x["kind"], d["seq"], t)
         x["seq"] = seq_to_dict(s)
         self.seq.set_pattern(t, s)
         self._changed()
@@ -758,7 +880,8 @@ class Player:
             new["muted"] = bool(d["muted"])
         x.update(new)
         if "program" in new and not self.external:
-            self._send([0xC0 | self.seq.channels[t], x["program"]])
+            port, ch = self.seq.routes[t]
+            self._send(port, [0xC0 | ch, x["program"]])
         if "level" in new or "pan" in new:
             self._mix(t)
         if "muted" in new:

@@ -114,7 +114,7 @@ def test_a_device_is_plugged_in(manager):
     assert m.session.version > 0 and any("Virtual device" in e.text for e in m.session.events_since(0))
     assert session.engine._closed.is_set()
     assert wait_for(lambda: m.session.not_ready() is None)
-    assert "drums" in call(m, "ostinato_show_track", track=4)
+    assert "melodic" in call(m, "ostinato_show_track", track=1)  # (the sequence went along: one track)
 
 
 def test_from_a_device_to_the_virtual_one(manager):

@@ -684,8 +684,8 @@ def register(mcp, session) -> list[str]:
     # ------------------------------------------------------------------ transfer
     if True:  # (Ostinato's sequence and the device)
         @tool(WRITE)
-        async def ostinato_transfer(action: Literal["status", "send", "take", "restore"] = "status",
-                                    name: str | None = None) -> str:
+        async def ostinato_transfer(action: Literal["status", "send", "take", "restore", "tracks"] = "status",
+                                    name: str | None = None, tracks: list[int] | None = None) -> str:
             """Ostinato's sequence and the device. Ostinato holds the sequence; the device plays it. While linked,
             every change is written to the device at once; the link waits where the sequence does not fit the device
             (its limits: steps, step lengths, notes on a step), where the device is not ready, or where a device that
@@ -693,7 +693,10 @@ def register(mcp, session) -> list[str]:
             fits and how far the device rounds the timing), "send" (Ostinato's sequence onto the device: what it
             held is replaced; linked), "take" (the device's sequence into Ostinato: what Ostinato held is replaced,
             undo per track; linked; only a device that can be read), "restore" with name (a saved sequence's exact
-            copy of the device, back onto it byte for byte, then taken; the song must be stopped)."""
+            copy of the device, back onto it byte for byte, then taken; the song must be stopped), "tracks" (a
+            device with tracks of its own, e.g. the FM-1 with three melodic tracks and one drum track: which tracks
+            of the sequence it plays; tracks: their numbers, at most as many of each kind as it has; none: the
+            default, the first melodic tracks and the first drum track)."""
             from . import states as ST
 
             try:
@@ -705,6 +708,8 @@ def register(mcp, session) -> list[str]:
                     if not name:
                         return "restore needs the name of a saved sequence with the device's exact copy"
                     out = "; ".join(await _run(session.restore_exact, name))
+                elif action == "tracks":
+                    out = await _run(session.set_device_tracks, tracks)
                 else:
                     out = None
             except (ST.StateError, ValueError, RuntimeError) as ex:
@@ -716,10 +721,16 @@ def register(mcp, session) -> list[str]:
                 + "; " + ("gives its edits back" if dv["feedback"] else "plays what it is given (gives nothing back)"),
                 "Link: " + {"on": "on (changes are written at once)", "waits": f"waits: {r['why']}",
                             "off": f"off: {r['why']}"}.get(r["link"], r["link"])]
+            ch = r.get("choice")
+            if ch:
+                lines.append(f"The device has {ch['max']['melodic']} melodic and {ch['max']['drums']} drum track(s); "
+                             "it plays " + (", ".join(f"track {o} (on its track {d})" for o, d in ch["map"].items())
+                                            or "none of the sequence's tracks")
+                             + (" (the default)" if ch["default"] else " (chosen)") + "; action tracks chooses them")
             for t in r["tracks"]:
                 lim = t["limits"]
                 lines.append(f"  track {t['track']} ({t['kind']}): {t['steps']} x {t['grid']}"
-                             + (f"; {t['fits']}" if t["fits"] else "; fits" if lim else "; not on this device")
+                             + (f"; {t['fits']}" if t["fits"] else "; fits" if lim else "; not played on this device")
                              + (f" (the device takes {lim['max_steps']} steps, {lim['max_notes']} notes a step)" if lim else "")
                              + (f"; timing rounded by up to {t['timing']}% of a step" if t["timing"] else ""))
             if r["backups"]:
@@ -768,6 +779,26 @@ def register(mcp, session) -> list[str]:
             except (PJ.ProjectError, ST.StateError, ValueError) as ex:
                 return f"Not created: {ex}"
             return "\n".join(out)
+
+        @tool(WRITE)
+        async def ostinato_add_track(kind: Literal["melodic", "drums"] = "melodic") -> str:
+            """Add an empty track at the end of Ostinato's sequence (a sequence has 1 to 256 tracks): melodic (a
+            piano to start with) or drums (the standard kit)."""
+            try:
+                n = await _run(session.add_track, kind)
+            except ValueError as ex:
+                return f"Not added: {ex}"
+            return f"Track {n} added ({kind}); the sequence has {len(session.project.tracks)} tracks."
+
+        @tool(WRITE)
+        async def ostinato_remove_track(track: int) -> str:
+            """Remove a track from Ostinato's sequence: its pattern, sound, mix, key and groove go; the tracks after
+            it move up one (track 5 becomes track 4...), with all that is theirs. Not the last track; not while the
+            generative mode is armed. Undo does not bring it back."""
+            try:
+                return await _run(session.remove_track, track)
+            except ValueError as ex:
+                return f"Not removed: {ex}"
 
         @tool(WRITE)
         async def ostinato_new_sequence(name: str | None = None) -> str:

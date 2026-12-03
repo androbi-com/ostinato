@@ -1,6 +1,6 @@
 # 𝄆 Ostinato
 
-**A sequencer you can talk to, with or without hardware.** Ostinato gives you four tracks of step patterns that you see
+**A sequencer you can talk to, with or without hardware.** Ostinato gives you tracks of step patterns (as many as you add) that you see
 as notes in your browser and shape by talking to Claude: write melodies by describing them, grow variations, choose
 sounds, mix, and keep every version on your computer.
 
@@ -189,11 +189,12 @@ Restart Claude Desktop, and Ostinato's tools are there. Claude Code works the sa
 ### Sound, standalone
 - **Windows**: the built-in *Microsoft GS Wavetable Synth*, found by itself.
 - **macOS, Linux**: start a General MIDI synth with a MIDI port, such as FluidSynth or TiMidity.
-- **Any other MIDI output**, such as a synth, a DAW or a loopback port: choose it under **Settings → Virtual device** (there while it is in use). Tracks
-  1-3 play on MIDI channels 1-3, the drums on channel 10.
+- **Any other MIDI output**, such as a synth, a DAW or a loopback port: choose it under **Settings → Virtual device** (there while it is in use). The
+  melodic tracks play on MIDI channels 1, 2, 3 ... (skipping 10), the drum tracks on channel 10; for more than 15
+  melodic tracks, add **more outputs** (the next tracks play there).
 - **External sound** (a DAW's instruments, an MPC, a hardware synth): set **sound** to *external* and choose the
-  **output**. Then only notes are sent, with no General MIDI program changes. Each track plays on the **channel** you
-  set. The **drum keys** are a piano, upright as in a piano roll: beside each key, the drum voice it plays (black keys
+  **output**. Then only notes are sent, with no General MIDI program changes. The drum tracks play on the **drum
+  channel** you set, the melodic tracks on the others in order. The **drum keys** are a piano, upright as in a piano roll: beside each key, the drum voice it plays (black keys
   on the left, white keys on the right). Load a **preset** and change single keys; a voice on no key is not played.
   Presets: General MIDI; MPC classic and MPC chromatic C1 (bank A, shown as the MPC's 4 x 4 pads); Live Impulse (its
   8 slots, C3-C4 in Live's names, shown in a row). Impulse's slots start empty, since each kit holds other sounds: tell
