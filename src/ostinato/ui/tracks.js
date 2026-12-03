@@ -28,8 +28,93 @@ export function Tracks() {
       </div>`;
   }
   return html`
+    ${st.project && html`<${ProjectBar} project=${st.project} />`}
     ${st.keys && st.tracks.some(t => t.kind !== "drums") && html`<${SharedKey} keys=${st.keys} />`}
     ${st.tracks.map(t => html`<${TrackCard} key=${t.track} t=${t} st=${st} />`)}`;
+}
+
+// ---------------------------------------------------------------- the project and its sequence
+// A project (a folder) holds sequences; the tracks show and play its current sequence. Switching saves changes.
+const projectOp = (op, body, label) => act(`/api/ui/project/${op}`, body, label);
+
+// ask for a name: null when cancelled, "" when left empty
+function askName(text, value = "") {
+  const n = prompt(text, value);
+  return n === null ? null : n.trim();
+}
+
+function ProjectBar({ project }) {
+  const [cur, , commit] = usePending(project.sequence || "", v => projectOp("open_sequence", { name: v }, "Sequence"));
+  const others = project.projects.filter(n => n !== project.name);
+  const newProject = () => {
+    const n = askName("Name of the new project (empty: a name is chosen)");
+    if (n !== null) projectOp("new", { name: n }, "New project");
+  };
+  const open = e => {
+    const n = e.target.value;
+    e.target.value = "";
+    if (n) projectOp("open", { name: n }, "Open project");
+  };
+  // the sequence menu: one choice, then back to its title
+  const seqAction = e => {
+    const a = e.target.value, name = project.sequence;
+    e.target.value = "";
+    if (a === "new") {
+      const n = askName("Name of the new sequence (empty: a name is chosen)");
+      if (n !== null) projectOp("new_sequence", { name: n }, "New sequence");
+    } else if (a === "rename") {
+      const n = askName(`Rename "${name}" to`, name);
+      if (n) projectOp("rename", { name, new: n }, "Rename");
+    } else if (a === "duplicate") {
+      const n = askName(`Save "${name}" as a new sequence named`, `${name} copy`);
+      if (n) projectOp("duplicate", { new: n }, "Duplicate");
+    } else if (a === "revert") {
+      if (confirm(`Go back to the last saved version of "${name}"? Changes since then are lost (undo per track brings notes back).`))
+        projectOp("revert", {}, "Revert");
+    } else if (a === "delete") {
+      if (confirm(`Delete the sequence "${name}"? Its file is removed; the next sequence opens.`))
+        projectOp("delete_sequence", { name }, "Delete");
+    }
+  };
+  return html`
+    ${project.offer_folder && html`<${FolderOffer} project=${project} />`}
+    <div class="shared-key project-bar">
+      <span class="mix-label">Project</span>
+      <strong class="project-name" title=${`${project.folder}\\${project.name}`}>${project.name}</strong>
+      <button class="small" onClick=${newProject} title="An empty project with one empty sequence">New</button>
+      <select class="menu" value="" aria-label="Open a project" title="Open another project of the projects folder"
+        disabled=${!others.length} onChange=${open}>
+        <option value="">${others.length ? "Open…" : "Open… (no other projects)"}</option>
+        ${others.map(n => html`<option key=${n} value=${n}>${n}</option>`)}</select>
+    </div>
+    <div class="shared-key sequence-bar">
+      <span class="mix-label">Sequence</span>
+      <select value=${cur} aria-label="Current sequence" title="The project's sequence to edit and play here"
+        onChange=${e => commit(e.target.value)}>
+        ${project.sequences.map(n => html`<option key=${n} value=${n}>${n}</option>`)}</select>
+      <select class="menu" value="" aria-label="Sequence actions" onChange=${seqAction}>
+        <option value="">⋯</option>
+        <option value="new">New</option>
+        <option value="rename">Rename…</option>
+        <option value="duplicate">Duplicate…</option>
+        <option value="revert">Revert to saved</option>
+        <option value="delete" disabled=${project.sequences.length < 2}>Delete</option></select>
+      <span class="hint">switching saves changes</span>
+    </div>`;
+}
+
+// the projects folder does not exist yet: offer to create it (the projects move there)
+function FolderOffer({ project }) {
+  const hidden = useSignal(sessionStorage.getItem("ostinato.folderOffer") === project.offer_folder);
+  if (hidden.value) return null;
+  return html`
+    <div class="notice folder-offer">
+      <span>Keep your projects in <strong>${project.offer_folder}</strong>? An Ostinato folder is created there and
+        your projects move into it (now in ${project.folder}).</span>
+      <button class="primary small" onClick=${() => projectOp("adopt_folder", {}, "Projects folder")}>Create folder</button>
+      <button class="small ghost" onClick=${() => { sessionStorage.setItem("ostinato.folderOffer", project.offer_folder); hidden.value = true; }}>
+        Not now</button>
+    </div>`;
 }
 
 // ---------------------------------------------------------------- keys

@@ -2,7 +2,7 @@
 // Claude's tools). ES modules, no build step; Preact and htm are in vendor/ (index.html maps their names).
 //   store.js   what the page knows (signals), polling, actions      api.js   the HTTP API, toasts
 //   header.js, tracks.js, groove.js (Preact components), roll.js (the piano roll as SVG)
-//   states.js, settings.js, activity.js (build their DOM with dom.js)
+//   settings.js, transfer.js, activity.js (build their DOM with dom.js)
 import { render } from "preact";
 import { computed, effect } from "@preact/signals";
 import { loadLog } from "./activity.js";
@@ -11,7 +11,6 @@ import { Groove } from "./groove.js";
 import { Header } from "./header.js";
 import { html } from "./html.js";
 import { loadSetups } from "./settings.js";
-import { loadStates } from "./states.js";
 import { loadTransfer, refreshTransfer } from "./transfer.js";
 import { poll, state } from "./store.js";
 import { Tracks } from "./tracks.js";
@@ -25,14 +24,13 @@ render(html`<${Groove} />`, $("#tab-groove"));
 const logVersion = computed(() => (state.value ? state.value.log_version : 0));
 effect(() => { if (logVersion.value) loadLog(); });
 
-// the tabs; settings load once (again for another device: it has others), saved states every time
+// the tabs; settings load once (again for another device: it has others), the transfer every time
 let setupsShown = null;
 document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => {
   document.querySelectorAll(".tabs button").forEach(x => x.setAttribute("aria-selected", x === b));
   document.querySelectorAll(".tab").forEach(t => (t.hidden = t.id !== "tab-" + b.dataset.tab));
   const device = state.value ? state.value.status.backend || "none" : "unknown";
   if (b.dataset.tab === "settings" && setupsShown !== device) { setupsShown = device; loadSetups(); }
-  if (b.dataset.tab === "states") loadStates();
   if (b.dataset.tab === "transfer") loadTransfer();
 }));
 

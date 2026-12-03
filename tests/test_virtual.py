@@ -395,7 +395,7 @@ def test_saved_sequences(virtual):
     s.set_key(2, shared=True)
     assert "notes differ" in "\n".join(s.compare_state("sketch"))
     out = s.load_state("sketch")
-    assert "before load" in out[0] and out[-1] == "playing on the device (linked)"
+    assert out[-1] == "playing on the device (linked)"
     assert [x for x in s.compare_state() if not x.endswith("as saved")] == []
     assert s.instrument(1) == "Flute" and s.tempo() == 99 and s.read(1).events[0].accent
     assert virtual.dev.seq(1).events[0].accent and virtual.dev.state["project"]["tempo"] == 99  # (played)

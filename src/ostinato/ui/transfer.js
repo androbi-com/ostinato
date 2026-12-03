@@ -58,9 +58,12 @@ export async function loadTransfer() {
   // a device's exact copy, kept in a saved sequence
   const backups = dv.exact ? h("div", { class: "card" },
     h("h3", { text: "The device's own copy" }),
-    h("p", { class: "hint", text: "A saved sequence can keep the device's own copy of its project, byte for byte "
-      + "(Sequences: \"with the device's exact copy\"): it holds what Ostinato does not model. Putting it back replaces "
-      + "everything on the device (the song must be stopped); Ostinato then takes it." }),
+    h("p", { class: "hint", text: "A sequence can keep the device's own copy of its project, byte for byte: it holds "
+      + "what Ostinato does not model. Putting it back replaces everything on the device (the song must be stopped); "
+      + "Ostinato then takes it." }),
+    h("div", { class: "row" }, h("button", { onclick: () => redo("/api/ui/project/save", { exact: true }, "Save"),
+      title: "Save the current sequence, with the device's exact copy of its project" },
+      "Keep the device's exact copy in the current sequence")),
     r.backups.length ? h("div", { class: "row" }, ...r.backups.map(n => h("button", { class: "small ghost",
       onclick: () => redo("/api/ui/transfer/restore", { name: n }, "Restore",
         `Put the device's exact copy kept in "${n}" back onto the device? Everything on it is replaced.`) }, n)))

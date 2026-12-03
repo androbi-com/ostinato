@@ -1,6 +1,7 @@
 """Saved sequences: Ostinato's sequence in a file on this computer, and back into Ostinato.
 
-A file is JSON, in <config>/states/<name>.json (or any path):
+A file is JSON, in the current project's folder (ostinato.projects: <config>/projects/<project>/sequences/<name>.json),
+or any path:
 
     ostinato_state   2 (this format; 1: older files, read as well)
     name, note, saved_at
@@ -25,7 +26,6 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from .config import config_dir
 from .model import Event, Grid, Key, Note, Sequence
 from .music import meter as MT
 
@@ -37,14 +37,17 @@ class StateError(ValueError):
 
 
 def states_dir() -> Path:
-    return config_dir() / "states"
+    """The current project's sequences."""
+    from . import projects as PJ
+
+    return PJ.sequences_dir()
 
 
 def path_for(name: str) -> Path:
     """A name ("before gig") -> <config>/states/before gig.json; a path (with a folder or .json) as it is."""
     name = (name or "").strip()
     if not name:
-        raise StateError("give the state a name")
+        raise StateError("give the sequence a name")
     if "/" in name or "\\" in name or name.lower().endswith(".json"):
         p = Path(name).expanduser()
         return p if p.suffix.lower() == ".json" else p.with_suffix(".json")
@@ -168,6 +171,20 @@ def build(session, name: str, note: str | None, exact: bool) -> tuple[dict, list
     return data, warnings
 
 
+def empty_data(name: str, tempo: float = 120.0, sounds: dict[int, tuple[str | None, str]] | None = None) -> dict:
+    """A sequence with as little in it as can be: empty patterns, the default mix, no key (chromatic), no grooves;
+    sounds: track -> (group, name) to set (a piano, the standard kit), the others as the device has them."""
+    from .project import Project
+
+    p = Project.default()
+    p.tempo = float(tempo)
+    for t, (group, sound) in (sounds or {}).items():
+        p.track(t).sound, p.track(t).sound_group = sound, group
+    return {"ostinato_state": FORMAT, "name": name, "note": "", "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "made_with": {}, "sequence": p.to_dict(), "keys": {"shared": [0, "chromatic"], "tracks": {}},
+            "exact": None}
+
+
 def write(path: Path, data: dict, overwrite: bool = True) -> None:
     if path.exists() and not overwrite:
         raise StateError(f"{path} exists (overwrite=true replaces it)")
@@ -242,10 +259,12 @@ def _from_format1(data: dict):
 
 
 def list_states() -> list[dict]:
-    """The saved sequences, newest first (format 1 files too)."""
+    """The current project's sequences, in its order (format 1 files too)."""
+    from . import projects as PJ
+
     out = []
     d = states_dir()
-    for p in sorted(d.glob("*.json")) if d.exists() else []:
+    for p in [d / f"{n}.json" for n in PJ.sequences()]:
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -260,14 +279,22 @@ def list_states() -> list[dict]:
         out.append({"name": p.stem, "saved_at": data.get("saved_at"), "note": data.get("note") or "",
                     "device": made.get("title"), "firmware": made.get("firmware"), "backend": made.get("backend"),
                     "exact": bool(data.get("exact")), "size": p.stat().st_size, "tracks": tracks})
-    return sorted(out, key=lambda x: x.get("saved_at") or "", reverse=True)
+    return out
 
 
 def delete(name: str) -> Path:
+    """A sequence of the current project (not its current one), or a file."""
+    from . import projects as PJ
+
     path = path_for(name)
     if not path.exists():
         raise StateError(f"no saved sequence {name!r}")
+    inside = path.parent == states_dir()
+    if inside and path.stem == PJ.current_sequence():
+        raise StateError(f"{path.stem!r} is the current sequence: open another one first")
     path.unlink()
+    if inside:
+        PJ.forget_sequence(path.stem)
     return path
 
 

@@ -1,5 +1,7 @@
 {
   "_doc": "Ostinato's own settings. An environment variable (named with each setting) or a command-line option of ostinato-device wins over this file. Keys starting with _ are comments.",
+  "projects_folder": "",
+  "_projects_folder": "Where the projects are kept (a folder per project, its sequences inside); empty: Ostinato in your Documents folder. (OSTINATO_PROJECTS_DIR)",
   "staff_names": false,
   "_staff_names": "Write each staff's name (the track and its instrument) at its start. Used at once. (OSTINATO_STAFF_NAMES)",
   "http_port": 5317,

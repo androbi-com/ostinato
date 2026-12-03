@@ -316,7 +316,7 @@ def register(mcp, manager) -> None:
                     keys = {"shared": {"root": sk.root, "scale": sk.scale, "name": SC.key_name(sk)},
                             "roots": list(SC.NOTE_NAMES), "scales": list(SC.SCALES)}
                     link = {"link": s.link, "why": s.link_why}  # (the live link to the device: "on" / "waits" / "off")
-                    return {"tracks": tracks, "keys": keys, "groove": groove, "link": link, "armed": armed, "algorithms": algos, "controls": ctrls,
+                    return {"project": s.project_info(), "tracks": tracks, "keys": keys, "groove": groove, "link": link, "armed": armed, "algorithms": algos, "controls": ctrls,
                             "tempo": s.tempo(), "tempo_note": s.tempo_note(),
                             "tempo_range": {"min": r[0], "max": r[1], "step": r[2]} if r else None}
                 out.update(await run(collect))
@@ -725,6 +725,7 @@ def register(mcp, manager) -> None:
         s = manager.session
         xs = await run(ST.list_states)
         return JSONResponse({"dir": str(ST.states_dir()), "states": xs,
+                             "project": await run(s.project_info) if s is not None else None,
                              "loaded": await run(loaded_json, s) if s is not None else None,
                              "exact": bool(s is not None and s.backend.states and s.backend.states.exact_supported())})
 
@@ -757,6 +758,64 @@ def register(mcp, manager) -> None:
                 p = await run(ST.delete, name)
                 return JSONResponse({"text": f"deleted {p.name}"})
         except (ST.StateError, ValueError, OSError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"error": f"no such operation: {op}"}, status_code=404)
+
+    @mcp.custom_route("/api/ui/project/{op}", methods=["POST"])
+    async def project_op(request: Request):
+        """open_sequence {name} (it becomes Ostinato's sequence; the one left is kept), new_sequence {name?},
+        save {exact?} (the current sequence, kept now; exact: with the device's own copy), revert {} (the current
+        sequence as last kept), rename {name, new}, duplicate {new} (the current one saved as a new sequence, which
+        becomes the current one), delete_sequence {name}, new {name?} (an empty project with one empty sequence),
+        open {name} (another project), adopt_folder {} (create the projects folder and move the projects there)."""
+        from . import projects as PJ
+        from . import states as ST
+
+        s, err = session_or_error()
+        if err:
+            return err
+        d = await body(request)
+        op = request.path_params["op"]
+        name = str(d.get("name") or "").strip() or None
+        try:
+            if op == "open_sequence":
+                out = await run(s.load_state, name or "")
+                return JSONResponse({"text": f"sequence {name!r}", "lines": out})
+            if op == "new_sequence":
+                out = await run(s.new_sequence, name)
+                return JSONResponse({"text": out[0], "lines": out})
+            if op == "save":
+                if d.get("exact"):
+                    x, w = await run(s.save_state, None, None, True, True)
+                    return JSONResponse({"text": f"{x.name!r} saved" + (" with the device's exact copy"
+                                                                        if x.exact is not None else "")
+                                         + (f" ({'; '.join(w)})" if w else "")})
+                cur = await run(s.keep_current)
+                return JSONResponse({"text": f"{cur!r} saved" if cur else "no current sequence"})
+            if op == "revert":
+                cur = PJ.current_sequence()
+                out = await run(s.load_state, cur or "")
+                return JSONResponse({"text": f"{cur!r} as last saved", "lines": out})
+            if op == "rename":
+                return JSONResponse({"text": await run(s.rename_sequence, name or "", str(d.get("new") or ""))})
+            if op == "duplicate":
+                new = PJ.check_name(str(d.get("new") or ""), "sequence")
+                if (ST.states_dir() / f"{new}.json").exists():
+                    raise ST.StateError(f"a sequence {new!r} exists")
+                x, _ = await run(s.save_state, new, None, False, False)
+                return JSONResponse({"text": f"saved as {x.name!r}"})
+            if op == "delete_sequence":
+                out = await run(s.delete_sequence, name or "")
+                return JSONResponse({"text": out[0], "lines": out})
+            if op == "adopt_folder":
+                return JSONResponse({"text": await run(s.adopt_folder)})
+            if op == "new":
+                out = await run(s.new_project, name)
+                return JSONResponse({"text": out[0], "lines": out})
+            if op == "open":
+                out = await run(s.open_project, name or "")
+                return JSONResponse({"text": out[0], "lines": out})
+        except (PJ.ProjectError, ST.StateError, ValueError, OSError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse({"error": f"no such operation: {op}"}, status_code=404)
 

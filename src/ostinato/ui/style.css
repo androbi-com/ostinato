@@ -267,6 +267,8 @@ label.check { display: inline-flex; align-items: center; gap: 4px; font-size: 13
 .states-list td.small { font-size: 12px; color: var(--muted); }
 .states-list td.actions { white-space: nowrap; text-align: right; }
 .states-list .tag { margin-left: 6px; }
+.states-list tr.current td { background: var(--grid); }
+.project-head .hint, .card > .hint { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
 .states-loaded pre.summary { white-space: pre-wrap; font-size: 12px; color: var(--muted); margin: 0; }
 ul.compare { margin: 0; padding-left: 18px; font-size: 13px; }
 ul.compare li.diff { color: var(--ink); }
@@ -359,3 +361,8 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
 .transfer-tracks td.diff { color: var(--warn); }
 .transfer-tracks td.same { color: var(--ok); }
 .link-tag { cursor: pointer; margin-left: 8px; }
+.project-bar .project-name { font-size: 15px; }
+.project-bar select.menu, .sequence-bar select.menu { width: auto; }
+.sequence-bar select.menu { min-width: 0; padding: 3px 8px; }
+.folder-offer { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; margin: 0 0 12px; font-size: 13px; }
+.folder-offer span { flex: 1; min-width: 260px; }

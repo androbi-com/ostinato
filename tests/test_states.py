@@ -18,7 +18,7 @@ def test_save_writes_a_complete_file(sloop, cfgdir):
     s = Session(b)
     saved, warnings = s.save_state("first", "a test", exact=True)
     assert not warnings
-    p = cfgdir / "states" / "first.json"
+    p = ST.states_dir() / "first.json"
     assert saved.path == p and p.exists()
     data = json.loads(p.read_text(encoding="utf-8"))
     assert data["ostinato_state"] == 2 and data["name"] == "first" and data["note"] == "a test"
@@ -26,7 +26,7 @@ def test_save_writes_a_complete_file(sloop, cfgdir):
     assert data["sequence"]["tracks"][3]["kind"] == "drums" and data["made_with"]["backend"] == b.name
     assert data["exact"] and data["exact"]["length"] > 0  # (the FM-1's own copy, asked for)
     assert not s.save_state("second")[0].data["exact"]  # (not unless asked)
-    assert ST.list_states()[0]["name"] in ("first", "second")
+    assert {"first", "second"} <= {x["name"] for x in ST.list_states()}
     with pytest.raises(ST.StateError, match="exists"):
         s.save_state("first", overwrite=False)
 
@@ -47,14 +47,16 @@ def test_load_makes_it_ostinatos_and_the_fm1_plays_it(sloop):
     diff = "\n".join(s.compare_state("song"))
     assert "track 1: notes differ" in diff and "sound" in diff and "mix differs" in diff and "tempo" in diff
     out = s.load_state("song")
-    assert any("before load" in x for x in out) and s.link == "on"
+    assert s.link == "on"  # ("song" is the current sequence: back to it as kept)
     assert notes(sim, 0) == before1 and [d.on for d in sim.dsteps] == before4  # (on the FM-1)
     assert sim.tracks[1]["p"][0] == lvl_before and s.instrument(2) == sound2 and s.tempo() == b.tempo.tempo()
     assert [x for x in s.compare_state() if not x.endswith("as saved")] == []
     b.dev._read_tracks_header()  # (as a late RELOAD push of the preset does, at any time after)
     assert [x for x in s.compare_state() if not x.endswith("as saved")] == []
     assert s.undo(1) == "load song" and not any(notes(sim, 0)[:16])  # (the notes can be undone per track)
-    assert (ST.states_dir() / "before load.json").exists()
+    from ostinato import projects as PJ
+
+    assert PJ.current_sequence() == "song"
 
 
 def test_too_long_for_the_fm1(sloop):
@@ -100,8 +102,7 @@ def test_bad_names_and_files(sloop, cfgdir):
         ST.path_for("a:b*")  # (not a usable file name)
     with pytest.raises(ST.StateError, match="no saved sequence"):
         s.load_state("nothing")
-    (cfgdir / "states").mkdir(exist_ok=True)
-    (cfgdir / "states" / "junk.json").write_text("{}")
+    (ST.states_dir() / "junk.json").write_text("{}")
     with pytest.raises(ST.StateError, match="not an Ostinato sequence"):
         s.load_state("junk")
     p = cfgdir / "elsewhere" / "mine.json"

@@ -15,6 +15,7 @@ from .setup import Setup
 
 # setting -> the environment variable that wins over it
 ENV = {
+    "projects_folder": "OSTINATO_PROJECTS_DIR",
     "staff_names": "OSTINATO_STAFF_NAMES",
     "http_port": "OSTINATO_HTTP_PORT",
     "midi_port": "OSTINATO_MIDI_PORT",
@@ -38,6 +39,7 @@ class Settings(Setup):
             notes.append(f"http_port: a port is 1024-65535; using {d['http_port']}")
             cfg["http_port"] = d["http_port"]
         cfg["midi_port"] = cfg["midi_port"].strip()
+        cfg["projects_folder"] = cfg["projects_folder"].strip()
         cfg["log_level"] = cfg["log_level"].strip().upper()
         if cfg["log_level"] not in LOG_LEVELS:
             notes.append(f"log_level: one of {', '.join(LOG_LEVELS)}; using {d['log_level']}")

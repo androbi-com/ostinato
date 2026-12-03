@@ -117,6 +117,8 @@ class Session:
             backend.changes.subscribe(self._on_device)
         # a saved state read from its file (ostinato.states.SavedState)
         self.loaded = previous.loaded if previous is not None else None
+        # (project, sequence) Ostinato's sequence belongs to (see _bind)
+        self.bound = previous.bound if previous is not None else None
         from .project import Project
 
         # Ostinato's sequence (kept over a change of device), and the link to the device
@@ -146,6 +148,10 @@ class Session:
         from .generative.engine import GenerativeEngine
 
         self.engine = GenerativeEngine(self)
+        try:
+            self._bind()  # (the first time: Ostinato's sequence becomes a sequence of the project)
+        except (OSError, ValueError) as e:
+            log.warning("the project's current sequence: %s", e)
 
     def close(self) -> None:
         """Another device is used from now on."""
@@ -1792,38 +1798,238 @@ class Session:
         return len(self.history.get(track, []))
 
     # ---------------------------------------------------------- saved states
-    def save_state(self, name: str, note: str | None = None, exact: bool = False,
+    # A project (ostinato.projects) holds sequences; Ostinato's sequence (self.project, the working copy) is always
+    # one of the current project's: its current sequence. Opening another one keeps the edits of the one left in its
+    # file first; opening the current one again goes back to it as last kept.
+    def save_state(self, name: str | None = None, note: str | None = None, exact: bool = False,
                    overwrite: bool = True) -> tuple["object", list[str]]:
-        """Ostinato's sequence into a file (exact: the device's own copy too, where it can give one).
-        -> (the SavedState, warnings)."""
+        """Ostinato's sequence into a file (exact: the device's own copy too, where it can give one). name: a
+        sequence of the current project (it becomes the current one: "save as"; None: the current one), or a file
+        path (an export). -> (the SavedState, warnings)."""
+        from . import projects as PJ
         from . import states as S
 
+        name = name or PJ.current_sequence() or PJ.unique_sequence_name()
         path = S.path_for(name)
+        inside = path.parent == S.states_dir()
         if path.exists() and not overwrite:
             raise S.StateError(f"a sequence {name!r} exists (overwrite replaces it)")
+        old = None
+        if note is None and path.exists():
+            try:
+                old = S.read(str(path)).data
+            except S.StateError:
+                pass
         with self._lock:
-            data, warnings = S.build(self, path.stem if path.parent == S.states_dir() else name, note, exact)
+            data, warnings = S.build(self, path.stem if inside else name, note or (old or {}).get("note"), exact)
         S.write(path, data)
+        if inside:
+            PJ.set_current_sequence(path.stem)
+            self.bound = (PJ.current(), path.stem)
         self.log("state", None, f"saved sequence {data['name']!r}" + (" (with the device's exact copy)"
                                                                       if data.get("exact") else ""))
         return S.read(str(path)), warnings
 
+    def keep_current(self) -> str | None:
+        """Ostinato's sequence into its file in the project (the current sequence), as it is now; a device's exact
+        copy kept there stays. -> its name (None: there is no current sequence)."""
+        from . import projects as PJ
+        from . import states as S
+
+        bound = self.bound if getattr(self, "bound", None) else (PJ.current(), PJ.current_sequence())
+        project, cur = bound
+        if cur is None:
+            return None
+        try:
+            path = PJ.sequences_dir(project) / f"{cur}.json"
+        except PJ.ProjectError:
+            return None
+        if not path.parent.is_dir():  # (its project is gone: nowhere to keep it)
+            log.warning("not kept: the project %r is not there any more", project)
+            return None
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = {}
+        with self._lock:
+            data, _ = S.build(self, cur, old.get("note"), False)
+        data["exact"] = old.get("exact")
+        S.write(path, data)
+        return cur
+
+    def _bind(self) -> None:
+        """Ostinato's sequence is the current project's current sequence: with none yet, it becomes one. self.bound:
+        (project, sequence) it belongs to: where it is kept, whatever the files say is current meanwhile."""
+        from . import projects as PJ
+
+        self.bound = (PJ.current(), PJ.current_sequence())
+
+        if PJ.current_sequence() is None:
+            self.save_state(PJ.unique_sequence_name())
+
+    def project_info(self) -> dict:
+        from . import projects as PJ
+
+        name = PJ.current()
+        return {"name": name, "sequence": PJ.current_sequence(name), "sequences": PJ.sequences(name),
+                "projects": PJ.list_projects(), "folder": str(PJ.projects_dir()), "offer_folder": PJ.folder_offer()}
+
+    def rename_sequence(self, old: str, new: str) -> str:
+        """A sequence of the project under another name (its file too)."""
+        from . import projects as PJ
+        from . import states as S
+
+        new = PJ.check_name(new, "sequence")
+        src, dst = S.path_for(old), S.path_for(new)
+        if not src.exists() or src.parent != S.states_dir():
+            raise S.StateError(f"no sequence {old!r} in the project")
+        if new == old:
+            return f"{old!r} is its name already"
+        if dst.exists() and dst.resolve() != src.resolve():
+            raise S.StateError(f"a sequence {new!r} exists")
+        data = json.loads(src.read_text(encoding="utf-8"))
+        data["name"] = new
+        S.write(dst, data)
+        if dst.resolve() != src.resolve():
+            src.unlink()
+        PJ.rename_in_order(old, new)
+        if self.bound == (PJ.current(), old):
+            self.bound = (PJ.current(), new)
+        if self.loaded is not None and self.loaded.path == src:
+            self.loaded = S.read(new)
+        self.log("state", None, f"sequence {old!r} renamed to {new!r}")
+        return f"{old!r} is now {new!r}"
+
+    def delete_sequence(self, name: str, source: str = "server") -> list[str]:
+        """Delete a sequence of the project; the current one too (the one next to it is opened first; the last one
+        of a project cannot go)."""
+        from . import projects as PJ
+        from . import states as S
+
+        out = []
+        if name == PJ.current_sequence():
+            seqs = PJ.sequences()
+            if len(seqs) < 2:
+                raise S.StateError("it is the project's only sequence")
+            i = seqs.index(name)
+            nxt = seqs[i + 1] if i + 1 < len(seqs) else seqs[i - 1]
+            out += self.load_state(nxt, backup=False, source=source)
+        path = S.delete(name)
+        self.log("state", None, f"deleted sequence {name!r}", source=source)
+        return [f"deleted {path.stem!r}"] + out
+
+    def adopt_folder(self) -> str:
+        from . import projects as PJ
+
+        f, moved = PJ.adopt_folder()
+        return f"projects are kept in {f}" + (f" ({', '.join(moved)} moved there)" if moved else "")
+
+    def new_sequence(self, name: str | None = None, source: str = "server") -> list[str]:
+        """An empty sequence in the current project (at the current tempo); it becomes Ostinato's sequence."""
+        from . import projects as PJ
+        from . import states as S
+
+        name = PJ.check_name(name, "sequence") if name else PJ.unique_sequence_name()
+        path = S.path_for(name)
+        if path.exists():
+            raise S.StateError(f"a sequence {name!r} exists")
+        self._check_disarmed()
+        S.write(path, S.empty_data(name, self.project.tempo, self._plain_sounds()))
+        return [f"new sequence {name!r}"] + self.load_state(name, source=source)
+
+    def new_project(self, name: str | None = None, source: str = "server") -> list[str]:
+        """An empty project with one empty sequence; it becomes the project in use (the sequence left is kept)."""
+        from . import projects as PJ
+        from . import states as S
+
+        self._check_disarmed()
+        name = PJ.create(name or PJ.unique_project_name())
+        kept = self.keep_current()
+        PJ.set_current(name)
+        seq = PJ.unique_sequence_name()
+        S.write(S.path_for(seq), S.empty_data(seq, sounds=self._plain_sounds()))
+        PJ.set_current_sequence(seq)
+        out = [f"new project {name!r}"] + ([f"{kept!r} kept"] if kept else [])
+        out += self.load_state(seq, backup=False, source=source)
+        with self._lock:
+            self.history = {}  # (another project: no undo into the one left)
+        return out
+
+    def open_project(self, name: str, source: str = "server") -> list[str]:
+        """Another project: its current sequence (else its first; none: an empty one) becomes Ostinato's."""
+        from . import projects as PJ
+        from . import states as S
+
+        name = PJ.check_name(name)
+        if name not in PJ.list_projects():
+            raise PJ.ProjectError(f"no project {name!r}")
+        if name == PJ.current():
+            return [f"{name!r} is the project in use"]
+        self._check_disarmed()
+        kept = self.keep_current()
+        PJ.set_current(name)
+        seq = PJ.current_sequence() or next(iter(PJ.sequences()), None)
+        if seq is None:
+            seq = PJ.unique_sequence_name()
+            S.write(S.path_for(seq), S.empty_data(seq, sounds=self._plain_sounds()))
+        PJ.set_current_sequence(seq)
+        out = [f"project {name!r}"] + ([f"{kept!r} kept"] if kept else [])
+        out += self.load_state(seq, backup=False, source=source)
+        with self._lock:
+            self.history = {}  # (another project: no undo into the one left)
+        return out
+
+    def _plain_sounds(self) -> dict[int, tuple[str | None, str]]:
+        """For an empty sequence, the plainest sounds the device offers: a piano on the melodic tracks, the standard
+        kit on the drums (a track without one keeps the device's sound). -> track -> (group, name)."""
+        import re
+
+        out = {}
+        if self.backend.sounds is None:
+            return out
+        for t in self.project.tracks:
+            try:
+                options = self.backend.sounds.sounds(t.track)
+            except Exception:
+                continue
+            want = r"standard|std" if t.kind == "drums" else r"\bpiano\b|\bpno\b"
+            hit = next(((g, n) for g, n in options if re.search(want, n, re.I)), None)
+            if hit:
+                out[t.track] = hit
+        return out
+
+    def _check_disarmed(self) -> None:
+        if self.engine is not None and self.engine.armed:
+            raise ValueError("generative mode is armed: disarm it first")
+
     def load_state(self, name: str, backup: bool = True, source: str = "server") -> list[str]:
-        """A saved sequence becomes Ostinato's sequence: its patterns, sounds, mix, tempo, time signatures, keys and
-        grooves (what Ostinato had is saved as "before load" first; undo per track brings the notes back). It is
-        then played on the device as far as it fits (the link waits where it does not). -> what was done."""
+        """Open a sequence of the current project: its patterns, sounds, mix, tempo, time signatures, keys and
+        grooves become Ostinato's sequence (undo per track brings the notes back). backup: the sequence left is kept
+        in its file first (opening the current one again goes back to it as last kept). A file elsewhere (a path) is
+        copied into the project first. It is then played on the device as far as it fits (the link waits where it
+        does not). -> what was done."""
+        from . import projects as PJ
         from . import states as S
         from .music import meter as MT
 
         s = S.read(name)
-        if self.engine is not None and self.engine.armed:
-            raise ValueError("generative mode is armed: disarm it first")
+        self._check_disarmed()
         out = []
-        if backup and s.path != S.path_for("before load"):
-            self.save_state("before load", "Ostinato's sequence before the last load")
-            out.append("Ostinato's sequence before is saved as 'before load'")
+        if s.path.parent != S.states_dir():  # (a file from elsewhere: into the project)
+            new = PJ.unique_sequence_name(PJ.check_name(s.path.stem, "sequence"))
+            S.write(S.path_for(new), {**s.data, "name": new})
+            out.append(f"{s.path} copied into the project as {new!r}")
+            s = S.read(new)
+        bound = self.bound or (PJ.current(), PJ.current_sequence())
+        cur = bound[1] if bound[0] == PJ.current() else None
+        if backup and bound[1] is not None and bound != (PJ.current(), s.path.stem):
+            if self.keep_current():
+                out.append(f"{bound[1]!r} kept as it was")
         with self._lock:
             for t in self.project.tracks:
+                if cur is not None and cur != s.path.stem:  # (another sequence: its own undo, none yet)
+                    self.history[t.track] = []
+                    continue
                 h = self.history.setdefault(t.track, [])
                 h.append((f"load {s.name}", t.seq.copy()))
                 del h[:-MAX_UNDO]
@@ -1842,6 +2048,8 @@ class Session:
             self._grids_seen = None
             self._save_grooves()  # (and the sequence)
             self.loaded = s
+            PJ.set_current_sequence(s.path.stem)
+            self.bound = (PJ.current(), s.path.stem)
             out.append(f"Ostinato's sequence is now {s.name!r}; grooves: {self._groove_summary()}")
             out.append(self._replay())
         self.log("state", None, f"loaded sequence {s.name!r}", source=source)

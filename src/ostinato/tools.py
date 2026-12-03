@@ -730,15 +730,68 @@ def register(mcp, session) -> list[str]:
     if True:  # (Ostinato's sequence: whatever the device)
         from . import states as ST
 
+        @tool(RO)
+        async def ostinato_project() -> str:
+            """The project in use and its sequences (one is the current sequence: Ostinato's sequence, which the
+            other tools play and edit), and the other projects. A project holds sequences; sequences will be put
+            together into a song (not yet). See ostinato_open_project, ostinato_new_project, ostinato_new_sequence,
+            ostinato_load_state (open a sequence of the project)."""
+            from . import projects as PJ
+
+            info = await _run(session.project_info)
+            lines = [f"Project {info['name']!r} ({PJ.project_dir(info['name'])}), current sequence: "
+                     f"{info['sequence']!r}", "Sequences: " + ", ".join(
+                         f"{n} (current)" if n == info["sequence"] else n for n in info["sequences"]),
+                     "Other projects: " + (", ".join(n for n in info["projects"] if n != info["name"]) or "none")]
+            return "\n".join(lines)
+
+        @tool(WRITE)
+        async def ostinato_open_project(name: str) -> str:
+            """Use another project: its current sequence becomes Ostinato's sequence (the sequence left is kept in
+            its project first)."""
+            from . import projects as PJ
+
+            try:
+                out = await _run(session.open_project, name)
+            except (PJ.ProjectError, ST.StateError, ValueError) as ex:
+                return f"Not opened: {ex}"
+            return "\n".join(out)
+
+        @tool(WRITE)
+        async def ostinato_new_project(name: str | None = None) -> str:
+            """A new, empty project with one empty sequence; it becomes the project in use (the sequence left is
+            kept in its project first). name: default "Project <n>"."""
+            from . import projects as PJ
+
+            try:
+                out = await _run(session.new_project, name)
+            except (PJ.ProjectError, ST.StateError, ValueError) as ex:
+                return f"Not created: {ex}"
+            return "\n".join(out)
+
+        @tool(WRITE)
+        async def ostinato_new_sequence(name: str | None = None) -> str:
+            """A new, empty sequence in the project in use (at the current tempo); it becomes Ostinato's sequence
+            (the one left is kept first). name: default "Sequence <n>"."""
+            from . import projects as PJ
+
+            try:
+                out = await _run(session.new_sequence, name)
+            except (PJ.ProjectError, ST.StateError, ValueError) as ex:
+                return f"Not created: {ex}"
+            return "\n".join(out)
+
         @tool(FILE)
-        async def ostinato_save_state(name: str, note: str | None = None, exact: bool = False,
+        async def ostinato_save_state(name: str | None = None, note: str | None = None, exact: bool = False,
                                       overwrite: bool = False) -> str:
-            """Save Ostinato's sequence to a file on this computer: every track's notes, sound, mix and time
-            signature, the tempo, the keys and the grooves. It does not depend on the device: any device plays it,
-            as far as it fits. name: a name ("before gig": kept in Ostinato's sequences folder) or a file path
-            (.json). note: a description. exact: also keep the device's own copy of its project, byte for byte
-            (where the device can give one). overwrite: replace a sequence of that name. ostinato_load_state makes it Ostinato's
-            sequence again."""
+            """Keep Ostinato's sequence in the project in use: every track's notes, sound, mix and time signature,
+            the tempo, the keys and the grooves. It does not depend on the device: any device plays it, as far as it
+            fits. name: none: the current sequence; another name: saved as a new sequence of the project, which
+            becomes the current one ("save as"); or a file path (.json): a copy anywhere. note: a description.
+            exact: also keep the device's own copy of its project, byte for byte (where the device can give one).
+            overwrite: replace a sequence of that name (the current one is always replaced)."""
+            if not name:
+                overwrite = True
             try:
                 s, warnings = await _run(session.save_state, name, note, exact, overwrite)
             except (ST.StateError, ValueError, OSError) as ex:
@@ -747,12 +800,15 @@ def register(mcp, session) -> list[str]:
 
         @tool(RO)
         async def ostinato_list_states() -> str:
-            """The saved sequences (ostinato_save_state), newest first: name, when, what device made it, note, the
-            tracks' sounds."""
+            """The sequences of the project in use, in its order: name, when kept, what device made it, note, the
+            tracks' sounds; which one is current."""
+            from . import projects as PJ
+
             xs = await _run(ST.list_states)
+            cur = await _run(PJ.current_sequence)
             if not xs:
-                return f"No saved sequences yet (they go to {ST.states_dir()})."
-            lines = [f"Saved sequences in {ST.states_dir()}:"]
+                return f"No sequences yet in the project {PJ.current()!r} ({ST.states_dir()})."
+            lines = [f"Sequences of the project {PJ.current()!r} ({ST.states_dir()}), current: {cur!r}:"]
             for x in xs:
                 lines.append(f"- {x['name']}  ({x['saved_at']}, made with {x['device']} {x['firmware'] or ''}"
                              + (", with the device's exact copy" if x["exact"] else "") + ")"
@@ -762,11 +818,12 @@ def register(mcp, session) -> list[str]:
 
         @tool(WRITE)
         async def ostinato_load_state(name: str) -> str:
-            """Make a saved sequence (a name from ostinato_list_states, or a file path) Ostinato's sequence: its
-            notes, sounds, mix, tempo, time signatures, keys and grooves replace what Ostinato has (saved as
-            "before load" first; ostinato_undo reverts a track's notes). It is then played on the device as far as
-            it fits: where it does not (e.g. more steps than the device has), the device keeps what it had and the
-            link waits."""
+            """Open a sequence of the project in use (a name from ostinato_list_states; a file path: copied into the
+            project first): its notes, sounds, mix, tempo, time signatures, keys and grooves become Ostinato's
+            sequence. The sequence left is kept in the project first; opening the current one again goes back to
+            it as last kept (ostinato_undo reverts a track's notes). It is then played on the device as far as it
+            fits: where it does not (e.g. more steps than the device has), the device keeps what it had and the link
+            waits."""
             try:
                 out = await _run(session.load_state, name)
             except (ST.StateError, ValueError) as ex:
@@ -806,7 +863,7 @@ def register(mcp, session) -> list[str]:
 
         @tool(FILE)
         async def ostinato_delete_state(name: str) -> str:
-            """Delete a saved sequence's file."""
+            """Delete a sequence of the project in use (not the current one), or a file."""
             try:
                 p = await _run(ST.delete, name)
             except ST.StateError as ex:

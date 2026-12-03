@@ -164,8 +164,8 @@ uv run --directory C:\path\to\ostinato ostinato-device
 | `ostinato-device --no-auto-virtual` | Never the virtual device by itself when no device is found (or `OSTINATO_AUTO_VIRTUAL=0`) |
 | `ostinato-device --simulate [sloop]` | A simulated FM-1 with SLOOP (no hardware, silent; or `OSTINATO_SIMULATE`) |
 
-Settings: `settings.json` in the setup folder (the page's Settings tab, group General): the staffs' names
-(`staff_names`), the HTTP port, the MIDI port, `start_virtual`, `auto_virtual`, the log level and for SLOOP
+Settings: `settings.json` in the setup folder (the page's Settings tab, group General): the projects folder
+(`projects_folder`, `OSTINATO_PROJECTS_DIR`; empty: `Documents\Ostinato`), the staffs' names (`staff_names`), the HTTP port, the MIDI port, `start_virtual`, `auto_virtual`, the log level and for SLOOP
 `sloop_select_for_desc` (may select another track for a moment to read its engine's parameter names). Each can also be
 set by an environment variable, which wins over the file (a command-line option wins over both): `OSTINATO_STAFF_NAMES`,
 `OSTINATO_HTTP_PORT`, `OSTINATO_MIDI_PORT`, `OSTINATO_VIRTUAL`, `OSTINATO_AUTO_VIRTUAL`, `OSTINATO_LOG`,
@@ -173,7 +173,7 @@ set by an environment variable, which wins over the file (a command-line option 
 `%APPDATA%\ostinato`, elsewhere `~/.config/ostinato`) and `OSTINATO_SIMULATE`.
 
 The setup folder holds `settings.json` (the settings above), `device.json` / `device.lock` (while the device server runs), `tools.json` (its last tool
-list), `signatures.json` (fixed time signatures), `keys.json` (the keys), `generators\` (the algorithms' setups and `gesture.json`), `states\` (saved states) and one folder per backend
+list), `signatures.json` (fixed time signatures), `keys.json` (the keys), `generators\` (the algorithms' setups and `gesture.json`), `current_project.json` (the project in use) and one folder per backend
 (`fm1_sloop\knob.json`; `virtual_gm\device.json`: its output and key, `virtual_gm\project.json`: its patterns).
 
 **One program talking to the device at a time.** The FM-1 answers one editor request at a time (with Windows MIDI
@@ -244,8 +244,8 @@ All named `ostinato_*`; tracks are numbered from 1, notes with 60 = C4.
 | `ostinato_undo` | writer | Undo the last write to a track (notes: writes, clears, runs, applied states; up to 30) |
 | `ostinato_generators`, `ostinato_generate` | writer | The algorithms and their setups; run one now |
 | `ostinato_generative_mode` | writer + controls | Arm a track: a control on the device drives the algorithm |
-| `ostinato_save_state`, `ostinato_list_states`, `ostinato_load_state`, `ostinato_show_state`, `ostinato_delete_state` | reader | Saved states: see below |
-| `ostinato_apply_state` | reader + writer | Put the loaded state on the device, whole or in part |
+| `ostinato_project`, `ostinato_open_project`, `ostinato_new_project`, `ostinato_new_sequence` | - | The project in use, its sequences, other projects: see below |
+| `ostinato_save_state`, `ostinato_list_states`, `ostinato_load_state`, `ostinato_show_state`, `ostinato_delete_state` | - | The project's sequences: keep, list, open, show, delete |
 | `ostinato_link_info` | (SLOOP's own) | Diagnostics of the MIDI link |
 
 A JSON note: `{"note": "E4" | 64 | ["C4","E4","G4"], "start": 1, "length": 2, "accent", "slide", "velocity",
@@ -257,43 +257,46 @@ mute, play, tempo, key and time signature are not undoable: all but play and key
 be set again. A clear or a change of length is refused while generative mode is armed on the track. Undo does not go
 over a change of device.
 
-## Saved states (`ostinato/states.py`, each backend's `states`)
+## Projects and sequences (`ostinato/projects.py`, `ostinato/states.py`)
 
-The whole state goes to a file on the computer (an FM-1 has room for very few songs): `<setup folder>\states\<name>.json`
-(a name), or any `.json` path.
+A **project** holds sequences; one project is in use, and one of its sequences is the **current sequence**:
+Ostinato's sequence (the working copy in `<setup folder>\project.json`), which the Tracks tab and the tools edit and
+the device plays. The Tracks tab has the project (New, Open) and the sequence (a dropdown, and New, Rename,
+Duplicate, Revert to saved, Delete) on top. Opening another sequence (there, or `ostinato_load_state`) saves the one
+left first; opening the current one again goes back to it as last saved. A **song** (the
+sequences in some order, each repeated) is planned: `song` in the project's file, not used yet.
 
 ```
-ostinato_state  1                      the format
-name, note, saved_at, device {backend, title, firmware}, tempo
-tracks   [ {track, name, kind, instrument, key, signature, meter, level, pan, muted, sequence} ]   generic: any device
-backend  { ... }                       the backend's own data (StateStore.capture)
-exact    {format, length, base64} | null   the device's own copy of its project
+<projects folder>\<name>\project.json     ostinato_project 1, name, created_at, order, current, song
+<projects folder>\<name>\sequences\<sequence>.json
+<setup folder>\current_project.json      {"project": "<name>"}
 ```
 
-- **Save** re-reads the device first (the firmware pushes only the selected track's edits).
-- **Load** only reads the file into the session (`Session.loaded`): `ostinato_load_state` shows what it holds and
-  compares it with the device per track (sound, level, pan, mute, time signature, notes); `ostinato_show_state` shows its notes.
-- **Apply** writes only what differs, by `tracks` and `parts`:
+The projects folder is `Documents\Ostinato` (the setting `projects_folder`, or `OSTINATO_PROJECTS_DIR`). Until it
+exists, the projects are kept in `<setup folder>\projects` and the Tracks tab offers to create it (the projects then
+move there). A project is deleted by deleting its folder (not from Ostinato).
 
-  | Part | SLOOP | Virtual device |
-  | --- | --- | --- |
-  | `notes` | the steps / drum steps, LEN / DIV / SWG / GATE, parameter locks, nudges, fill conditions; the time signature | the pattern; the time signature |
-  | `sound` | the engine and preset (PRESET, when they differ), then every other track parameter (sound, arp, key) | the GM sound or kit |
-  | `mix` | level, pan, mute (the drum track's level is the global drum level) | level, pan, mute |
-  | `globals` | the global settings (not the ones that are actions: ENG, LOAD, SAVE, SET, CLRSQ, INIT, NEW, SECT), the selected track | tempo |
+A sequence file (`ostinato_state` 2; format 1 files, a device's state saved before, are read as well):
 
-  It works while the song plays. The device's state is saved as `before apply` first (pass `backup=False` to
-  `Session.apply_state` to skip), and the notes of each changed track go on its undo stack. If the backend data does
-  not fit the device (another firmware layout: steps, parameter or global counts), only the generic part is used:
-  the notes (fitted as any write) and the sounds by name.
-- **From another kind of device** (a sketch from the virtual device onto the FM-1, or back): the notes, time signatures,
-  level, pan, mute and tempo, as far as the scales agree (SLOOP's drum level has no dB), and sounds both have by name; what
-  could not be set is reported. The exact copy and the device's own data (locks, fill conditions...) are not used.
-- **Exact** (SLOOP): `exact=True` puts back the device's own copy instead, every track and everything at once; refused while
-  the song plays (checked before the backup is taken).
+```
+name, note, saved_at, made_with {backend, title, firmware}
+sequence  Ostinato's sequence: per track its pattern, sound by name, level, pan, mute; tempo, time signatures, grooves
+keys      Ostinato's keys
+exact     {format, length, base64} | null   the device's own copy of its project (SLOOP), byte for byte
+```
 
-Not in a state: SLOOP's song sections and song order (flash slots and settings), user samples, FM6 patch banks, user
-presets; solo is saved for reference only (nothing can set it from outside).
+- **Save** (`ostinato_save_state`): no name, the current sequence; a new name, "save as" (it becomes the current one);
+  a `.json` path, a copy anywhere. A file from elsewhere opened by path is copied into the project first.
+- **New project** (`ostinato_new_project`): an empty project with one empty sequence (a piano on the melodic
+  tracks, the standard kit, no key). **New sequence**: the same in the project in use. Deleting the current sequence
+  opens the one next to it first; a project's last sequence stays.
+- **Exact** (SLOOP): the Transfer tab keeps the device's own copy in the current sequence, and puts one back
+  (`Session.restore_exact`: everything at once, while stopped).
+- The first time, the sequences saved before there were projects (`<setup folder>\states\`) become the project
+  **Demo**; with none, the first project is **Project 1**.
+
+Not in a sequence: SLOOP's song sections and song order (flash slots and settings), user samples, FM6 patch banks, user
+presets.
 
 ## Generative algorithms and gestures (`ostinato/generative/`)
 
