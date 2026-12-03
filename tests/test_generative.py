@@ -19,7 +19,7 @@ from ostinato.session import Session
 
 def line():
     return Sequence("melodic", Fraction(4), [Event(Fraction(k, 2), Fraction(1, 2), [Note(p)],
-                                                   extras={"step": k * 2 + 1, "locks": ["FLT=1"]} if k == 2 else {})
+                                                   extras={"fm1_sloop": {"locks": ["FLT=1"]}} if k == 2 else {})
                                              for k, p in enumerate([57, 60, 62, 64, 57, 55, 57, 60])],
                     Grid(Fraction(1, 4), 16, "1/16"))
 
@@ -144,8 +144,8 @@ def test_clear_track_and_undo(sloop):
 def test_clear_track_reset_length(sloop):
     b, sim = sloop
     s = Session(b)
-    b.writer.write(2, Sequence("melodic", Fraction(16), [Event(Fraction(k), Fraction(1, 2), [Note(64)])
-                                                         for k in range(16)], Grid(Fraction(1, 2), 32, "1/8")))
+    s.write(2, Sequence("melodic", Fraction(16), [Event(Fraction(k), Fraction(1, 2), [Note(64)])
+                                                  for k in range(16)], Grid(Fraction(1, 2), 32, "1/8")), "setup")
     rep, _, _ = s.clear(2, keep_length=False)
     seq = s.read(2)
     assert rep.length_changed and not seq.events and seq.grid.name == "1/16" and seq.grid.steps == 16
@@ -154,11 +154,11 @@ def test_clear_track_reset_length(sloop):
 def test_clear_only_one_note(sloop):
     b, sim = sloop
     s = Session(b)
-    b.writer.write(3, Sequence("chords", Fraction(4), [
+    s.write(3, Sequence("chords", Fraction(4), [
         Event(Fraction(0), Fraction(1, 4), [Note(57), Note(60), Note(64)]),
         Event(Fraction(1), Fraction(1, 4), [Note(57)]),
         Event(Fraction(2), Fraction(1, 4), [Note(62)]),
-    ], Grid(Fraction(1, 4), 16, "1/16")))
+    ], Grid(Fraction(1, 4), 16, "1/16")), "setup")
     rep, removed, what = s.clear(3, note_only="A3")
     assert removed == 2 and what == "A3"
     assert [e.pitches for e in s.read(3).events] == [[60, 64], [62]]
@@ -288,8 +288,8 @@ def test_tools_follow_the_capabilities(cfgdir):
     names = set(T.register(mcp, s))
     assert {"ostinato_show_track", "ostinato_show_staff", "ostinato_write_notes", "ostinato_undo", "ostinato_generate"} <= names
     assert {"ostinato_scales", "ostinato_set_key"} <= names  # (the keys are Ostinato's: any device that is read)
-    assert not names & {"ostinato_parameters", "ostinato_generative_mode", "ostinato_mute_track",
-                        "ostinato_set_tempo", "ostinato_link_info"}
+    assert not names & {"ostinato_parameters", "ostinato_generative_mode", "ostinato_link_info"}
+    assert {"ostinato_mute_track", "ostinato_set_tempo"} <= names  # (Ostinato's sequence: whatever the device)
 
     async def call(name, **kw):
         res = await mcp.call_tool(name, kw)

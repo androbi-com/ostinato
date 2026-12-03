@@ -30,7 +30,8 @@ def player_command() -> list[str]:
 
 
 class PlayerLink:
-    def __init__(self, project: Path, output: str, on_event: Callable[[dict], None], on_end: Callable[[], None]):
+    def __init__(self, project: Path | None, output: str, on_event: Callable[[dict], None],
+                 on_end: Callable[[], None]):
         self.on_event, self.on_end = on_event, on_end
         self._ids = itertools.count(1)
         self._lock = threading.Lock()  # writing, and the replies waited for
@@ -38,7 +39,8 @@ class PlayerLink:
         self._closing = False
         self.ended = False
         kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {"start_new_session": True}
-        self.proc = subprocess.Popen([*player_command(), str(project), "--output", output], stdin=subprocess.PIPE,
+        args = [str(project)] if project is not None else []
+        self.proc = subprocess.Popen([*player_command(), *args, "--output", output], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, text=True, encoding="utf-8", **kw)
         self._reader = threading.Thread(target=self._read, name="virtual-link", daemon=True)
         self._reader.start()

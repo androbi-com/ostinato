@@ -126,7 +126,7 @@ select.track-title.sound { max-width: 260px; font: inherit; font-weight: 600; }
 .seg button { border: 0; background: transparent; padding: 4px 10px; cursor: pointer; color: var(--muted); }
 .seg button[aria-pressed="true"] { background: var(--grid); color: var(--ink); font-weight: 600; }
 
-.roll { padding: 0 16px 4px; overflow-x: auto; }
+.roll { padding: 0 16px 4px; overflow-x: auto; }  /* (a long pattern wraps into lines: roll.js) */
 .roll svg { display: block; min-width: 640px; }
 .staff { padding: 8px 16px; background: #fff; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .staff img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
@@ -353,3 +353,9 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
   font-size: 12.5px; color: var(--muted); cursor: pointer; }
 .pool-tag:hover { border-color: var(--muted); color: var(--ink); }
 .pool-tag[aria-pressed="true"] { background: var(--grid); color: var(--ink); border-color: var(--accent); font-weight: 600; }
+
+/* the Transfer tab */
+.transfer-link .row { gap: 10px; margin: 4px 0; }
+.transfer-tracks td.diff { color: var(--warn); }
+.transfer-tracks td.same { color: var(--ok); }
+.link-tag { cursor: pointer; margin-left: 8px; }

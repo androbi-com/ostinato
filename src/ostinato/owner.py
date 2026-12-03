@@ -1,7 +1,7 @@
-"""A lock that one process at a time holds: the single sloop device server.
+"""A lock that one process at a time holds: the single device server.
 
 The device server (device_server.py) owns the device; a second one started by mistake must not talk to it as well
-(a device such as the FM-1 handles one editor request at a time, and with a multi-client MIDI driver such as Windows MIDI Services every
+(a device may handle one editor request at a time, and with a multi-client MIDI driver such as Windows MIDI Services every
 program on its port receives every reply). The operating system drops the lock when its process ends, also after a
 crash or a kill, so a dead server never blocks the next one.
 

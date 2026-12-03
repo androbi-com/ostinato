@@ -255,6 +255,7 @@ def test_auto_looks_at_the_other_tracks(mem):
 
 @pytest.mark.parametrize("text", ["not json", "[]", '{"memory": 5}', '{"memory": {"1": "9/7"}}', '{"memory": {"x": "3/4"}}'])
 def test_a_broken_signatures_file(cfgdir, text):
+    """An old signatures.json (before they were the sequence's), broken: none taken, nothing else harmed."""
     (cfgdir / "signatures.json").write_text(text)
     s = Session(MemBackend())
     assert str(s.read(1).meter) == "4/4"
@@ -291,29 +292,19 @@ def test_clear_to_one_bar_of_the_signature(mem):
     assert s.read(1).grid.steps == 16
 
 
-def test_states_keep_the_signature(mem, cfgdir):
+def test_sequences_keep_the_signature(mem, cfgdir):
+    """A saved sequence has the tracks' time signatures; loading it sets them (auto where it says auto)."""
     s = mem
     s.set_length(1, 24)
     s.set_signature(1, "6/8")
     s.save_state("six")
     s.set_signature(1, "auto")
     s.set_signature(2, "5/4")
-    loaded = s.load_state("six")
-    assert str(loaded.sequences[1].meter) == "6/8" and str(loaded.sequences[2].meter) == "4/4"
-    assert any("time signature auto -> 6/8" in x for x in s.compare_state())
-    s.apply_state(tracks=[1], parts=["notes"], backup=False)
-    assert s.signature_setting(1) == "6/8" and s.signature_setting(2) == "5/4"
-    s.apply_state(tracks=[2], parts=["sound"], backup=False)
-    assert s.signature_setting(2) == "5/4"  # (goes with the notes)
-    s.apply_state(tracks=[2], parts=["notes"], backup=False)
-    assert s.signature_setting(2) == "auto"
-    # a state from before there were signatures changes none
-    for t in loaded.data["tracks"]:
-        del t["signature"], t["meter"]
-    ST.write(ST.path_for("old"), loaded.data)
-    assert s.load_state("old").sequences[1].meter is None
-    s.apply_state(tracks=[1], parts=["notes"], backup=False)
-    assert s.signature_setting(1) == "6/8"
+    assert ST.read("six").signatures == {1: "6/8"}  # (the others: auto)
+    assert any("time signature auto -> 6/8" in x for x in s.compare_state("six"))
+    s.load_state("six", backup=False)
+    assert s.signature_setting(1) == "6/8" and s.signature_setting(2) == "auto"
+    assert str(s.read(1).meter) == "6/8"
 
 
 def test_tools(mem, tmp_path):

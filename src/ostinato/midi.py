@@ -98,7 +98,7 @@ class MidoTransport:
             raise
 
     def _on_msg(self, msg) -> None:
-        if msg.type == "note_on" and msg.velocity > 0:  # a key of the device (e.g. the FM-1 sends its keys)
+        if msg.type == "note_on" and msg.velocity > 0:  # a key of the device (a device may send its keys)
             ncb = self._note_cb
             if ncb:
                 try:

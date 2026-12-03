@@ -1,0 +1,75 @@
+// The Transfer tab: Ostinato's sequence and the device that plays it. Ostinato holds the sequence; while linked,
+// every change is written to the device at once. Here: the device and what it gives back, the link (and why it
+// waits), per track whether Ostinato's pattern fits the device and how far the device rounds the timing; send
+// Ostinato's sequence to the device, take the device's, or put back a device's exact copy kept in a saved sequence.
+import { api, toast } from "./api.js";
+import { $, h } from "./dom.js";
+import { act } from "./store.js";
+
+export async function loadTransfer() {
+  const box = $("#transfer");
+  let r;
+  try { r = await api("/api/ui/transfer"); } catch (e) { box.replaceChildren(h("div", { class: "notice", text: e.message })); return; }
+  const dv = r.device;
+  const redo = async (path, body, label, ask) => {
+    if (ask && !confirm(ask)) return;
+    if (await act(path, body, label)) loadTransfer();
+  };
+  // the device, and what it gives back
+  const device = h("div", { class: "card transfer-device" },
+    h("h3", { text: `${dv.title}${dv.firmware ? ` · ${dv.firmware}` : ""}` }),
+    h("p", { class: "hint", text: !dv.writes ? "This device cannot be written to: it cannot play Ostinato's sequence."
+      : dv.feedback ? "It keeps what it is given, and its own edits (steps, knobs) come back into Ostinato while linked."
+      : "It plays what it is given and gives nothing back (no memory of its own: it gets the sequence when it connects)." }),
+    !dv.ready ? h("p", { class: "notes", text: `Not ready: ${dv.why_not}` }) : null);
+  // the link
+  const linkText = { on: "Linked: every change is written to the device at once.", waits: `Waiting: ${r.why}`,
+    off: `Off: ${r.why || "no device"}` }[r.link] || r.link;
+  const link = h("div", { class: `card transfer-link ${r.link}` },
+    h("div", { class: "row" },
+      h("span", { class: `tag ${r.link === "on" ? "ok" : "warn"}`, text: r.link === "on" ? "linked" : r.link }),
+      h("span", { text: linkText })),
+    h("div", { class: "row" },
+      h("button", { class: "primary", disabled: !r.can_send,
+        title: r.can_send ? "Ostinato's sequence onto the device (what it holds is replaced); linked"
+          : "Possible when the device is ready and every track fits it",
+        onclick: () => redo("/api/ui/transfer/send", {}, "Send",
+          dv.reads ? "Send Ostinato's sequence to the device? What the device holds now is replaced." : null) },
+        "Send to device"),
+      dv.reads ? h("button", { class: "ghost", disabled: !r.can_take,
+        title: "The device's sequence into Ostinato (what Ostinato has is replaced; undo per track); linked",
+        onclick: () => redo("/api/ui/transfer/take", {}, "Take",
+          "Take the device's sequence into Ostinato? Ostinato's sequence is replaced (undo per track brings the notes back).") },
+        "Take from device") : null));
+  // per track: does it fit, and how far is the timing rounded
+  const row = t => {
+    const lim = t.limits;
+    return h("tr", { class: t.fits ? "nofit" : "" },
+      h("td", {}, h("strong", { text: String(t.track) }), ` ${t.sound || ""}`),
+      h("td", { text: `${t.steps ?? "?"} × ${t.grid ?? "?"}` + (t.notes_max > 1 ? ` · up to ${t.notes_max} notes` : "") }),
+      h("td", { class: "small", text: !lim ? "—" : `${lim.max_steps ?? "any"} steps · ${lim.grids.join(" ")} · ${lim.max_notes} notes` }),
+      h("td", { class: t.fits ? "diff" : "same", text: !t.on_device ? "not on this device" : t.fits ? t.fits : "fits" }),
+      h("td", { class: "small", text: !lim ? "—" : lim.offset_unit == null ? "exact"
+        : t.timing ? `rounded to ${+lim.offset_unit.toFixed(3)}% steps: up to ${t.timing}% off` : `${+lim.offset_unit.toFixed(3)}% steps: as is` }));
+  };
+  const tracks = h("table", { class: "states-list transfer-tracks" },
+    h("thead", {}, h("tr", {}, ...["Track", "Ostinato's pattern", "The device takes", "Fits", "Timing"].map(x => h("th", { text: x })))),
+    h("tbody", {}, ...r.tracks.map(row)));
+  // a device's exact copy, kept in a saved sequence
+  const backups = dv.exact ? h("div", { class: "card" },
+    h("h3", { text: "The device's own copy" }),
+    h("p", { class: "hint", text: "A saved sequence can keep the device's own copy of its project, byte for byte "
+      + "(Sequences: \"with the device's exact copy\"): it holds what Ostinato does not model. Putting it back replaces "
+      + "everything on the device (the song must be stopped); Ostinato then takes it." }),
+    r.backups.length ? h("div", { class: "row" }, ...r.backups.map(n => h("button", { class: "small ghost",
+      onclick: () => redo("/api/ui/transfer/restore", { name: n }, "Restore",
+        `Put the device's exact copy kept in "${n}" back onto the device? Everything on it is replaced.`) }, n)))
+      : h("p", { class: "empty", text: "No saved sequence keeps an exact copy of this device yet." })) : null;
+  box.replaceChildren(device, link, h("h3", { text: "Tracks" }), tracks, backups || h("div"));
+}
+
+// (kept fresh while the tab is shown)
+export function refreshTransfer() {
+  const tab = document.getElementById("tab-transfer");
+  if (tab && !tab.hidden) loadTransfer().catch(e => toast(e.message, true));
+}

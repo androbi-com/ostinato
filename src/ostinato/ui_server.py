@@ -112,6 +112,7 @@ def drum_rows(lanes: list[dict], used: list[int], other) -> list[dict]:
 
 
 def _seq_json(session, track: int) -> dict:
+    from .model import device_data
     from .music import drums as D
     from .music import scales as SC
 
@@ -131,7 +132,7 @@ def _seq_json(session, track: int) -> dict:
                        else nm(n.pitch), "velocity": n.velocity, "level": n.level, "ratchet": n.ratchet}
                       for n in e.notes],
             "accent": e.accent, "slide": e.slide, "muted": e.muted, "offset": float(e.offset),
-            "extras": {k: v for k, v in e.extras.items() if k != "step"},
+            "extras": {k: v for d in device_data(e).values() for k, v in d.items()},  # (shown: the device's own)
         })
     used = sorted({n["pitch"] for e in evs for n in e["notes"]})
     if seq.kind == "drums":
@@ -291,7 +292,7 @@ def register(mcp, manager) -> None:
                                              for p, fits, compat in presets]
                         groove["swing"] = GR.is_swing(g)  # (a pure swing: the swing control works on it)
                         groove["bypass"] = s.groove_bypassed()  # (every groove off for now, all kept)
-                        groove["feels"] = {str(t): {"offset": f.offset} for t, f in s.track_feels().items()}
+                        groove["feels"] = {str(t): {"offset": float(f.offset)} for t, f in s.track_feels().items()}
                         groove["mode"] = s.groove_mode()  # ("one": one groove for all; "pool": per-track grooves)
                         shipped = {p.name for p, _, _ in presets if not p.user}
                         pool = []
@@ -313,7 +314,8 @@ def register(mcp, manager) -> None:
                     sk = s.shared_key()
                     keys = {"shared": {"root": sk.root, "scale": sk.scale, "name": SC.key_name(sk)},
                             "roots": list(SC.NOTE_NAMES), "scales": list(SC.SCALES)}
-                    return {"tracks": tracks, "keys": keys, "groove": groove, "armed": armed, "algorithms": algos, "controls": ctrls,
+                    link = {"link": s.link, "why": s.link_why}  # (the live link to the device: "on" / "waits" / "off")
+                    return {"tracks": tracks, "keys": keys, "groove": groove, "link": link, "armed": armed, "algorithms": algos, "controls": ctrls,
                             "tempo": s.tempo(), "tempo_note": s.tempo_note(),
                             "tempo_range": {"min": r[0], "max": r[1], "step": r[2]} if r else None}
                 out.update(await run(collect))
@@ -353,8 +355,8 @@ def register(mcp, manager) -> None:
             inst = s.instrument(t)
             names = s.backend.writer.limits(t).drum_voices if s.backend.writer and seq.kind == "drums" else None
             sc, _ = N.build_score([N.Part(f"T{t} {inst}" if inst else f"Track {t}", seq,
-                                          s.key(t) if seq.kind != "drums" else None, names)], s.tempo(), 8)
-            return N.render_svg(N.to_musicxml(sc), sc.ostinato_bars, 1100, 40)[0]
+                                          s.key(t) if seq.kind != "drums" else None, names, inst)], s.tempo())
+            return N.render_svg_one(N.to_musicxml(sc), sc.ostinato_bars, 1100, 40)  # (the whole sequence, wrapped)
         try:
             svg = await run(make, track_arg(request, s))
         except Exception as e:
@@ -490,7 +492,8 @@ def register(mcp, manager) -> None:
 
     @mcp.custom_route("/api/ui/groove", methods=["POST"])
     async def groove(request: Request):
-        """{"values": [n, ...], "res": 64} (per step, in 1/res of a step), {"straight": true}, {"custom": true},
+        """{"percents": [x, ...]} (per step, % of a step, exactly) or {"values": [n, ...], "res": 64} (in 1/res of a
+        step), {"straight": true}, {"custom": true},
         {"swing": %}, {"preset": name}, {"save_as": name}, {"delete_preset": name}: the one groove for all, or with
         "pool": id that groove of the pool. {"reset": true}: every groove away (the tracks' feels too).
         {"mode": "one" | "pool"}: one groove for all, or per-track grooves. {"pool_add": preset name, or "" for a
@@ -537,12 +540,15 @@ def register(mcp, manager) -> None:
             if d.get("preset"):
                 _, after = await run(s.set_groove_preset, str(d["preset"]), "server", track)
                 return JSONResponse({"groove": _groove_json(after), "text": "groove preset set"})
-            if d.get("straight") or not values:
+            exact = d.get("percents")  # (the page: exact percents; a step it moved, on its grid)
+            if d.get("straight") or (not values and not exact):
                 percents = None
+            elif isinstance(exact, list) and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in exact):
+                percents = list(exact)
             elif isinstance(values, list) and all(isinstance(v, int) and not isinstance(v, bool) for v in values):
                 percents = [v * 100 / res for v in values]
             else:
-                raise ValueError("values: whole numbers (1/res of a step)")
+                raise ValueError("percents: numbers (% of a step), or values: whole numbers (1/res of a step)")
             _, after = await run(s.set_groove, percents, res, "server", track)
         except (ValueError, RuntimeError, TypeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
@@ -704,20 +710,12 @@ def register(mcp, manager) -> None:
                              f"disarmed after {a.runs} run(s)" + (", restored" if d.get("restore") else "")})
 
     # ---- settings
-    # ---- saved states
+    # ---- saved sequences
     def loaded_json(s) -> dict | None:
         x = s.loaded
         if x is None:
             return None
-        out = {"name": x.name, "path": str(x.path), "summary": x.summary(), "exact": x.exact is not None,
-               "tracks": [t["track"] for t in x.data.get("tracks", [])], "compare": None,
-               "parts": list(s.backend.states.parts) if s.backend.states else ["notes", "sound"]}
-        if not s.not_ready():
-            try:
-                out["compare"] = s.compare_state()
-            except ValueError as e:
-                out["compare"] = [str(e)]
-        return out
+        return {"name": x.name, "path": str(x.path), "summary": x.summary(), "exact": x.exact is not None}
 
     @mcp.custom_route("/api/ui/states", methods=["GET"])
     async def states_list(request: Request):
@@ -726,10 +724,53 @@ def register(mcp, manager) -> None:
         s = manager.session
         xs = await run(ST.list_states)
         return JSONResponse({"dir": str(ST.states_dir()), "states": xs,
-                             "loaded": await run(loaded_json, s) if s is not None else None})
+                             "loaded": await run(loaded_json, s) if s is not None else None,
+                             "exact": bool(s is not None and s.backend.states and s.backend.states.exact_supported())})
 
     @mcp.custom_route("/api/ui/states/{op}", methods=["POST"])
     async def states_op(request: Request):
+        """save {name, note, exact, overwrite}, load {name} (it becomes Ostinato's sequence), show {name} (what it
+        holds, against Ostinato's sequence now), delete {name}."""
+        from . import states as ST
+
+        s, err = session_or_error()
+        if err:
+            return err
+        d = await body(request)
+        op = request.path_params["op"]
+        name = str(d.get("name") or "")
+        try:
+            if op == "save":
+                x, w = await run(s.save_state, name, d.get("note") or None, bool(d.get("exact")),
+                                 bool(d.get("overwrite")))
+                return JSONResponse({"text": f"saved {x.name!r}" + (f" ({'; '.join(w)})" if w else "")})
+            if op == "load":
+                out = await run(s.load_state, name)
+                return JSONResponse({"text": f"loaded {name!r}: " + "; ".join(out[1:] or out), "lines": out,
+                                     "loaded": await run(loaded_json, s)})
+            if op == "show":
+                x = await run(ST.read, name)
+                return JSONResponse({"name": x.name, "summary": x.summary(),
+                                     "compare": await run(s.compare_state, name)})
+            if op == "delete":
+                p = await run(ST.delete, name)
+                return JSONResponse({"text": f"deleted {p.name}"})
+        except (ST.StateError, ValueError, OSError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"error": f"no such operation: {op}"}, status_code=404)
+
+    # ---- transfer: Ostinato's sequence and the device
+    @mcp.custom_route("/api/ui/transfer", methods=["GET"])
+    async def transfer_report(request: Request):
+        s, err = session_or_error()
+        if err:
+            return err
+        return JSONResponse(await run(s.transfer_report))
+
+    @mcp.custom_route("/api/ui/transfer/{op}", methods=["POST"])
+    async def transfer_op(request: Request):
+        """send (Ostinato's sequence onto the device, linked), take (the device's into Ostinato, linked), restore
+        {name} (a saved sequence's exact copy of the device back onto it, then taken)."""
         from . import states as ST
 
         s, err = session_or_error()
@@ -738,23 +779,14 @@ def register(mcp, manager) -> None:
         d = await body(request)
         op = request.path_params["op"]
         try:
-            if op == "save":
-                if s.not_ready():
-                    raise ValueError(s.not_ready())
-                x, w = await run(s.save_state, str(d.get("name") or ""), d.get("note") or None,
-                                 bool(d.get("exact", True)), bool(d.get("overwrite")))
-                return JSONResponse({"text": f"saved {x.name!r}" + (f" ({'; '.join(w)})" if w else "")})
-            if op == "load":
-                x = await run(s.load_state, str(d.get("name") or ""))
-                return JSONResponse({"text": f"loaded {x.name!r} (not applied)", "loaded": await run(loaded_json, s)})
-            if op == "apply":
-                needs(s, "writer")
-                out = await run(s.apply_state, d.get("tracks") or None, d.get("parts") or None, bool(d.get("exact")))
-                return JSONResponse({"text": "applied: " + "; ".join(out), "lines": out})
-            if op == "delete":
-                p = await run(ST.delete, str(d.get("name") or ""))
-                return JSONResponse({"text": f"deleted {p.name}"})
-        except (ST.StateError, ValueError, OSError) as e:
+            if op == "send":
+                return JSONResponse({"text": await run(s.send_to_device)})
+            if op == "take":
+                return JSONResponse({"text": await run(s.take_from_device)})
+            if op == "restore":
+                out = await run(s.restore_exact, str(d.get("name") or ""))
+                return JSONResponse({"text": "; ".join(out)})
+        except (ST.StateError, ValueError, RuntimeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse({"error": f"no such operation: {op}"}, status_code=404)
 
@@ -802,7 +834,9 @@ NO_CACHE = {"Cache-Control": "no-cache"}
 
 def _groove_json(g) -> dict | None:
     # name: the preset it is (None: a custom groove)
-    return {"values": list(g.values), "res": g.res, "step": float(g.step), "name": g.name} if g else None
+    # values: on the page's editing grid (1/64 of a step, the sliders); percents: exactly
+    return {"values": [round(v * 64) for v in g.values], "res": 64, "percents": g.percents, "step": float(g.step),
+            "name": g.name} if g else None
 
 
 def _mix_json(m) -> dict | None:

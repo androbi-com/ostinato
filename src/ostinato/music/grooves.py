@@ -1,6 +1,8 @@
 """Groove presets: timing feels measured in recordings (see GROOVES.md for the studies and how the numbers were derived).
 
-A preset is a Groove on its own grid (values in 1/64 of a step). It can be applied to tracks of that step length, or of
+A preset is a Groove on its own grid: per step an exact fraction of a step, computed from the figures the study gives
+(beats, milliseconds at its tempo, a swing ratio, proportions: see GROOVES.md), never rounded here (a device that
+plays offsets more coarsely rounds them when they are written there). It can be applied to tracks of that step length, or of
 a finer one that divides it (a 1/4 waltz on 1/8 steps: the lag is sampled between the beats), as long as no step needs
 more than the groove's range. Ternary feels never go onto binary grids and vice versa.
 
@@ -12,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 
-from ..model import Groove
+from ..model import GROOVE_MAX, GROOVE_MIN, Groove
 
 
 @dataclass(frozen=True)
@@ -20,64 +22,94 @@ class Preset:
     name: str  # the id: "samba"
     label: str  # "Samba"
     step: Fraction  # beats per step of the grid it was measured on
-    values: tuple[int, ...]  # 1/64 of that step
+    values: tuple[Fraction, ...]  # per step, its offset as a fraction of that step
     description: str  # what it is, in a line
     source: str  # the study, short
     user: bool = False  # saved by the user (groove_presets.json), not shipped
 
     @property
     def groove(self) -> Groove:
-        return Groove(list(self.values), self.step, 64, self.name)
+        return Groove(list(self.values), self.step, self.name)
 
+
+F = Fraction
+
+
+def _beats(*xs) -> tuple[Fraction, ...]:
+    """Offsets given in beats, on sixteenth steps: x 4."""
+    return tuple(F(str(x)) * 4 for x in xs)
+
+
+def _ratio(r) -> Fraction:
+    """A swing ratio r (long : short): the off-beat moves 2r / (1 + r) - 1 of a step."""
+    r = F(str(r))
+    return 2 * r / (1 + r) - 1
+
+
+def _ms(at: dict[int, int], steps: int = 32, ms_per_step: int = 75) -> tuple[Fraction, ...]:
+    """Milliseconds at given steps (1-based), at a tempo where a step lasts ms_per_step (200 BPM: 75 ms)."""
+    return tuple(F(at.get(i + 1, 0), ms_per_step) for i in range(steps))
+
+
+def _proportions(*ps) -> tuple[Fraction, ...]:
+    """A beat divided A : B : C ...: each part's onset, against the even ones, in steps (one part a step)."""
+    ps = [F(str(x)) for x in ps]
+    total, n, out, at = sum(ps), len(ps), [], F(0)
+    for i, x in enumerate(ps):
+        out.append(at / total * n - i)
+        at += x
+    return tuple(out)
+
+
+_LOW, _MID, _HIGH = (-0.026, -0.028), (-0.031, -0.018), (-0.032, -0.027)  # (Naveda et al.: 3rd and 4th, beats)
 
 PRESETS: tuple[Preset, ...] = (
-    Preset("samba", "Samba", Fraction(1, 4), (0, 0, -8, -6),
-           "3rd and 4th sixteenth of each beat early (about 12% and 9% of a sixteenth)",
-           "Naveda, Gouyon, Guedes & Leman 2011: 106 samba recordings, mean 103 BPM"),
-    # samba per frequency band (each a track's own groove; the bands are roughly instruments): beats x 256
-    Preset("samba_low", "Samba: low band (surdo)", Fraction(1, 4), (0, 0, -7, -7),
+    Preset("samba", "Samba", F(1, 4), (F(0), F(0), *(sum(F(str(b[k])) for b in (_LOW, _MID, _HIGH)) * 4 / 3
+                                                      for k in (0, 1))),
+           "3rd and 4th sixteenth of each beat early (about 12% and 10% of a sixteenth)",
+           "Naveda, Gouyon, Guedes & Leman 2011: 106 samba recordings, mean 103 BPM (the mean of the three bands)"),
+    # samba per frequency band (each one track's groove; the bands are roughly instruments): beats x 4
+    Preset("samba_low", "Samba: low band (surdo)", F(1, 4), (F(0), F(0), *_beats(*_LOW)),
            "a low instrument's own groove (surdo): 3rd and 4th sixteenth early, about equally",
            "Naveda, Gouyon, Guedes & Leman 2011: low band, -0.026 / -0.028 beats"),
-    Preset("samba_mid", "Samba: mid band (pandeiro, cavaquinho)", Fraction(1, 4), (0, 0, -8, -5),
+    Preset("samba_mid", "Samba: mid band (pandeiro, cavaquinho)", F(1, 4), (F(0), F(0), *_beats(*_MID)),
            "a middle instrument's own groove: 3rd sixteenth early, the 4th less",
            "Naveda, Gouyon, Guedes & Leman 2011: mid band, -0.031 / -0.018 beats"),
-    Preset("samba_high", "Samba: high band (shaker, tamborim)", Fraction(1, 4), (0, 0, -8, -7),
+    Preset("samba_high", "Samba: high band (shaker, tamborim)", F(1, 4), (F(0), F(0), *_beats(*_HIGH)),
            "a high instrument's own groove (shaker, tamborim): 3rd and 4th sixteenth early",
            "Naveda, Gouyon, Guedes & Leman 2011: high band, -0.032 / -0.027 beats"),
-    Preset("jazz_swing_medium", "Jazz swing (medium tempo)", Fraction(1, 2), (0, 21),
+    Preset("jazz_swing_medium", "Jazz swing (medium tempo)", F(1, 2), (F(0), _ratio(2)),
            "swing ratio 2:1, off-beat eighth a third of an eighth late; for about 120-150 BPM",
            "Datseris et al. 2019: ratios 1.9-2.1 at 130-140 BPM; Friberg & Sundström 2002"),
-    Preset("jazz_swing_fast", "Jazz swing (fast tempo)", Fraction(1, 2), (0, 16),
+    Preset("jazz_swing_fast", "Jazz swing (fast tempo)", F(1, 2), (F(0), _ratio(1.65)),
            "swing ratio about 1.65:1, the swing flattens as the tempo rises; for about 160-200 BPM",
            "Datseris et al. 2019: ratios 1.6-1.7 at 160-190 BPM; Friberg & Sundström 2002"),
-    Preset("breakbeat_swing", "Breakbeat sixteenth swing", Fraction(1, 4), (0, 6),
+    Preset("breakbeat_swing", "Breakbeat sixteenth swing", F(1, 4), (F(0), _ratio(1.2)),
            "even sixteenths slightly late (ratio 1.2:1): the subtle swing of funk and soul drum breaks",
            "Frane 2017: 30 classic hip-hop drum breaks, median ratio 1.2:1"),
-    Preset("breakbeat_swing_late2", "Breakbeat sixteenth swing with delayed 2", Fraction(1, 4),
-           (0, 6, 0, 6, 2, 6, 0, 6, 0, 6, 0, 6, 0, 6, 0, 6),
+    Preset("breakbeat_swing_late2", "Breakbeat sixteenth swing with delayed 2", F(1, 4),
+           tuple(_ratio(1.2) if i % 2 else (F("0.2521") - F(1, 4)) * 16 if i == 4 else F(0) for i in range(16)),
            "the breakbeat swing over a bar, beat 2 (the backbeat snare) slightly late: beat 1 lasts 25.21% of the bar",
            "Frane 2017: median ratio 1.2:1; backbeat delay at beat 2, not at beat 4"),
-    # son / salsa: one groove per instrument (a track's own groove), over the two-bar 2:3 son clave cycle (the two-side
-    # first), against a straight bell; Poole's ms at 200 BPM (a sixteenth 75 ms): 1 ms = 64/75 of a sixteenth
-    Preset("son_salsa_bass", "Son/salsa bass (2:3 clave, HCD band)", Fraction(1, 4),
-           (0, 0, 0, 0, -5, 0, 0, 0, 0, 0, 0, 0, -16, 0, 0, 0,
-            0, 0, 0, 0, -14, 0, 4, 0, 0, 0, 0, 0, -8, 0, 0, 0),
+    # son / salsa: one groove per instrument (one track's groove), over the two-bar 2:3 son clave cycle (the two-side
+    # first), against a straight bell; Poole's ms at 200 BPM (a sixteenth 75 ms)
+    Preset("son_salsa_bass", "Son/salsa bass (2:3 clave, HCD band)", F(1, 4),
+           _ms({5: -6, 13: -19, 21: -16, 23: 5, 29: -9}),
            "a bass track's own groove: two bars of 2:3 son clave, the tumbao against a straight bell; "
            "the ponche (beat 4 of the two-side) early",
            "Poole 2021: HCD band, montuno, bass vs bell (Tables 7, 8), at 200 BPM"),
-    Preset("son_salsa_piano", "Son/salsa piano (2:3 clave, HCD band)", Fraction(1, 4),
-           (-30, 0, 0, 0, -17, 0, 0, 0, -19, 0, 0, 0, -9, 0, 13, 0,
-            0, 0, 0, 0, -5, 0, 20, 0, 0, 0, 0, 0, -19, 0, 3, 0),
+    Preset("son_salsa_piano", "Son/salsa piano (2:3 clave, HCD band)", F(1, 4),
+           _ms({1: -35, 5: -20, 9: -22, 13: -10, 15: 15, 21: -6, 23: 23, 29: -22, 31: 4}),
            "a piano track's own groove: two bars of 2:3 son clave, the montuno against a straight bell; "
            "on-beats early, off-beats late",
            "Poole 2021: HCD band, montuno, piano vs bell (Tables 7, 8), at 200 BPM"),
-    Preset("viennese_waltz", "Viennese waltz", Fraction(1), (0, -11, -3),
-           "short-long-medium beats (about 1 : 1.4 : 1.3): the second beat comes early",
+    Preset("viennese_waltz", "Viennese waltz", F(1), _proportions(1, 1.4, 1.3),
+           "short-long-medium beats (1 : 1.4 : 1.3): the second beat comes early",
            "Yang 2022: 34 recordings of The Blue Danube, Viennese orchestras"),
-    Preset("jembe_manjanin", "Jembe: Manjanin (Mali)", Fraction(1, 3), (0, -12, -13),
+    Preset("jembe_manjanin", "Jembe: Manjanin (Mali)", F(1, 3), _proportions(27, 33, 40),
            "beat of three uneven pulses, short-medium-long (27 : 33 : 40); on triplet steps (8T)",
            "Polak 2010: jembe ensembles in Bamako, about 190 BPM"),
-    Preset("jembe_woloso", "Jembe: Woloso (Mali)", Fraction(1, 2), (0, 10),
+    Preset("jembe_woloso", "Jembe: Woloso (Mali)", F(1, 2), _proportions(58, 42),
            "long-short pairs (58 : 42) on a binary grid",
            "Polak 2010: second jembe part, range 53:47 to 58:42"),
 )
@@ -123,7 +155,9 @@ def _read_user(path) -> list[Preset]:
     out = []
     for x in data.get("presets", []) if isinstance(data, dict) else []:
         try:
-            p = Preset(str(x["name"]), str(x["label"]), Fraction(x["step"]), tuple(int(v) for v in x["values"]),
+            res = x.get("res", 64 if all(isinstance(v, int) for v in x["values"]) else None)  # (before: 1/64)
+            p = Preset(str(x["name"]), str(x["label"]), Fraction(x["step"]),
+                       tuple(Fraction(int(v), res) if res else Fraction(v) for v in x["values"]),
                        str(x.get("description") or ""), str(x.get("source") or "saved by you"), user=True)
             p.groove  # (checked: lengths, range)
             if p.name not in BY_NAME:
@@ -146,7 +180,7 @@ def _write_user(presets: list[Preset]) -> None:
 
     path = user_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = {"presets": [{"name": p.name, "label": p.label, "step": str(p.step), "values": list(p.values),
+    data = {"presets": [{"name": p.name, "label": p.label, "step": str(p.step), "values": [str(v) for v in p.values],
                          "description": p.description, "source": p.source} for p in presets]}
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
@@ -154,8 +188,8 @@ def _write_user(presets: list[Preset]) -> None:
 
 
 def save_user(label: str, groove: Groove, description: str = "") -> Preset:
-    """The groove as a preset of the user's, named `label` (one of the same name is replaced). Its values in 1/64
-    of its step. ValueError for a name a shipped preset has."""
+    """The groove as a preset of the user's, named `label` (one of the same name is replaced), exactly. ValueError
+    for a name a shipped preset has."""
     import re
 
     label = " ".join(str(label).split())
@@ -164,9 +198,9 @@ def save_user(label: str, groove: Groove, description: str = "") -> Preset:
     name = "user_" + (re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_") or "groove")
     if name in BY_NAME or any(p.label.lower() == label.lower() for p in PRESETS):
         raise ValueError(f"{label!r} is the name of a shipped preset")
-    values = tuple(round(v * 64 / groove.res) for v in groove.values)
+    values = tuple(groove.values)
     p = Preset(name, label, groove.step, values, description or ("swing: " if is_swing(groove) else "")
-               + " ".join(f"{v * 100 / 64:+.1f}%" for v in values), "saved by you", user=True)
+               + " ".join(f"{float(v) * 100:+.1f}%" for v in values), "saved by you", user=True)
     p.groove  # (checked)
     _write_user([*(x for x in user_presets() if x.name != name), p])
     return p
@@ -202,10 +236,10 @@ def fit(preset: Preset, step: Fraction) -> Groove | None:
         return None
     g = preset.groove
     n = len(g.values) * int(k)
-    values = [round(g.lag(i * step) / step * 64) for i in range(n)]
-    if any(not -32 <= v <= 31 for v in values) or not any(values):
+    values = [g.lag(i * step) / step for i in range(n)]
+    if any(not GROOVE_MIN <= v < GROOVE_MAX for v in values) or not any(values):
         return None
-    return Groove(values, step, 64, preset.name)
+    return Groove(values, step, preset.name)
 
 
 def compatible(preset: Preset, grids: dict[str, Fraction]) -> list[tuple[str, int]]:
@@ -230,6 +264,6 @@ def matching(groove: Groove | None) -> Preset | None:
         return None
     for p in all_presets():
         g = fit(p, groove.step)
-        if g is not None and g.res == groove.res and list(g.values) == list(groove.values):
+        if g is not None and list(g.values) == list(groove.values):
             return p
     return None

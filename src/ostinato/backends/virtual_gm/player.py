@@ -38,7 +38,7 @@ log = logging.getLogger("ostinato.virtual")
 
 NTRK = 4
 DRUM_TRACK = 3  # 0-based
-MAX_STEPS = 64
+from ...model import MAX_STEPS  # (Ostinato's: the player plays any sequence of Ostinato's)
 CHANNELS = (0, 1, 2, 9)  # the tracks' MIDI channels (9: General MIDI's drums)
 TEMPO_RANGE = (40.0, 240.0)
 LEVEL_0DB = 112  # level 0..127 in half dB steps, as SLOOP's; 0: off
@@ -840,7 +840,7 @@ def main(argv: list[str]) -> int:
     import os
 
     ap = argparse.ArgumentParser(prog="ostinato virtual-player")
-    ap.add_argument("project", type=Path)
+    ap.add_argument("project", type=Path, nargs="?")  # (none: it keeps nothing; the session gives it all)
     ap.add_argument("--output", default="auto")
     args = ap.parse_args(argv)
     logging.basicConfig(stream=sys.stderr, level=os.environ.get("OSTINATO_LOG", "INFO").upper(),

@@ -209,14 +209,14 @@ def test_states_routes(ui):
     _, r = c.json("GET", "/api/ui/states")
     assert r["states"][0]["name"] == "ui test" and r["loaded"] is None
     c.json("POST", "/api/ui/track/1/clear", {})
+    st, r = c.json("POST", "/api/ui/states/show", {"name": "ui test"})
+    assert st == 200 and any(x.startswith("track 1: notes differ") for x in r["compare"])
     st, r = c.json("POST", "/api/ui/states/load", {"name": "ui test"})
-    assert st == 200 and r["loaded"]["name"] == "ui test"
-    assert any(x.startswith("track 1: notes differ") for x in r["loaded"]["compare"])
-    st, r = c.json("POST", "/api/ui/states/apply", {"tracks": [1], "parts": ["notes"]})
-    assert st == 200 and "applied" in r["text"]
+    assert st == 200 and r["loaded"]["name"] == "ui test" and "before load" in r["lines"][0]
+    _, r = c.json("POST", "/api/ui/states/show", {"name": "ui test"})
+    assert r["compare"][0] == "track 1: as saved"
     _, r = c.json("GET", "/api/ui/states")
-    assert r["loaded"]["compare"][0] == "track 1: as saved"
-    assert {"ui test", "before apply"} <= {x["name"] for x in r["states"]}
+    assert {"ui test", "before load"} <= {x["name"] for x in r["states"]}
     st, r = c.json("POST", "/api/ui/states/load", {"name": "nope"})
     assert st == 400
     st, r = c.json("POST", "/api/ui/states/delete", {"name": "ui test"})
@@ -317,3 +317,21 @@ def test_tab_icon(ui):
     st, hd, body = c.req("GET", href)
     assert st == 200 and hd["content-type"] == "image/svg+xml" and body.startswith(b"<svg")
     assert Client(c.port).req("GET", href)[0] == 401
+
+
+def test_transfer_routes(ui):
+    """The Transfer tab: the device (here the simulated FM-1: it gives its edits back), the link, each track's fit;
+    send and take."""
+    c, _, _ = ui
+    st, r = c.json("GET", "/api/ui/transfer")
+    assert st == 200 and r["link"] == "on" and r["device"]["feedback"] and r["can_send"] and r["can_take"]
+    assert [t["track"] for t in r["tracks"]] == [1, 2, 3, 4] and all(t["fits"] is None for t in r["tracks"])
+    assert r["tracks"][0]["limits"]["max_steps"] == 64 and r["tracks"][0]["limits"]["offset_unit"] == 100 / 64
+    st, r = c.json("POST", "/api/ui/transfer/send", {})
+    assert st == 200 and "linked" in r["text"]
+    st, r = c.json("POST", "/api/ui/transfer/take", {})
+    assert st == 200 and "linked" in r["text"]
+    st, r = c.json("POST", "/api/ui/transfer/restore", {"name": "nothing"})
+    assert st == 400
+    _, s = c.json("GET", "/api/ui/state")
+    assert s["link"] == {"link": "on", "why": None}

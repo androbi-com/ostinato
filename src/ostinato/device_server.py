@@ -454,9 +454,9 @@ def build_mcp(manager_ref: dict):
 
     @mcp.tool()
     async def ostinato_disconnect() -> str:
-        """Release the device's MIDI ports, e.g. to use the device's own editor (for SLOOP its web editor). The last
-        read state stays available. Nothing reconnects by itself until ostinato_connect. While the virtual device
-        is used: close it (its patterns are kept) and look for a real device again."""
+        """Release the device's MIDI ports, e.g. to use the device's own editor. Ostinato's sequence stays as it is.
+        Nothing reconnects by itself until ostinato_connect. While the virtual device is used: close it and look for a
+        real device again."""
         return await run(manager_ref["m"].disconnect)
 
     @mcp.tool(annotations=ro)

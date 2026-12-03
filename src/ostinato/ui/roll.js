@@ -20,8 +20,18 @@ export function drawRoll(d, width) {
   // a drum row's label: the sound, the key's pad or slot name (a drum map), or that it is on no key
   const rowText = v => v.played === false ? `${v.name} (not played)` : v.label ? `${v.name} · ${v.label}` : v.name;
   const labelW = drums ? Math.max(96, ...d.voices.map(v => rowText(v).length * 6.6 + 10)) : 48;
-  // the steps fill the card (at least 12 px each: a long pattern scrolls sideways)
-  const cellW = Math.max(12, Math.floor(((width || 1000) - labelW - 4) / steps));
+  // the steps fill the card; a long pattern wraps into lines of whole bars (each a band with its labels)
+  const avail = Math.max(200, (width || 1000) - labelW - 4);
+  const MIN_CELL = 14;
+  let perLine = steps;
+  if (avail / steps < MIN_CELL) {
+    const most = Math.max(1, Math.floor(avail / (perBar * MIN_CELL)));  // (bars a line can hold)
+    const total = Math.ceil(steps / perBar);
+    const bars = Math.ceil(total / Math.ceil(total / most));  // (spread evenly over the lines: 12 bars, 6 + 6)
+    perLine = Math.min(steps, bars * perBar);
+  }
+  const cellW = Math.max(6, Math.floor(avail / perLine));
+  const lines = Math.ceil(steps / perLine);
   // the pitches that occur, with their names
   const named = Object.fromEntries(d.voices.map(v => [v.pitch, drums ? rowText(v) : v.name]));
   const silent = new Set(d.voices.filter(v => v.played === false).map(v => v.pitch));
@@ -36,64 +46,74 @@ export function drawRoll(d, width) {
     for (let p = hi; p >= lo; p--) rows.push(p);
   }
   const rowH = drums ? 20 : 13;
+  const bandH = rows.length * rowH + 18, GAP = 12;
   // the picture itself
-  const W = labelW + steps * cellW + 2, H = rows.length * rowH + 18;
+  const W = labelW + perLine * cellW + 2, H = lines * bandH + (lines - 1) * GAP;
   const svg = s("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
-    "aria-label": `Track ${d.track}: ${d.events.length} notes` });
+    "aria-label": `Track ${d.track}: ${d.events.length} notes` + (lines > 1 ? `, in ${lines} lines` : "") });
   const rowOf = Object.fromEntries(rows.map((p, i) => [p, i]));
   // the theme's colours (SVG attributes cannot use CSS variables)
   const css = getComputedStyle(document.documentElement);
   const col = n => css.getPropertyValue(n).trim();
-  // rows and labels
-  rows.forEach((p, i) => {
-    const y = 18 + i * rowH;
-    if (!drums && BLACK.includes(((p % 12) + 12) % 12))
-      svg.append(s("rect", { x: labelW, y, width: steps * cellW, height: rowH, fill: col("--black-key") }));
-    const label = drums ? (named[p] || String(p)) : (named[p] || (p % 12 === 0 ? NAMES[p % 12] + (Math.floor(p / 12) - 1) : ""));
-    if (label) svg.append(s("text", { x: labelW - 6, y: y + rowH * 0.72, "text-anchor": "end",
-      "font-size": drums ? 11 : 10, fill: named[p] && !silent.has(p) ? col("--ink") : col("--muted") },
-      document.createTextNode(label)));
-    svg.append(s("line", { x1: labelW, x2: labelW + steps * cellW, y1: y + rowH, y2: y + rowH, stroke: col("--grid") }));
-  });
-  // steps, beats, bars
-  for (let i = 0; i <= steps; i++) {
-    const x = labelW + i * cellW;
-    const bar = i % perBar === 0, beat = bar || (i % perBar) % perBeat === 0;
-    svg.append(s("line", { x1: x, x2: x, y1: 18, y2: H, stroke: bar ? col("--muted") : beat ? col("--beat") : col("--grid"),
-      "stroke-width": bar ? 1.2 : 1 }));
-    if (beat && i < steps) svg.append(s("text", { x: x + 3, y: 12, "font-size": 10, fill: col("--muted") },
-      document.createTextNode(String(i + 1))));
+  for (let L = 0; L < lines; L++) {
+    const top = L * (bandH + GAP), first = L * perLine, n = Math.min(perLine, steps - first);
+    // rows and labels
+    rows.forEach((p, i) => {
+      const y = top + 18 + i * rowH;
+      if (!drums && BLACK.includes(((p % 12) + 12) % 12))
+        svg.append(s("rect", { x: labelW, y, width: n * cellW, height: rowH, fill: col("--black-key") }));
+      const label = drums ? (named[p] || String(p)) : (named[p] || (p % 12 === 0 ? NAMES[p % 12] + (Math.floor(p / 12) - 1) : ""));
+      if (label) svg.append(s("text", { x: labelW - 6, y: y + rowH * 0.72, "text-anchor": "end",
+        "font-size": drums ? 11 : 10, fill: named[p] && !silent.has(p) ? col("--ink") : col("--muted") },
+        document.createTextNode(label)));
+      svg.append(s("line", { x1: labelW, x2: labelW + n * cellW, y1: y + rowH, y2: y + rowH, stroke: col("--grid") }));
+    });
+    // steps, beats, bars
+    for (let j = 0; j <= n; j++) {
+      const i = first + j, x = labelW + j * cellW;
+      const bar = i % perBar === 0, beat = bar || (i % perBar) % perBeat === 0;
+      svg.append(s("line", { x1: x, x2: x, y1: top + 18, y2: top + bandH, stroke: bar ? col("--muted") : beat ? col("--beat") : col("--grid"),
+        "stroke-width": bar ? 1.2 : 1 }));
+      if (beat && j < n) svg.append(s("text", { x: x + 3, y: top + 12, "font-size": 10, fill: col("--muted") },
+        document.createTextNode(String(i + 1))));
+    }
   }
-  // notes
+  // notes (a note across a line's end goes on in the next line)
   const fillCol = drums ? col("--drum") : col("--note");
   for (const e of d.events) {
     const st = e.step != null ? e.step : e.start / stepBeats;
     const len = drums ? 1 : Math.max(1, e.steps != null ? e.steps : e.length / stepBeats);
-    // a rectangle per note; accents outlined, muted ones dashed
+    // a rectangle per note and line; accents outlined, muted ones dashed
     for (const n of e.notes) {
       if (!(n.pitch in rowOf)) continue;
-      const x = labelW + st * cellW + 1.5, y = 18 + rowOf[n.pitch] * rowH + 1.5;
-      const w = Math.max(4, len * cellW - 3), hh = rowH - 3;
-      const g = s("g", {});
-      const r = s("rect", { x, y, width: w, height: hh, rx: 3,
-        fill: e.muted ? "none" : fillCol, "fill-opacity": LEVEL_OPACITY[n.level] || 0.88,
-        stroke: e.accent ? col("--accent") : e.muted ? fillCol : "none",
-        "stroke-width": e.accent ? 2 : 1, "stroke-dasharray": e.muted ? "3 2" : null });
-      g.append(r);
-      // ratchets: lines that split the note
-      for (let k = 1; k < (n.ratchet || 1); k++)
-        g.append(s("line", { x1: x + (w * k) / n.ratchet, x2: x + (w * k) / n.ratchet, y1: y + 2, y2: y + hh - 2,
-          stroke: col("--panel"), "stroke-width": 1.5 }));
-      // slides: a stroke at the note's end
-      if (e.slide) g.append(s("path", { d: `M${x + w - 6},${y + hh} L${x + w},${y + 1}`, stroke: col("--accent"),
-        "stroke-width": 1.6, fill: "none" }));
-      // the tooltip: everything known about the note
       const bits = [n.name, `step ${st + 1}`, !drums && len !== 1 ? `${len} steps` : null, n.level !== "normal" ? n.level : null,
         n.ratchet > 1 ? `×${n.ratchet}` : null, e.accent ? "accent" : null, e.slide ? "slide" : null, e.muted ? "muted" : null,
         n.velocity ? `vel ${n.velocity}` : null,
         ...Object.entries(e.extras || {}).map(([k, v]) => `${k} ${Array.isArray(v) ? v.join(", ") : v}`)];
-      g.append(s("title", {}, document.createTextNode(bits.filter(Boolean).join(" · "))));
-      svg.append(g);
+      let from = st;
+      const end = Math.min(steps, st + len);
+      while (from < end) {
+        const L = Math.floor(from / perLine), lineEnd = (L + 1) * perLine, to = Math.min(end, lineEnd);
+        const last = to >= end;
+        const x = labelW + (from - L * perLine) * cellW + 1.5, y = L * (bandH + GAP) + 18 + rowOf[n.pitch] * rowH + 1.5;
+        const w = Math.max(4, (to - from) * cellW - (last ? 3 : 1.5)), hh = rowH - 3;
+        const g = s("g", {});
+        g.append(s("rect", { x, y, width: w, height: hh, rx: 3,
+          fill: e.muted ? "none" : fillCol, "fill-opacity": LEVEL_OPACITY[n.level] || 0.88,
+          stroke: e.accent && from === st ? col("--accent") : e.muted ? fillCol : "none",
+          "stroke-width": e.accent ? 2 : 1, "stroke-dasharray": e.muted ? "3 2" : null }));
+        // ratchets: lines that split the note (on its first line)
+        if (from === st) for (let k = 1; k < (n.ratchet || 1); k++)
+          g.append(s("line", { x1: x + (w * k) / n.ratchet, x2: x + (w * k) / n.ratchet, y1: y + 2, y2: y + hh - 2,
+            stroke: col("--panel"), "stroke-width": 1.5 }));
+        // slides: a stroke at the note's end
+        if (e.slide && last) g.append(s("path", { d: `M${x + w - 6},${y + hh} L${x + w},${y + 1}`, stroke: col("--accent"),
+          "stroke-width": 1.6, fill: "none" }));
+        // the tooltip: everything known about the note
+        g.append(s("title", {}, document.createTextNode(bits.filter(Boolean).join(" · "))));
+        svg.append(g);
+        from = to;
+      }
     }
   }
   return svg;

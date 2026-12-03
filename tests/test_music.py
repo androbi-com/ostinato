@@ -119,3 +119,51 @@ def test_staff_in_another_thread():
     t.start()
     t.join(60)
     assert out["png"][0][:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_the_staff_shows_the_whole_sequence(monkeypatch):
+    """No bar limit: a 12-bar 6/8 sequence (72 steps of 1/8) is drawn whole, wrapped onto lines; several verovio
+    pages are stacked into one image."""
+    from fractions import Fraction as F
+
+    from ostinato.model import Event, Grid, Note, Sequence
+    from ostinato.music import meter as MT
+    from ostinato.music import notation as N
+
+    q = F(1, 2)
+    seq = Sequence("melodic", q * 72, [Event(i * q, q, [Note(62 + i % 5)]) for i in range(72)], Grid(q, 72, "1/8"),
+                   meter=MT.parse("6/8"))
+    sc, remarks = N.build_score([N.Part("T1", seq, None, None)], 90)
+    assert sc.ostinato_bars == 12 and not any("cut" in r for r in remarks)
+    assert N.build_score([N.Part("T1", seq, None, None)], 90, max_bars=4)[0].ostinato_bars == 4  # (a cap still works)
+    pages = ['<?xml version="1.0"?><svg width="100px" height="40px"><g/></svg>', '<svg width="120px" height="50px"><g/></svg>']
+    monkeypatch.setattr(N, "render_svg", lambda *a, **k: pages)
+    one = N.render_svg_one("<xml/>")
+    assert one.startswith('<svg xmlns="http://www.w3.org/2000/svg" width="120px" height="90px"')
+    assert '<svg y="0" width="100px"' in one and '<svg y="40" width="120px"' in one and "<?xml" not in one
+
+
+def test_a_piano_playing_more_than_a_line_gets_a_grand_staff():
+    """A keyboard with chords or both sides of middle C: two staves (treble from middle C up, bass below), braced, one
+    MusicXML part; a single line on a piano, or another instrument, keeps one staff."""
+    from fractions import Fraction as F
+
+    from ostinato.model import Event, Grid, Note, Sequence
+    from ostinato.music import notation as N
+
+    q = F(1, 2)
+    oom_pah = Sequence("chords", q * 8, [Event(0, 2 * q, [Note(38)]), Event(2 * q, 2 * q, [Note(62), Note(65), Note(69)]),
+                                         Event(4 * q, 2 * q, [Note(45)]), Event(6 * q, q, [Note(62), Note(65), Note(69)])],
+                       Grid(q, 8, "1/8"))
+    line = Sequence("melodic", q * 8, [Event(i * q, q, [Note(67 + i)]) for i in range(8)], Grid(q, 8, "1/8"))
+    piano = N.Part("T2 Acoustic Grand Piano", oom_pah, None, None, "Acoustic Grand Piano")
+    assert N.grand_staff(piano) and not N.grand_staff(N.Part("T1 Clarinet", oom_pah, None, None, "Clarinet"))
+    assert not N.grand_staff(N.Part("T2 Piano", line, None, None, "Acoustic Grand Piano"))  # (a single line, high)
+    sc, _ = N.build_score([piano], 72)
+    upper, lower = sc.parts
+    assert type(upper).__name__ == "PartStaff" and len(sc.getElementsByClass("StaffGroup")) == 1
+    up = {p.midi for n in upper.recurse().notes for p in n.pitches}
+    low = {p.midi for n in lower.recurse().notes for p in n.pitches}
+    assert up == {62, 65, 69} and low == {38, 45}
+    xml = N.to_musicxml(sc)
+    assert xml.count("<part ") == 1 and "<staves>2</staves>" in xml and "<clef number=\"2\">" in xml

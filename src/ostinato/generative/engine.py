@@ -1,7 +1,7 @@
 """Running generative algorithms on tracks: once on request, or driven by a control (generative mode).
 
 Device-independent: sequences are read and written through the session (ostinato.session), and controls come from the
-backend's control inputs (ostinato.backends.base.ControlInputs), e.g. SLOOP's knob or keys, later an external MIDI
+backend's control inputs (ostinato.backends.base.ControlInputs), e.g. a device's knob or keys, later an external MIDI
 controller. The gestures (generative/defaults/gesture.json):
 
 - encoder: a turn ends after `settle_ms` without movement. Clockwise: one run with intensity = increments /

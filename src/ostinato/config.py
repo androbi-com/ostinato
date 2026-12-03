@@ -3,7 +3,7 @@
     OSTINATO_CONFIG_DIR, else %APPDATA%\\ostinato (Windows) or ~/.config/ostinato
 
 Device-level files sit at the top (device.json, device.lock, tools.json); each backend has its own folder
-(e.g. fm1_sloop/knob.json); the algorithms' setups are in generators/.
+(<backend name>/: its settings, what was written into it); the algorithms' setups are in generators/.
 """
 from __future__ import annotations
 

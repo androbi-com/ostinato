@@ -1,17 +1,18 @@
-// The States tab: save the device, the saved states, apply a loaded one.
+// The Sequences tab: save Ostinato's sequence, the saved ones; loading one makes it Ostinato's sequence (the device
+// then plays it as far as it fits).
 import { api, toast } from "./api.js";
 import { $, h } from "./dom.js";
-import { act, isVirtual, state } from "./store.js";
+import { act } from "./store.js";
 
-// fetch the saved states and build the whole tab
+// fetch the saved sequences and build the whole tab
 export async function loadStates() {
   const box = $("#states");
   let r;
   try { r = await api("/api/ui/states"); } catch (e) { box.replaceChildren(h("div", { class: "notice", text: e.message })); return; }
-  // the form to save the device now
+  // the form to save Ostinato's sequence now
   const name = h("input", { type: "text", placeholder: "name, e.g. before gig", "aria-label": "Sequence name" });
   const note = h("input", { type: "text", placeholder: "note (optional)", "aria-label": "Note", class: "wide" });
-  const exact = h("input", { type: "checkbox", checked: !(state.value && isVirtual(state.value)) });
+  const exact = h("input", { type: "checkbox", checked: false });
   // save under this name (asks before replacing one)
   const save = async () => {
     const n = name.value.trim();
@@ -21,20 +22,31 @@ export async function loadStates() {
     if (res) loadStates();
   };
   const saveCard = h("div", { class: "card states-save" },
-    h("h3", { text: "Save the device now" }),
+    h("h3", { text: "Save Ostinato's sequence" }),
     h("div", { class: "row" }, name, note,
-      state.value && isVirtual(state.value) ? null : h("label", { class: "check", title: "Also keep the device's own copy of its project (put back byte for byte)" },
-        exact, " exact copy"),
+      r.exact ? h("label", { class: "check", title: "Also keep the device's own copy of its project (byte for byte)" },
+        exact, " with the device's exact copy") : null,
       h("button", { class: "primary", onclick: save }, "Save")));
-  // a saved state as a table row, with Load and Delete
+  const shown = h("div");
+  // a saved sequence as a table row, with Load, Show and Delete
   const row = x => h("tr", {},
     h("td", {}, h("strong", { text: x.name }), x.exact ? h("span", { class: "tag", text: "exact" }) : null),
     h("td", { text: x.saved_at || "" }),
     h("td", { class: "small", text: x.tracks.join(" · ") }),
     h("td", { text: x.note }),
     h("td", { class: "actions" },
-      h("button", { class: "small", onclick: async () => {
-        if (await act("/api/ui/states/load", { name: x.name }, "Load")) loadStates(); } }, "Load"),
+      h("button", { class: "small", title: "Make it Ostinato's sequence (what is there now is saved as \"before load\")",
+        onclick: async () => {
+          if (!confirm(`Load "${x.name}"? It replaces Ostinato's sequence (notes, sounds, mix, tempo, keys, grooves).\n`
+            + `What Ostinato has now is saved as "before load" first.`)) return;
+          const res = await act("/api/ui/states/load", { name: x.name }, "Load");
+          if (res) loadStates();
+        } }, "Load"),
+      h("button", { class: "small ghost", title: "What it holds, against Ostinato's sequence now (nothing is loaded)",
+        onclick: async () => {
+          try { showCard(shown, await api("/api/ui/states/show", "POST", { name: x.name })); }
+          catch (e) { toast(e.message, true); }
+        } }, "Show"),
       h("button", { class: "small ghost", onclick: async () => {
         if (confirm(`Delete the saved sequence "${x.name}"? This removes its file.`) &&
             await act("/api/ui/states/delete", { name: x.name }, "Delete")) loadStates(); } }, "Delete")));
@@ -44,45 +56,15 @@ export async function loadStates() {
         h("thead", {}, h("tr", {}, ...["Name", "Saved", "Tracks", "Note", ""].map(x => h("th", { text: x })))),
         h("tbody", {}, ...r.states.map(row)))
     : h("div", { class: "empty", text: `No saved sequences yet (they go to ${r.dir}).` });
-  box.replaceChildren(saveCard, h("h3", { text: "Saved sequences" }), list, loadedCard(r.loaded));
+  box.replaceChildren(saveCard, h("h3", { text: "Saved sequences" }), list, shown,
+    r.loaded ? h("p", { class: "hint", text: `Last loaded: ${r.loaded.name}` }) : h("div"));
 }
 
-// what each part brings back
-const PART_TITLES = { globals: "The tempo, the keys, and the grooves (both modes, your grooves, each track's push / lay back)" };
-
-// the sequence that was loaded: what it holds, how it differs from the device, applying it
-function loadedCard(L) {
-  if (!L) return h("div");
-  // what to apply: tracks and parts
-  const trackBoxes = L.tracks.map(t => h("input", { type: "checkbox", checked: true, value: t }));
-  const partBoxes = L.parts.map(p => h("input", { type: "checkbox", checked: true, value: p }));
-  const exact = h("input", { type: "checkbox", disabled: !L.exact });
-  // the exact copy is all or nothing: no choice of tracks and parts
-  exact.onchange = () => [...trackBoxes, ...partBoxes].forEach(b => (b.disabled = exact.checked));
-  // check the choice, ask, apply
-  const apply = async () => {
-    const tracks = trackBoxes.filter(b => b.checked).map(b => +b.value);
-    const parts = partBoxes.filter(b => b.checked).map(b => b.value);
-    if (!exact.checked && (!tracks.length || !parts.length)) { toast("Choose at least one track and one part", true); return; }
-    const what = exact.checked ? "the exact copy (every track, everything; the song must be stopped)"
-      : `track(s) ${tracks.join(", ")}: ${parts.join(", ")}`;
-    if (!confirm(`Put "${L.name}" onto the device: ${what}?\nWhat the device has now is saved as "before apply" first.`)) return;
-    if (await act("/api/ui/states/apply", exact.checked ? { exact: true } : { tracks, parts }, "Apply")) loadStates();
-  };
-  return h("div", { class: "card states-loaded" },
-    h("h3", { text: `Loaded: ${L.name}` }),
-    h("pre", { class: "summary", text: L.summary }),
-    L.compare ? h("div", {}, h("h4", { text: "Compared with the device now" }),
-      h("ul", { class: "compare" }, ...L.compare.map(x => h("li", { class: x.endsWith("as saved") ? "same" : "diff", text: x }))))
-      : null,
-    h("div", { class: "row" }, h("span", { class: "mix-label", text: "Tracks" }),
-      ...trackBoxes.map(b => h("label", { class: "check" }, b, ` ${b.value}`))),
-    h("div", { class: "row" }, h("span", { class: "mix-label", text: "Parts" }),
-      ...partBoxes.map(b => h("label", { class: "check", title: PART_TITLES[b.value] || "" }, b,
-        ` ${b.value === "globals" ? "globals (tempo, keys, grooves)" : b.value}`))),
-    h("div", { class: "row" },
-      h("label", { class: "check", title: L.exact ? "Put back the device's own copy, byte for byte" : "This sequence has no exact copy" },
-        exact, " exact copy instead"),
-      h("button", { class: "primary", onclick: apply }, "Apply to the device")));
+// a saved sequence: what it holds, and how it differs from Ostinato's sequence now
+function showCard(box, x) {
+  box.replaceChildren(h("div", { class: "card states-loaded" },
+    h("h3", { text: x.name }),
+    h("pre", { class: "summary", text: x.summary }),
+    h("h4", { text: "Compared with Ostinato's sequence now" }),
+    h("ul", { class: "compare" }, ...x.compare.map(c => h("li", { class: c.endsWith("as saved") ? "same" : "diff", text: c })))));
 }
-

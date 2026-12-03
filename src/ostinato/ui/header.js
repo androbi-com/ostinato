@@ -26,7 +26,9 @@ export function Header() {
   const dot = serverError.value || !st ? "" : connected ? "on" : released(st) ? "wait" : "";
   return html`
     <div class="brand"><span class="mark" aria-hidden="true">𝄆</span> Ostinato</div>
-    <div class="device"><span class="dot ${dot}"></span><span>${deviceText(st)}</span></div>
+    <div class="device"><span class="dot ${dot}"></span><span>${deviceText(st)}</span>
+      ${st && st.link && st.link.link === "waits" && html`<span class="tag warn link-tag" title=${st.link.why || ""}
+        onClick=${() => document.querySelector('.tabs button[data-tab="transfer"]').click()}>not linked</span>`}</div>
     <div class="top-actions">
       <!-- play / stop -->
       ${st && st.playing != null && html`

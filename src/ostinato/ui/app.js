@@ -12,6 +12,7 @@ import { Header } from "./header.js";
 import { html } from "./html.js";
 import { loadSetups } from "./settings.js";
 import { loadStates } from "./states.js";
+import { loadTransfer, refreshTransfer } from "./transfer.js";
 import { poll, state } from "./store.js";
 import { Tracks } from "./tracks.js";
 
@@ -32,8 +33,10 @@ document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click
   const device = state.value ? state.value.status.backend || "none" : "unknown";
   if (b.dataset.tab === "settings" && setupsShown !== device) { setupsShown = device; loadSetups(); }
   if (b.dataset.tab === "states") loadStates();
+  if (b.dataset.tab === "transfer") loadTransfer();
 }));
 
 // start, then keep asking
 poll(true);
 setInterval(poll, 900);
+setInterval(refreshTransfer, 3000);  // (the Transfer tab, while shown: the link may change)

@@ -34,7 +34,7 @@ def test_read_steps_as_events(sloop):
     assert seq.kind == "melodic" and seq.grid.steps == 16 and seq.grid.step == Fraction(1, 4) and seq.length == 4
     first = seq.events[0]
     assert first.start == 0 and first.notes[0].pitch == 45 and first.accent  # A2, accent (the mock's bassline)
-    assert all(e.extras["step"] == int(e.start * 4) + 1 for e in seq.events)
+    assert all(set(e.extras) <= {b.name} for e in seq.events)  # (the FM-1's own data: filed under its name)
     drums = b.reader.read(4)
     assert drums.kind == "drums"
     kick_and_hat = drums.events[0]

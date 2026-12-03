@@ -30,6 +30,9 @@ function setRange(v) {
 
 // 6 -> "+9.4%"
 const pct = v => (v === 0 ? "0%" : `${v > 0 ? "+" : "−"}${+(Math.abs(v) * 100 / RES).toFixed(1)}%`);
+// a step's exact percent where known (-10.4 -> "−10.4%"), else its slider value's
+const pctExact = (p, v) => (p == null ? pct(v) : Math.abs(p) < 0.005 ? "0%"
+  : `${p > 0 ? "+" : "−"}${+Math.abs(p).toFixed(2)}%`);
 // a timing's colour, p in % of a step: green on time, through yellow to deep red at -50% (early, hot), through cyan
 // to deep blue at +50% (late, cold)
 export function timeColor(p) {
@@ -273,9 +276,13 @@ function GrooveEditor({ st, gs }) {
   const lo = -reach, hi = Math.min(reach, RES / 2 - 1);
   const divisors = Array.from({ length: Math.min(steps, 64) }, (_, i) => i + 1).filter(k => k >= 2 && steps % k === 0);
 
+  // the exact value of a step that was not moved here (Ostinato keeps grooves exactly; the sliders are a 1/64 grid)
+  const exact = g && g.percents ? g.percents : null;
+  const exactAt = (i, v) => (exact && server.length && v === server[i % server.length] ? exact[i % server.length] : null);
   const send = async next => {
     draft.value = next;
-    await act("/api/ui/groove", { values: next, res: RES, ...T }, "Groove");
+    const percents = next.map((v, i) => exactAt(i, v) ?? (v * 100) / RES);
+    await act("/api/ui/groove", { percents, ...T }, "Groove");
     if (draft.value === next) draft.value = null;  // (the device's answer is shown from now on)
   };
   const setStep = (i, v) => send(values.map((x, k) => (k === i ? v : x)));
@@ -380,7 +387,7 @@ function GrooveEditor({ st, gs }) {
         ${values.map((v, i) => html`
           <div key=${i} class="groove-step ${i % perBeat === 0 ? "beat" : ""} ${notes.has(i) ? "has" : ""}">
             <span class="groove-pct" style=${v ? `color:${stepColor(v)}` : ""} title=${editable ? "Double-click: 0" : ""}
-              onDblClick=${() => editable && v !== 0 && setStep(i, 0)}>${pct(v)}</span>
+              onDblClick=${() => editable && v !== 0 && setStep(i, 0)}>${pctExact(exactAt(i, v), v)}</span>
             <input type="range" min=${lo} max=${hi} step="1" value=${Math.max(lo, Math.min(hi, v))} disabled=${!editable}
               style=${`accent-color:${stepColor(v)}`}
               aria-label=${`Groove step ${i + 1}: ${pct(v)}`}
