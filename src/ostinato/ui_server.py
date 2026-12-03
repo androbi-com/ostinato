@@ -166,8 +166,9 @@ def _seq_json(session, track: int) -> dict:
 def _setup_classes(manager) -> list:
     from . import generative as G
     from .generative.engine import GestureSetup
+    from .settings import Settings
 
-    out = [G.REGISTRY[n] for n in G.names()] + [GestureSetup]
+    out = [Settings] + [G.REGISTRY[n] for n in G.names()] + [GestureSetup]
     if manager.backend is not None:
         out += manager.backend.setups()
     return out
@@ -797,9 +798,9 @@ def register(mcp, manager) -> None:
             for cls in _setup_classes(manager):
                 d = cls.describe()
                 d["id"] = _setup_id(cls)
-                d["title"] = {"generators:gesture": "Gestures (generative mode)",
+                d["title"] = {":settings": "Ostinato", "generators:gesture": "Gestures (generative mode)",
                               "virtual_gm:device": "Virtual device"}.get(d["id"], cls.name.replace("_", " "))
-                d["group"] = ("Algorithms" if d["id"].startswith("generators:") and d["id"] != "generators:gesture"
+                d["group"] = ("General" if d["id"] == ":settings" else "Algorithms" if d["id"].startswith("generators:") and d["id"] != "generators:gesture"
                               else "Generative mode" if d["id"] == "generators:gesture" else "Device")
                 out.append(d)
             return out

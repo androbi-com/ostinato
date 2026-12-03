@@ -164,11 +164,15 @@ uv run --directory C:\path\to\ostinato ostinato-device
 | `ostinato-device --no-auto-virtual` | Never the virtual device by itself when no device is found (or `OSTINATO_AUTO_VIRTUAL=0`) |
 | `ostinato-device --simulate [sloop]` | A simulated FM-1 with SLOOP (no hardware, silent; or `OSTINATO_SIMULATE`) |
 
-Other environment variables: `OSTINATO_CONFIG_DIR` (the setup folder, default `%APPDATA%\ostinato`, elsewhere
-`~/.config/ostinato`), `OSTINATO_LOG` (log level), and for SLOOP `SLOOP_SELECT_FOR_DESC` (`1`, default: may select
-another track for a moment to read its engine's parameter names).
+Settings: `settings.json` in the setup folder (the page's Settings tab, group General): the staffs' names
+(`staff_names`), the HTTP port, the MIDI port, `start_virtual`, `auto_virtual`, the log level and for SLOOP
+`sloop_select_for_desc` (may select another track for a moment to read its engine's parameter names). Each can also be
+set by an environment variable, which wins over the file (a command-line option wins over both): `OSTINATO_STAFF_NAMES`,
+`OSTINATO_HTTP_PORT`, `OSTINATO_MIDI_PORT`, `OSTINATO_VIRTUAL`, `OSTINATO_AUTO_VIRTUAL`, `OSTINATO_LOG`,
+`SLOOP_SELECT_FOR_DESC`. Only environment variables: `OSTINATO_CONFIG_DIR` (the setup folder, default
+`%APPDATA%\ostinato`, elsewhere `~/.config/ostinato`) and `OSTINATO_SIMULATE`.
 
-The setup folder holds `device.json` / `device.lock` (while the device server runs), `tools.json` (its last tool
+The setup folder holds `settings.json` (the settings above), `device.json` / `device.lock` (while the device server runs), `tools.json` (its last tool
 list), `signatures.json` (fixed time signatures), `keys.json` (the keys), `generators\` (the algorithms' setups and `gesture.json`), `states\` (saved states) and one folder per backend
 (`fm1_sloop\knob.json`; `virtual_gm\device.json`: its output and key, `virtual_gm\project.json`: its patterns).
 

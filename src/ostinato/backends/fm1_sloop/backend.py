@@ -642,12 +642,12 @@ parameter locks are shown as its own data; the device keeps them (Ostinato does 
         return SimFM1
 
     def start(self, port_hint: str | None, transport_factory: Callable[[], Transport] | None = None) -> None:
-        from ...config import env_flag
+        from ... import settings as S
         from .device import SloopDevice
         from .state import DeviceState
 
         self.dev = SloopDevice(DeviceState(), port_hint=port_hint, transport_factory=transport_factory,
-                               select_for_desc=env_flag("SLOOP_SELECT_FOR_DESC", True))
+                               select_for_desc=S.get("sloop_select_for_desc"))
         self.controls.attach()
 
         def boot():

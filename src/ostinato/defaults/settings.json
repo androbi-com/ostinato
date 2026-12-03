@@ -1,0 +1,22 @@
+{
+  "_doc": "Ostinato's own settings. An environment variable (named with each setting) or a command-line option of ostinato-device wins over this file. Keys starting with _ are comments.",
+  "staff_names": false,
+  "_staff_names": "Write each staff's name (the track and its instrument) at its start. Used at once. (OSTINATO_STAFF_NAMES)",
+  "http_port": 5317,
+  "_http_port": "The device server's HTTP port, on this computer only. From the next start of the device server. (OSTINATO_HTTP_PORT, --port)",
+  "midi_port": "",
+  "_midi_port": "Only MIDI ports whose name contains this (e.g. FM-1); empty: find the device by itself. From the next start of the device server. (OSTINATO_MIDI_PORT, --midi-port)",
+  "start_virtual": false,
+  "_start_virtual": "Start with the virtual device at once, even with a device plugged in. From the next start of the device server. (OSTINATO_VIRTUAL, --virtual)",
+  "auto_virtual": true,
+  "_auto_virtual": "Use the virtual device by itself when no device is found; off: wait for a device. From the next start of the device server. (OSTINATO_AUTO_VIRTUAL, --no-auto-virtual)",
+  "log_level": "INFO",
+  "_log_level": "How much the device server writes to its log. From the next start of the device server. (OSTINATO_LOG)",
+  "sloop_select_for_desc": true,
+  "_sloop_select_for_desc": "FM-1 with SLOOP: may select another track for a moment to read its engine's parameter names. From the next connection to the device. (SLOOP_SELECT_FOR_DESC)",
+  "_ui": {
+    "choices": {
+      "log_level": ["DEBUG", "INFO", "WARNING", "ERROR"]
+    }
+  }
+}

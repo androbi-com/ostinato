@@ -23,9 +23,11 @@ end); Host and Origin must be this computer's, so web pages cannot reach it. The
 `tools.json` there, for the `ostinato-mcp` shim to show while the device server is not running. One device server at a
 time: a second start says where the first one runs.
 
-Environment: OSTINATO_HTTP_PORT, OSTINATO_MIDI_PORT (a substring of the device's MIDI port name), OSTINATO_SIMULATE (a backend name),
-OSTINATO_VIRTUAL (1: as --virtual), OSTINATO_AUTO_VIRTUAL (0: as --no-auto-virtual), OSTINATO_CONFIG_DIR, OSTINATO_LOG,
-OSTINATO_STAFF_NAMES (1: write the track and instrument name at the start of each staff).
+Settings: `settings.json` in the setup folder (ostinato.settings; the page's Settings tab), each also an environment
+variable that wins over the file: OSTINATO_HTTP_PORT, OSTINATO_MIDI_PORT (a substring of the device's MIDI port name),
+OSTINATO_VIRTUAL (1: as --virtual), OSTINATO_AUTO_VIRTUAL (0: as --no-auto-virtual), OSTINATO_LOG,
+OSTINATO_STAFF_NAMES, SLOOP_SELECT_FOR_DESC. Only in the environment: OSTINATO_SIMULATE (a backend name),
+OSTINATO_CONFIG_DIR.
 """
 from __future__ import annotations
 
@@ -44,7 +46,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import __version__
-from .config import config_dir, env_flag
+from .config import config_dir
 
 log = logging.getLogger("ostinato.device")
 
@@ -672,21 +674,22 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="ostinato-device", description="The ostinato device server: the one process that talks "
                                                                  "to the device.")
     ap.add_argument("command", nargs="?", default="run", choices=["run", "stop", "status", "ui"])
-    ap.add_argument("--port", type=int, default=int(os.environ.get("OSTINATO_HTTP_PORT", DEFAULT_PORT)),
-                    help="the HTTP port (default 5317)")
-    ap.add_argument("--midi-port", default=os.environ.get("OSTINATO_MIDI_PORT") or None,
+    from . import settings as S
+
+    ap.add_argument("--port", type=int, default=S.get("http_port"), help="the HTTP port (default 5317)")
+    ap.add_argument("--midi-port", default=S.get("midi_port") or None,
                     help="a substring of the device's MIDI port name (default: auto-detect)")
     ap.add_argument("--simulate", nargs="?", const="sloop", default=os.environ.get("OSTINATO_SIMULATE") or None,
                     metavar="BACKEND", help="a simulated device of that backend (default sloop)")
-    ap.add_argument("--virtual", action="store_true", default=env_flag("OSTINATO_VIRTUAL", False),
+    ap.add_argument("--virtual", action="store_true", default=S.get("start_virtual"),
                     help="start with the virtual device (no hardware; General MIDI sounds)")
     ap.add_argument("--no-auto-virtual", dest="auto_virtual", action="store_false",
-                    default=env_flag("OSTINATO_AUTO_VIRTUAL", True),
+                    default=S.get("auto_virtual"),
                     help="never use the virtual device by itself when no device is found (only when asked for)")
     ap.add_argument("--if-mine", action="store_true",
                     help="stop: only a device server that is this program (e.g. the installed one)")
     args = ap.parse_args(argv)
-    logging.basicConfig(stream=sys.stderr, level=os.environ.get("OSTINATO_LOG", "INFO").upper(),
+    logging.basicConfig(stream=sys.stderr, level=S.get("log_level"),
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
     if args.command == "stop":
         sys.exit(stop(args.if_mine))

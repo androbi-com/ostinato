@@ -332,10 +332,10 @@ def _score_meters(parts: list[Part]) -> tuple[list[Meter], Meter | None]:
 
 
 def staff_names() -> bool:
-    """Write each staff's name (the track and its instrument) at its start? OSTINATO_STAFF_NAMES=1; off by default."""
-    from ..config import env_flag
+    """Write each staff's name (the track and its instrument) at its start? (ostinato.settings; off by default)"""
+    from .. import settings as S
 
-    return env_flag("OSTINATO_STAFF_NAMES", False)
+    return S.get("staff_names")
 
 
 def build_score(parts: list[Part], tempo: float | None = None, max_bars: int | None = None,

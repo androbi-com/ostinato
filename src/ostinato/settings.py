@@ -1,0 +1,70 @@
+"""Ostinato's own settings: `settings.json` in the setup folder (ostinato.config), a form in the page's Settings tab.
+
+Each setting may also come from an environment variable, which wins over the file (and a command-line option of
+ostinato-device over both). Not here: OSTINATO_CONFIG_DIR (it says where this file is), OSTINATO_SIMULATE (for
+testing), and the ostinato-mcp shim's own OSTINATO_LOG (another program, started by Claude).
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from .config import env_flag
+from .setup import Setup
+
+# setting -> the environment variable that wins over it
+ENV = {
+    "staff_names": "OSTINATO_STAFF_NAMES",
+    "http_port": "OSTINATO_HTTP_PORT",
+    "midi_port": "OSTINATO_MIDI_PORT",
+    "start_virtual": "OSTINATO_VIRTUAL",
+    "auto_virtual": "OSTINATO_AUTO_VIRTUAL",
+    "log_level": "OSTINATO_LOG",
+    "sloop_select_for_desc": "SLOOP_SELECT_FOR_DESC",
+}
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+
+
+class Settings(Setup):
+    name = "settings"
+    folder = ""  # (at the top of the setup folder)
+    defaults_dir = Path(__file__).resolve().parent / "defaults"
+
+    @classmethod
+    def check(cls, cfg: dict, notes: list[str]) -> dict:
+        d = cls.defaults()
+        if not isinstance(cfg["http_port"], int) or not 1024 <= cfg["http_port"] <= 65535:
+            notes.append(f"http_port: a port is 1024-65535; using {d['http_port']}")
+            cfg["http_port"] = d["http_port"]
+        cfg["midi_port"] = cfg["midi_port"].strip()
+        cfg["log_level"] = cfg["log_level"].strip().upper()
+        if cfg["log_level"] not in LOG_LEVELS:
+            notes.append(f"log_level: one of {', '.join(LOG_LEVELS)}; using {d['log_level']}")
+            cfg["log_level"] = d["log_level"]
+        return cfg
+
+    @classmethod
+    def describe(cls) -> dict:
+        d = super().describe()
+        for k, var in ENV.items():
+            if os.environ.get(var) is not None:
+                d["notes"].append(f"{k}: {var}={os.environ[var]} is set and wins over this")
+        return d
+
+
+def get(key: str) -> Any:
+    """A setting in force: its environment variable if set, else the user's file, else the default."""
+    values = Settings.load_config().values
+    value = values[key]
+    var = ENV.get(key)
+    if var and os.environ.get(var) is not None:
+        if isinstance(value, bool):
+            return env_flag(var, value)
+        if isinstance(value, int):
+            try:
+                return int(os.environ[var])
+            except ValueError:
+                return value
+        return os.environ[var].strip() if key != "log_level" else os.environ[var].strip().upper()
+    return value

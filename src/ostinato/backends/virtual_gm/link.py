@@ -5,6 +5,7 @@ import itertools
 import json
 import logging
 import queue
+import os
 import subprocess
 import sys
 import threading
@@ -40,8 +41,11 @@ class PlayerLink:
         self.ended = False
         kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {"start_new_session": True}
         args = [str(project)] if project is not None else []
+        from ... import settings as S
+
+        env = {**os.environ, "OSTINATO_LOG": S.get("log_level")}  # (the device server's log level)
         self.proc = subprocess.Popen([*player_command(), *args, "--output", output], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, text=True, encoding="utf-8", **kw)
+                                     stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env, **kw)
         self._reader = threading.Thread(target=self._read, name="virtual-link", daemon=True)
         self._reader.start()
 
