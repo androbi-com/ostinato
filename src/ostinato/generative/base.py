@@ -11,7 +11,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Mapping
 
 from ..model import Key, Sequence
 from ..music import scales as SC
@@ -36,6 +36,7 @@ class GenContext:
     intensity: int = 1  # how hard the user asked (1 = one ordinary run; a longer knob turn gives more)
     max_notes: int = 16  # notes the track can start together (the device's limit)
     max_steps: int | None = None  # steps a pattern can have (the device's limit; None: any number)
+    tracks: Mapping[int, Sequence] = field(default_factory=dict)  # the other tracks' patterns (copies, read when asked)
 
 
 @dataclass

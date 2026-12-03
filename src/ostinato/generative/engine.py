@@ -17,6 +17,7 @@ import queue
 import random
 import threading
 import time
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 
 from . import get
@@ -42,6 +43,28 @@ class GestureSetup(Setup):
             notes.append("left: not undo / vary, using undo")
             cfg["left"] = "undo"
         return cfg
+
+
+class OtherTracks(Mapping):
+    """A run's view of the other tracks' patterns: read (a copy, with its time signature) when an algorithm asks for
+    one, once per run."""
+
+    def __init__(self, session, track: int):
+        self._s, self._numbers = session, [t.track for t in session.tracks() if t.track != track]
+        self._read: dict[int, Sequence] = {}
+
+    def __getitem__(self, track: int) -> Sequence:
+        if track not in self._numbers:
+            raise KeyError(track)
+        if track not in self._read:
+            self._read[track] = self._s.read(track)
+        return self._read[track]
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(self._numbers)
+
+    def __len__(self) -> int:
+        return len(self._numbers)
 
 
 @dataclass
@@ -99,7 +122,7 @@ class GenerativeEngine:
         seed = conf.values.get("seed")
         ctx = GenContext(track, work, s.key(track), s.all_keys(),
                          random.Random(seed) if seed is not None else random.Random(), max(1, intensity),
-                         lim.max_notes, lim.max_steps)
+                         lim.max_notes, lim.max_steps, OtherTracks(s, track))
         return seq, ctx
 
     def preview(self, track: int, algorithm: str, override: dict | None = None) -> dict:
