@@ -24,7 +24,8 @@ end); Host and Origin must be this computer's, so web pages cannot reach it. The
 time: a second start says where the first one runs.
 
 Environment: OSTINATO_HTTP_PORT, OSTINATO_MIDI_PORT (a substring of the device's MIDI port name), OSTINATO_SIMULATE (a backend name),
-OSTINATO_VIRTUAL (1: as --virtual), OSTINATO_AUTO_VIRTUAL (0: as --no-auto-virtual), OSTINATO_CONFIG_DIR, OSTINATO_LOG.
+OSTINATO_VIRTUAL (1: as --virtual), OSTINATO_AUTO_VIRTUAL (0: as --no-auto-virtual), OSTINATO_CONFIG_DIR, OSTINATO_LOG,
+OSTINATO_STAFF_NAMES (1: write the track and instrument name at the start of each staff).
 """
 from __future__ import annotations
 

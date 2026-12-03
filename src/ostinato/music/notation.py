@@ -331,9 +331,20 @@ def _score_meters(parts: list[Part]) -> tuple[list[Meter], Meter | None]:
     return [m if m.bar == best.bar else best for m in own], best
 
 
-def build_score(parts: list[Part], tempo: float | None = None, max_bars: int | None = None):
+def staff_names() -> bool:
+    """Write each staff's name (the track and its instrument) at its start? OSTINATO_STAFF_NAMES=1; off by default."""
+    from ..config import env_flag
+
+    return env_flag("OSTINATO_STAFF_NAMES", False)
+
+
+def build_score(parts: list[Part], tempo: float | None = None, max_bars: int | None = None,
+                names: bool | None = None):
     """-> (music21 Score, remarks for the caption); score.ostinato_bars = the number of bars. max_bars: cut after so
-    many bars (None: the whole sequence; it wraps onto as many lines as it needs)."""
+    many bars (None: the whole sequence; it wraps onto as many lines as it needs). names: write the part names at
+    the staves' start (None: staff_names())."""
+    if names is None:
+        names = staff_names()
     with LOCK:
         from music21 import metadata, stream
 
@@ -354,9 +365,14 @@ def build_score(parts: list[Part], tempo: float | None = None, max_bars: int | N
                 lower = _finish(_melodic_part(_hand(p, False), total, "bass"), total, mt)
                 score.insert(0, upper)
                 score.insert(0, lower)
-                score.insert(0, layout.StaffGroup([upper, lower], name=p.title, symbol="brace", barTogether=True))
+                if not names:
+                    upper.partName = lower.partName = None
+                score.insert(0, layout.StaffGroup([upper, lower], name=p.title if names else None, symbol="brace",
+                                                  barTogether=True))
                 continue
             part = _drum_part(p, total, mt) if p.seq.kind == "drums" else _finish(_melodic_part(p, total), total, mt)
+            if not names:
+                part.partName = None
             score.insert(0, part)
         sigs = ", ".join(dict.fromkeys(str(m) for m in meters)) or "4/4"
         quarters = " (quarter notes)" if any(m.unit != 4 for m in meters) else ""
