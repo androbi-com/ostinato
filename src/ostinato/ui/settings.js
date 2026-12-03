@@ -1,7 +1,7 @@
 // The Settings tab: a form for every setup, generated from the defaults files and their _ui hints.
 import { api, toast } from "./api.js";
 import { $, h } from "./dom.js";
-import { NOTE_NAMES, clone, fields } from "./form.js";
+import { NOTE_NAMES, clone, fields, showIf } from "./form.js";
 
 // fetch the setups and show them in their groups
 export async function loadSetups() {
@@ -42,6 +42,7 @@ function setupCard(su) {
         h("button", { class: "ghost", onclick: reset, title: "Remove your file: the defaults again" }, "Reset to defaults"),
         h("span", { class: "path", text: su.path }),
         h("div", { class: "notes", text: notes && notes.length ? notes.join(" · ") : "" })));
+    showIf(body, draft, ui);
   };
   const status = text => { details.querySelector(".src").textContent = text; };
   // send the draft; the server checks it and says what it changed (the form is drawn again only then)
@@ -70,7 +71,7 @@ function setupCard(su) {
   const later = ms => { clearTimeout(timer); timer = setTimeout(save, ms); };
   // any change in the form: typing waits for a pause, a choice is saved at once
   body.addEventListener("input", e => { if (e.target.matches("input[type=text], input[type=number]")) later(700); });
-  body.addEventListener("change", () => later(150));
+  body.addEventListener("change", () => { showIf(body, draft, ui); later(150); });
   body.addEventListener("click", e => { if (e.target.closest(".field button")) later(150); });
   // remove the user's file: back to the defaults
   const reset = async () => {

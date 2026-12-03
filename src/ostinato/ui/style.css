@@ -382,3 +382,8 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
 .gen-fields .field { display: flex; flex-direction: column; gap: 3px; padding: 0; border: 0; }
 .gen-fields .field > label { padding: 0; font-size: 12px; color: var(--muted); font-weight: 500; text-transform: capitalize; }
 .gen-foot { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+.field[hidden] { display: none; }
+.gen-plan { margin-top: 10px; color: var(--muted); font-size: 13px; }
+.gen-plan.misfit { color: var(--warn); }
+.gen-plan.error { color: var(--accent); }
+.gen-lengths { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }

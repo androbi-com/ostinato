@@ -323,12 +323,12 @@ def test_algorithm_options_before_a_run(ui):
     c, _, _ = ui
     _, s = c.json("GET", "/api/ui/state")
     cp = next(a for a in s["algorithms"] if a["name"] == "chord_progression")
-    assert cp["asks"][:3] == ["progression", "chord_length", "voicing"]
+    assert cp["asks"][:4] == ["progression", "custom", "chord_length", "voicing"]
     assert next(a for a in s["algorithms"] if a["name"] == "melodic_swapper")["asks"] == []
     # one setup, for the options form: its schema (the choices of progression: the names in its table) and values
     st, su = c.json("GET", "/api/ui/setups/generators:chord_progression")
     assert st == 200 and su["id"] == "generators:chord_progression" and su["values"]["progression"] == "ii-V7-I"
-    assert su["schema"]["_ui"]["choices"]["progression"] == ["@progressions"] and "I-IV-V-I" in su["values"]["progressions"]
+    assert su["schema"]["_ui"]["choices"]["progression"] == ["@progressions", "custom"] and "I-IV-V-I" in su["values"]["progressions"]
     assert c.json("GET", "/api/ui/setups/generators:nothing")[0] == 404
     # a run with the options chosen (the setup itself unchanged)
     st, r = c.json("POST", "/api/ui/track/1/generate", {"algorithm": "chord_progression", "options": {
@@ -337,6 +337,24 @@ def test_algorithm_options_before_a_run(ui):
     _, t = c.json("GET", "/api/ui/track/1")
     assert [e["start"] for e in t["events"]][:4] == [0, 1, 2, 3] and all(len(e["notes"]) <= 4 for e in t["events"])
     assert c.json("GET", "/api/ui/setups/generators:chord_progression")[1]["values"]["voicing"] == "triad"
+    assert cp["asks"][1] == "custom" and su["schema"]["_ui"]["show_if"] == {"custom": {"progression": "custom"}}
+    # the plan before a run: does the pattern suit the progression, and which lengths would
+    st, p = c.json("POST", "/api/ui/track/1/preview", {"algorithm": "chord_progression",
+                                                        "options": {"progression": "I-IV-V-I", "chord_length": "half"}})
+    assert st == 200 and p["fits"] is False and [x["steps"] for x in p["lengths"]] == [32]
+    st, p = c.json("POST", "/api/ui/track/1/preview", {"algorithm": "chord_progression",
+                                                        "options": {"progression": "custom", "custom": "I Z"}})
+    assert st == 200 and "not a chord" in p["error"]
+    st, p = c.json("POST", "/api/ui/track/1/preview", {"algorithm": "melodic_swapper"})
+    assert st == 200 and "fits" not in p  # (no plan)
+    # generate at the length offered: one write, one undo
+    st, r = c.json("POST", "/api/ui/track/1/generate", {"algorithm": "chord_progression", "steps": 32, "options": {
+        "progression": "I-IV-V-I", "chord_length": "half"}})
+    assert st == 200 and "length 32 steps (was 16)" in r["text"]
+    assert c.json("GET", "/api/ui/track/1")[1]["grid"]["steps"] == 32
+    c.json("POST", "/api/ui/track/1/undo", {})
+    assert c.json("GET", "/api/ui/track/1")[1]["grid"]["steps"] == 16
+    assert c.json("POST", "/api/ui/track/1/generate", {"algorithm": "chord_progression", "steps": 999})[0] == 400
 
 
 def test_length_and_signature(ui):

@@ -35,6 +35,7 @@ class GenContext:
     rng: random.Random = field(default_factory=random.Random)
     intensity: int = 1  # how hard the user asked (1 = one ordinary run; a longer knob turn gives more)
     max_notes: int = 16  # notes the track can start together (the device's limit)
+    max_steps: int | None = None  # steps a pattern can have (the device's limit; None: any number)
 
 
 @dataclass
@@ -59,6 +60,61 @@ class Generator(Setup):
 
     def apply(self, ctx: GenContext) -> GenResult:
         raise NotImplementedError
+
+    def plan(self, ctx: GenContext) -> dict | None:
+        """Before a run, for the options form: {"text": what a run would do, "fits": whether the pattern suits it,
+        "lengths": [{"steps", "text"}] the pattern lengths that would}, or {"error": why it cannot run}; None: nothing
+        to say. The sequence is not changed."""
+        return None
+
+
+def table_choice(cfg: dict, key: str, table: str, custom: str = "custom") -> tuple[str, str]:
+    """A setting that names an entry of a table, or "custom" for the text the user writes in the setting `custom`
+    (the form shows that one only then: _ui "show_if"). -> (the name, the text). A name not in the table is taken
+    as the text itself (e.g. written out in a call's options)."""
+    name = cfg[key]
+    if name == "custom":
+        return "custom", cfg[custom]
+    return name, cfg[table].get(name, name)
+
+
+def pattern_size(steps: int, step, meter) -> str:
+    """"48 steps (6 bars of 4/4)"; not whole bars: in beats."""
+    beats = steps * step
+    bars = beats / meter.bar
+    if bars.denominator == 1:
+        return f"{steps} steps ({bars} bar{'s' if bars != 1 else ''} of {meter})"
+    if beats.denominator == 1:
+        return f"{steps} steps ({beats} beat{'s' if beats != 1 else ''})"
+    return f"{steps} steps"
+
+
+def fit_lengths(steps: int, cycle: int, step, meter, max_steps: int | None, repeat: bool = True,
+                others: dict[int, str] | None = None, most: int = 4) -> dict:
+    """For a plan: does a pattern of `steps` hold a whole number of passes of `cycle` steps (with repeat; else exactly
+    one)? -> {"fits", "text" (about the pattern), "lengths": [{"steps", "text"}]: the nearest lengths below and above
+    that would (whole passes), and `others` (steps -> what they give, e.g. "quarter notes": lengths that suit another
+    way) after them, at most `most`, within the device's limit}."""
+    limit = max_steps or 10 ** 6
+    cycle = max(1, cycle)
+    others = {k: v for k, v in (others or {}).items() if 1 <= k <= limit}
+    fits = steps % cycle == 0 if repeat else steps == cycle
+    passes_at = sorted(k for k in ({cycle * j for j in range(1, limit // cycle + 1)} if repeat else {cycle})
+                       if k <= limit)
+    near = sorted(set(passes_at) | set(others))
+    pick = [k for k in near if k < steps][-1:] + [k for k in near if k > steps][:1]
+    pick += sorted((k for k in others if k != steps and k not in pick), key=lambda k: abs(k - steps))
+    pick = sorted(pick[:most])
+    passes = steps // cycle
+    if fits:
+        text = f"the pattern ({steps} steps) holds it " + (f"{passes} times" if passes > 1 else "once")
+    else:
+        text = f"the pattern has {steps} steps: " + ("it ends in the middle of a pass" if steps > cycle
+                                                     else "too short for one pass")
+    if cycle > limit:
+        text += f" (one pass is longer than this device's {limit} steps)"
+    return {"fits": fits, "text": text, "lengths": [
+        {"steps": k, "text": pattern_size(k, step, meter) + (f": {others[k]}" if k in others else "")} for k in pick]}
 
 
 def names() -> list[str]:

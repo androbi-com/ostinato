@@ -7,6 +7,24 @@ import { state } from "./store.js";
 export const clone = o => JSON.parse(JSON.stringify(o));
 export const humanize = k => k.replace(/_/g, " ");
 
+// a value in a nested object by its path ("note_range.low"), and setting one
+export const getPath = (o, path) => path.split(".").reduce((x, k) => (x == null ? undefined : x[k]), o);
+export function setPath(o, path, v) {
+  const ks = path.split(".");
+  let x = o;
+  for (const k of ks.slice(0, -1)) x = x[k] && typeof x[k] === "object" ? x[k] : (x[k] = {});
+  x[ks[ks.length - 1]] = v;
+}
+
+// show the settings that only matter with another's value, hide the others: _ui "show_if": {path: {other path: a
+// value or a list of them}} (e.g. a custom text only when "custom" is chosen). Call after drawing and on changes.
+export function showIf(container, draft, ui) {
+  for (const [path, cond] of Object.entries(ui.show_if || {})) {
+    const el = [...container.querySelectorAll(".field")].find(f => f.dataset.path === path);
+    if (el) el.hidden = !Object.entries(cond).every(([p, v]) => (Array.isArray(v) ? v : [v]).includes(getPath(draft, p)));
+  }
+}
+
 // a setting's [min, max, step] from the _ui hints, its own or its table's
 export function rangeFor(ui, path) {
   const r = ui.ranges || {};
@@ -143,7 +161,7 @@ export function fields(schema, draft, prefix, ui, opts = {}) {
     }
     const first = ctl.querySelector("select, input");  // (named for screen readers)
     if (first && !first.getAttribute("aria-label")) first.setAttribute("aria-label", humanize(k));
-    out.push(h("div", { class: "field" }, h("label", { text: humanize(k), title: opts.help === false ? schema["_" + k] : null }), ctl,
+    out.push(h("div", { class: "field", "data-path": path }, h("label", { text: humanize(k), title: opts.help === false ? schema["_" + k] : null }), ctl,
       help ? h("div", { class: "help", text: help }) : null));
   }
   return out;

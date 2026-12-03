@@ -1,7 +1,9 @@
 {
   "_doc": "chord_progression: replaces a sequence with a known chord progression (ii-V7-I, I-IV-V-I...) in the track's key, with a choice of voicing, voice leading and chord length. Copy this file to your setup folder and change any value; keys starting with _ are comments.",
   "progression": "ii-V7-I",
-  "_progression": "The name of one in the table below, or roman numerals written out (e.g. \"I vi IV V7\").",
+  "_progression": "The name of one in the table below; \"custom\": the one written in custom.",
+  "custom": "I vi IV V7",
+  "_custom": "With progression \"custom\": your own, in roman numerals as in the table below (e.g. \"I vi IV V7\", \"ii7 V7 Imaj7:2\").",
   "chord_length": "auto",
   "_chord_length": "\"auto\": the longest note value that fits the whole progression in the pattern (4 chords in 16 steps of 4/4: quarters; in 64 steps: whole notes). Or \"2 bars\", \"bar\", \"half\", \"quarter\", \"eighth\".",
   "voicing": "triad",
@@ -51,7 +53,8 @@
   "_ui": {
     "choices": {
       "progression": [
-        "@progressions"
+        "@progressions",
+        "custom"
       ],
       "chord_length": [
         "auto",
@@ -131,6 +134,16 @@
     "selects": {
       "note_range.low": "pitch",
       "note_range.high": "pitch"
+    },
+    "show_if": {
+      "custom": {
+        "progression": "custom"
+      }
+    },
+    "labels": {
+      "progression": {
+        "custom": "custom…"
+      }
     }
   }
 }

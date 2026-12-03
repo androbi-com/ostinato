@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { signal, useSignal } from "@preact/signals";
 import { api, toast } from "./api.js";
-import { clone, fields } from "./form.js";
+import { clone, fields, getPath, setPath, showIf } from "./form.js";
 import { html } from "./html.js";
 import { drawRoll } from "./roll.js";
 import {
@@ -483,23 +483,17 @@ function Vary({ t, algos, algo, armed, post }) {
 const optionsText = o => Object.entries(o).map(([k, v]) =>
   `${spaced(k)} ${v && typeof v === "object" ? optionsText(v) : v}`).join(" · ");
 
-// a value in a nested object by its path ("note_range.low"), and setting one
-const getPath = (o, path) => path.split(".").reduce((x, k) => (x == null ? undefined : x[k]), o);
-function setPath(o, path, v) {
-  const ks = path.split(".");
-  let x = o;
-  for (const k of ks.slice(0, -1)) x = x[k] && typeof x[k] === "object" ? x[k] : (x[k] = {});
-  x[ks[ks.length - 1]] = v;
-}
-
 // An algorithm's options before a run: the few it asks for (the rest are in the Settings tab), as it last ran on this
 // track, else as set in the Settings tab. Generate runs it (the panel stays: change, generate again); Save as default
-// puts them in the Settings tab.
+// puts them in the Settings tab. An algorithm with a plan says what a run would do as the options change, and when
+// the pattern's length does not suit it, offers the lengths that would (the length and the notes: one undo).
 function GenOptions({ t, algo, data }) {
   const box = useRef(null);
   const draft = useRef(null);
   const [setup, setSetup] = useState(null);
   const [error, setError] = useState("");
+  const [plan, setPlan] = useState(null);
+  const [edits, setEdits] = useState(0);  // (the form changed: ask for the plan again)
   const sid = encodeURIComponent(`generators:${algo.name}`);
   useEffect(() => {
     let live = true;
@@ -513,17 +507,41 @@ function GenOptions({ t, algo, data }) {
     const last = (lastOptions.value[t.track] || {})[algo.name] || {};
     for (const p of algo.asks) if (getPath(last, p) !== undefined) setPath(d, p, clone(getPath(last, p)));
     draft.current = d;
-    box.current.replaceChildren(...fields(setup.schema, d, "", setup.schema._ui || {}, { only: algo.asks, help: false }));
+    const ui = setup.schema._ui || {};
+    const el = box.current;
+    el.replaceChildren(...fields(setup.schema, d, "", ui, { only: algo.asks, help: false }));
+    showIf(el, d, ui);
+    // a change: the fields that depend on it, and the plan again (typing: after a pause)
+    let timer = 0;
+    const changed = e => {
+      showIf(el, d, ui);
+      clearTimeout(timer);
+      timer = setTimeout(() => setEdits(n => n + 1), e.type === "input" ? 400 : 0);
+    };
+    el.addEventListener("change", changed);
+    el.addEventListener("input", changed);
+    setEdits(n => n + 1);
+    return () => { clearTimeout(timer); el.removeEventListener("change", changed); el.removeEventListener("input", changed); };
   }, [setup]);
+  // the plan for these options, on the pattern as it is now
+  const steps = data && data.grid ? data.grid.steps : null;
+  useEffect(() => {
+    if (!edits || !draft.current) return;
+    let live = true;
+    api(`/api/ui/track/${t.track}/preview`, "POST", { algorithm: algo.name, options: chosen() })
+      .then(p => live && setPlan(p)).catch(e => live && setPlan({ error: e.message }));
+    return () => { live = false; };
+  }, [edits, steps, t.key]);
   const chosen = () => {
     const o = {};
     for (const p of algo.asks) setPath(o, p, clone(getPath(draft.current, p)));
     return o;
   };
-  const generate = () => {
+  const generate = steps => {
     const o = chosen();
     rememberOptions(t.track, algo.name, o);
-    act(`/api/ui/track/${t.track}/generate`, { algorithm: algo.name, options: o }, algo.initializes ? "Initialize" : "Vary");
+    act(`/api/ui/track/${t.track}/generate`, { algorithm: algo.name, options: o, ...(steps ? { steps } : {}) },
+      algo.initializes ? "Initialize" : "Vary");
   };
   const save = async () => {
     try {
@@ -531,15 +549,25 @@ function GenOptions({ t, algo, data }) {
       toast(`${spaced(algo.name)}: saved as the default` + (r.notes.length ? ` (notes: ${r.notes.join("; ")})` : ""));
     } catch (e) { toast(`Not saved: ${e.message}`, true); }
   };
-  const steps = data && data.grid ? `${data.grid.steps} steps` : "";
-  const where = [t.kind !== "drums" && (t.key ? `in ${t.key}` : "no key on this track"), steps].filter(Boolean).join(" · ");
+  const where = [t.kind !== "drums" && (t.key ? `in ${t.key}` : "no key on this track"), steps && `${steps} steps`]
+    .filter(Boolean).join(" · ");
+  const blocked = !!(plan && plan.error);
+  const misfit = plan && plan.fits === false;
   return html`
     <div class="gen-options" role="group" aria-label=${`Options of ${spaced(algo.name)}`}>
       <div class="gen-head"><b>${spaced(algo.name)}</b>${where && html`<span class="hint">${where}</span>`}</div>
       ${error ? html`<div class="notice">${error}</div>` : html`<div class="gen-fields" ref=${box}>${!setup && "loading…"}</div>`}
+      ${plan && (plan.error ? html`<div class="gen-plan error" role="alert">${plan.error}</div>`
+        : plan.text && html`<div class="gen-plan ${misfit ? "misfit" : ""}">${plan.text}</div>`)}
+      ${misfit && plan.lengths && plan.lengths.length > 0 && html`
+        <div class="gen-lengths"><span class="hint">Change the length and generate:</span>
+          ${plan.lengths.map(x => html`<button key=${x.steps} class="ghost" onClick=${() => generate(x.steps)}
+            title=${`Make the pattern ${x.steps} steps long, then generate (one Undo reverts both)`}>${x.text}</button>`)}
+        </div>`}
       <div class="gen-foot">
-        <button class="primary" disabled=${!setup} onClick=${generate}
-          title=${algo.initializes ? "Replace the sequence with generated notes" : "Run the algorithm once"}>Generate</button>
+        <button class="primary" disabled=${!setup || blocked} onClick=${() => generate()}
+          title=${algo.initializes ? "Replace the sequence with generated notes" : "Run the algorithm once"}>
+          ${misfit ? `Generate at ${steps} steps` : "Generate"}</button>
         <button class="ghost" disabled=${!setup} onClick=${save}
           title="Keep these choices in the Settings tab (also for generative mode)">Save as default</button>
         <button class="ghost" onClick=${() => setKey(optionsOpen, t.track, null)}>Close</button>

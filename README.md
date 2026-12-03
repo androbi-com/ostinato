@@ -85,7 +85,8 @@ on the page, in the tray menu, or ask Claude. It never switches away from it by 
 - **Generative mode** (FM-1) puts it on the device: turn a knob and the pattern evolves as it plays, turn it back to undo.
 
 Some algorithms ask for a few options first (**Initialize…** opens them in the track: choose, **Generate**, change,
-generate again). All seven algorithms and their settings are in [ALGORITHMS.md](ALGORITHMS.md).
+generate again). For a chord progression it can be your own (custom), and when the pattern's length does not suit the
+progression, it offers the lengths that would. All seven algorithms and their settings are in [ALGORITHMS.md](ALGORITHMS.md).
 
 ### 🎛️ Sound and mix
 - **Choose a sound** for each track: General MIDI standalone, every factory preset on the FM-1 (153 on SLOOP 2.8, across

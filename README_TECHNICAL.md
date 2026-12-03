@@ -226,7 +226,8 @@ canonicalize script path"): `uv sync --reinstall`, or `uv run python -m pytest` 
   the device** (asks first).
 - **Settings**: a form for every setup (the algorithms, `gesture.json`, the backend's own: SLOOP's knob, the virtual
   device's sound, clock and drum keys), generated from the defaults files and their `_ui` hints (`ui/form.js`, which
-  the options panel shares; a choice `"@name"` offers the names in the setup's table `name`). Every change is saved
+  the options panel shares; a choice `"@name"` offers the names in the setup's table `name`; `show_if`:
+`{"path": {"other path": value}}` shows a setting only with that value, e.g. a custom text with "custom"). Every change is saved
   at once (typing: after a pause) to your file in the setup folder (checked: a bad value falls back to its default, and
   the card says so; the form is drawn again only when the server changed a value); **Reset to defaults** removes it.
 - **Activity**: the change log (device edits, writes, runs, undos, sounds, mix, states, time signatures, play / stop, tempo, connection,
@@ -328,10 +329,24 @@ a missing or broken file means the defaults, a wrong value its default, and the 
 [ALGORITHMS.md](ALGORITHMS.md).
 
 A run gets a `GenContext`: a copy of the track's sequence (with its meter), the track's key and every track's (to
-borrow one), a random generator, the intensity, and `max_notes` (what the device can start together). `asks` names
-the few settings the page asks for before each run (`/api/ui/state` gives them with each algorithm; the panel reads
-the setup from `GET /api/ui/setups/generators:<name>` and sends its choices as the run's `options`, over the setup);
-the rest stay in the Settings tab.
+borrow one), a random generator, the intensity, `max_notes` (what the device can start together) and `max_steps`
+(how long a pattern can be). `asks` names the few settings the page asks for before each run (`/api/ui/state` gives
+them with each algorithm; the panel reads the setup from `GET /api/ui/setups/generators:<name>` and sends its choices
+as the run's `options`, over the setup); the rest stay in the Settings tab.
+
+For any algorithm, `base.py` has:
+- `plan(ctx)`: what a run would do, before it: `{"text", "fits", "lengths": [{"steps", "text"}]}` or `{"error"}`.
+  `engine.preview` gives it (`POST /api/ui/track/<n>/preview`, `ostinato_generate preview`). The panel shows it as
+  the options change and offers the `lengths` when the pattern does not fit.
+- `fit_lengths(steps, cycle, ...)`: does a pattern hold whole passes of `cycle` steps, and which lengths nearest it
+  would (whole passes, or `others`: lengths that suit another way, labelled), within `max_steps`.
+  `pattern_size` says a length as steps and bars.
+- `table_choice(cfg, key, table)`: a setting that names an entry of a table, or `"custom"` for the setting `custom`
+  (the form shows that one only then: `_ui.show_if`).
+
+`engine.run_once(..., steps=n)` (the generate route's `steps`, `ostinato_generate steps`) first sets the pattern's
+length (same step length; notes past the end left out), then runs, in one write: one undo. An "auto" time signature
+the new length would change is fixed to the one the run counted in.
 
 **melodic_swapper** swaps 1-3 notes per run (`notes_per_trigger`; times `1 + intensity_gain x (intensity - 1)` for a
 longer turn) for new notes of the scale, keeping start, length, articulations and the device's extras. The scale is

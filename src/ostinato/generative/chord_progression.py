@@ -17,7 +17,8 @@ from fractions import Fraction
 from ..model import Event, Key, Note
 from ..music import meter as MT
 from ..music import scales as SC
-from .base import GenContext, GenResult, Generator, register, resolve_scale
+from .base import (GenContext, GenResult, Generator, fit_lengths, pattern_size, register, resolve_scale,
+                   table_choice)
 
 MAJOR_STEPS = (0, 2, 4, 5, 7, 9, 11)
 MINOR_STEPS = (0, 2, 3, 5, 7, 8, 10)
@@ -262,6 +263,8 @@ def length_text(u: Fraction, m) -> str:
         return "a bar each"
     if u in named:
         return named[u]
+    if (u / m.bar).denominator == 1:
+        return f"{u / m.bar} bars each"
     return f"{u} beats each"
 
 
@@ -274,7 +277,7 @@ class ChordProgression(Generator):
     kinds = ("melodic", "chords")
     order = 2
     initializes = True
-    asks = ("progression", "chord_length", "voicing", "voice_leading", "register", "rhythm")
+    asks = ("progression", "custom", "chord_length", "voicing", "voice_leading", "register", "rhythm")
 
     @classmethod
     def check(cls, cfg: dict, notes: list[str]) -> dict:
@@ -300,7 +303,7 @@ class ChordProgression(Generator):
             notes.append(f"scale_source: {src!r} is not own / auto / a track number, using auto")
             cfg["scale_source"] = "auto"
         progs = cfg["progressions"]
-        if cfg["progression"] not in progs:
+        if cfg["progression"] not in progs and cfg["progression"] != "custom":
             try:
                 parse(cfg["progression"])
             except ValueError as e:
@@ -310,17 +313,68 @@ class ChordProgression(Generator):
                 cfg["progression"] = first
         return cfg
 
-    def apply(self, ctx: GenContext) -> GenResult:
-        cfg = self.cfg
-        seq = ctx.seq
-        name = cfg["progression"]
-        text = cfg["progressions"].get(name, name)
+    def progression(self) -> tuple[str, str, list[Chord]]:
+        """-> (its name, its mode, its chords): the one chosen, the custom one, or numerals written out.
+        ValueError when the numerals are not."""
+        name, text = table_choice(self.cfg, "progression", "progressions")
+        if name == "custom" and not text.strip():
+            raise ValueError("custom: write a progression first (e.g. I vi IV V7)")
         try:
-            mode, chords = parse(text)
+            return (name if name == "custom" or name in self.cfg["progressions"] else "progression"), *parse(text)
         except ValueError as e:
-            return GenResult(seq, [f"{name}: {e}"])
+            raise ValueError(f"{name}: {e}") from None
 
-        # the tonic: the track's key (or a borrowed one), or the one asked for
+    def timing(self, chords: list[Chord], seq, steps: int | None = None) -> dict:
+        """The chord length and the steps one pass of the progression takes, in a pattern of `steps` (default: the
+        sequence's)."""
+        m = MT.of(seq)
+        step = seq.grid.step if seq.grid else Fraction(1, 4)
+        total = steps * step if steps else (seq.length if seq.length > 0 else
+                                            (seq.grid.steps * step if seq.grid else 4 * m.bar))
+        units = sum(c.units for c in chords)
+        choice = self.cfg["chord_length"]
+        if choice == "auto":
+            vals = unit_values(m, step)
+            u = next((v for v in vals if units * v <= total), vals[-1])
+        else:
+            u = {"bar": m.bar, "2 bars": 2 * m.bar}.get(choice) or LENGTHS[choice]
+
+        def q(x: Fraction) -> Fraction:  # (on the grid, at least a step)
+            return max(step, round(x / step) * step)
+
+        cycle = sum(int(q(c.units * u) / step) for c in chords)
+        return {"meter": m, "step": step, "total": total, "units": units, "u": u, "q": q, "cycle": cycle,
+                "steps": int(total / step)}
+
+    def plan(self, ctx: GenContext) -> dict:
+        """Before a run: the progression, how long one pass is, and whether the pattern holds it a whole number of
+        times (else the lengths nearest that do; with chord length auto also those one pass fills with another
+        note value)."""
+        cfg = self.cfg
+        try:
+            _, mode, chords = self.progression()
+        except ValueError as e:
+            return {"error": str(e)}
+        tonic, _ = self.tonic(ctx, mode)
+        scale = MINOR_STEPS if mode == "minor" else MAJOR_STEPS
+        pkey = Key(tonic, "natural minor" if mode == "minor" else "major")
+        tl = SC.LETTERS.index(SC.key_spelling(pkey)[tonic][0])
+        for c in chords:
+            c.root = (tonic + scale[c.degree - 1] + c.acc) % 12
+        t = self.timing(chords, ctx.seq)
+        m, step = t["meter"], t["step"]
+        others = {}
+        if cfg["chord_length"] == "auto":  # (another length, another note value)
+            others = {int(t["units"] * v / step): length_text(v, m) for v in unit_values(m, step)
+                      if (t["units"] * v / step).denominator == 1}
+        fit = fit_lengths(t["steps"], t["cycle"], step, m, ctx.max_steps, cfg["repeat"], others)
+        fit["text"] = (f"{'-'.join(chord_name(c, tl) for c in chords)}: {len(chords)} chord(s), "
+                       f"{length_text(t['u'], m)}; one pass is {pattern_size(t['cycle'], step, m)}; {fit['text']}")
+        return fit
+
+    def tonic(self, ctx: GenContext, mode: str) -> tuple[int, str]:
+        """-> (the tonic's pitch class, how it was chosen)."""
+        cfg = self.cfg
         key, scale_note = resolve_scale(ctx, cfg["scale_source"], "chromatic")
         if cfg["tonic"] != "key":
             tonic = SC.NOTE_NAMES.index(cfg["tonic"])
@@ -334,6 +388,16 @@ class ChordProgression(Generator):
             kminor = km in ("minor", "dorian", "phrygian", "locrian")
             if km and kminor != (mode == "minor"):
                 scale_note += f"; a {mode} progression: its chords are from {SC.NOTE_NAMES[tonic]} {mode}"
+        return tonic, scale_note
+
+    def apply(self, ctx: GenContext) -> GenResult:
+        cfg = self.cfg
+        seq = ctx.seq
+        try:
+            name, mode, chords = self.progression()
+        except ValueError as e:
+            return GenResult(seq, [str(e)])
+        tonic, scale_note = self.tonic(ctx, mode)
         steps = MINOR_STEPS if mode == "minor" else MAJOR_STEPS
         pkey = Key(tonic, "natural minor" if mode == "minor" else "major")
         tl = SC.LETTERS.index(SC.key_spelling(pkey)[tonic][0])
@@ -364,19 +428,8 @@ class ChordProgression(Generator):
             voiced = [(min(v) - 12,) + v if min(v) >= 12 else v for v in voiced]
 
         # the time: a chord length, then the progression until the pattern is full
-        m = MT.of(seq)
-        step = seq.grid.step if seq.grid else Fraction(1, 4)
-        total = seq.length if seq.length > 0 else (seq.grid.steps * step if seq.grid else 4 * m.bar)
-        units = sum(c.units for c in chords)
-        choice = cfg["chord_length"]
-        if choice == "auto":
-            vals = unit_values(m, step)
-            u = next((v for v in vals if units * v <= total), vals[-1])
-        else:
-            u = {"bar": m.bar, "2 bars": 2 * m.bar}.get(choice) or LENGTHS[choice]
-
-        def q(x: Fraction) -> Fraction:  # (on the grid, at least a step)
-            return max(step, round(x / step) * step)
+        t = self.timing(chords, seq)
+        m, total, u, q = t["meter"], t["total"], t["u"], t["q"]
 
         events = []
         at, k, cycles = Fraction(0), 0, 0
@@ -401,7 +454,7 @@ class ChordProgression(Generator):
         how = {"root position": "root position", "smooth": "smooth voice leading",
                "smooth, bass on root": "smooth voice leading over the root"}[cfg["voice_leading"]]
         times = f"{cycles} time(s)" + (" and part" if k else "")
-        summary = [f"{name if name in cfg['progressions'] else 'progression'}: {'-'.join(names)} in "
+        summary = [f"{name}: {'-'.join(names)} in "
                    f"{SC.key_name(pkey)}",
                    f"{len(events)} chord(s), {length_text(u, m)}"
                    + (", struck on every beat" if cfg["rhythm"] == "every beat" else "")

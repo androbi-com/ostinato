@@ -180,3 +180,69 @@ def test_run_on_the_device(sloop):
     seq = s.read(1)
     assert seq.events and all(len(e.notes) <= 4 for e in seq.events)
     assert s.undo(1) == "chord_progression"
+
+
+# ---------------------------------------------------------------- custom progressions, the plan, a new length
+
+def test_custom_progression(cfgdir):
+    res, cfg = run({"progression": "custom", "custom": "I vi IV V7"})
+    assert not cfg.notes and "custom: C-Am-F-G7" in res.summary[0]
+    res, _ = run({"progression": "custom", "custom": "I X"})
+    assert res.seq.events == [] and "custom: not a chord: 'X'" in res.summary[0]  # (nothing written)
+    res, _ = run({"progression": "custom", "custom": "  "})
+    assert res.seq.events == [] and "write a progression" in res.summary[0]
+
+
+def test_generic_helpers():
+    cfg = {"pick": "b", "table": {"a": "1", "b": "2"}, "custom": "3"}
+    assert G.base.table_choice(cfg, "pick", "table") == ("b", "2")
+    assert G.base.table_choice(dict(cfg, pick="custom"), "pick", "table") == ("custom", "3")
+    assert G.base.table_choice(dict(cfg, pick="x y"), "pick", "table") == ("x y", "x y")
+    four = Meter(4, 4)
+    f = G.base.fit_lengths(16, 12, Fraction(1, 4), four, 64)
+    assert not f["fits"] and [x["steps"] for x in f["lengths"]] == [12, 24] and "middle of a pass" in f["text"]
+    f = G.base.fit_lengths(24, 12, Fraction(1, 4), four, 64)
+    assert f["fits"] and "holds it 2 times" in f["text"]
+    f = G.base.fit_lengths(16, 48, Fraction(1, 4), four, 64, others={4: "x", 96: "too long"})
+    assert [x["steps"] for x in f["lengths"]] == [4, 48] and f["lengths"][0]["text"] == "4 steps (1 beat): x"
+    assert not G.base.fit_lengths(32, 16, Fraction(1, 4), four, 64, repeat=False)["fits"]
+    assert G.base.pattern_size(48, Fraction(1, 2), four) == "48 steps (6 bars of 4/4)"
+
+
+def plan(opts, steps=16, max_steps=64, step=Fraction(1, 4)):
+    cls = G.get("chord_progression")
+    seq = Sequence("chords", steps * step, [], Grid(step, steps, ""))
+    return cls(cls.load_config(opts).values).plan(G.GenContext(1, seq, C_MAJOR, {1: C_MAJOR}, random.Random(0), 1, 4,
+                                                               max_steps))
+
+
+def test_plan(cfgdir):
+    p = plan({"progression": "12-bar blues", "chord_length": "half"}, step=Fraction(1, 2))  # (eighths: 8 a bar)
+    assert not p["fits"] and "one pass is 48 steps (6 bars of 4/4)" in p["text"]
+    assert [x["steps"] for x in p["lengths"]] == [48]
+    p = plan({"progression": "12-bar blues", "chord_length": "half"})  # (sixteenths: 96 steps, more than 64)
+    assert not p["fits"] and p["lengths"] == [] and "longer than this device's 64 steps" in p["text"]
+    p = plan({"progression": "I-IV-V-I", "chord_length": "half"})
+    assert [x["steps"] for x in p["lengths"]] == [32]  # (the nearest: no shorter one)
+    p = plan({"progression": "12-bar blues"}, max_steps=1024)  # (auto: sixteenths in 16 steps; other note values)
+    assert not p["fits"] and [x["steps"] for x in p["lengths"]] == [12, 24, 48, 96]
+    assert p["lengths"][2]["text"].endswith("quarter notes")
+    assert plan({})["fits"] and "holds it once" in plan({})["text"]
+    assert plan({"progression": "custom", "custom": "I Q"})["error"].startswith("custom: not a chord")
+
+
+def test_run_with_a_new_length_keeps_the_signature(sloop):
+    b, sim = sloop
+    s = Session(b)
+    s.set_signature(2, "3/4")  # (12 beats would then be guessed 3/4 on track 1)
+    assert s.read(1).meter == Meter(4, 4) and s.signature_setting(1) == "auto"
+    p = s.engine.preview(1, "chord_progression", {"progression": "I-IV-V-I", "chord_length": "bar"})
+    assert not p["fits"] and [x["steps"] for x in p["lengths"]] == [64]
+    r = s.engine.run_once(1, "chord_progression", {"progression": "I-IV-V-I", "chord_length": "quarter"}, steps=48)
+    seq = s.read(1)
+    assert r["written"] and seq.grid.steps == 48 and seq.meter == Meter(4, 4) and s.signature_setting(1) == "4/4"
+    assert r["changes"][0] == "length 48 steps (was 16)" and "time signature kept at 4/4" in r["changes"]
+    assert len(seq.events) == 12
+    assert s.undo(1) == "chord_progression" and s.read(1).grid.steps == 16  # (one undo: the length too)
+    with pytest.raises(ValueError):
+        s.engine.run_once(1, "chord_progression", {}, steps=500)

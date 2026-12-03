@@ -21,6 +21,15 @@ runs it (the panel stays open to change something and generate again), **Save as
 Settings tab (which generative mode also uses), and **↻** next to the button runs again with the last options.
 Through Claude they are `ostinato_generate` `options`; `ostinato_generators` lists them with their choices.
 
+As the options change, an algorithm with a plan says what a run would do (`chord_progression`: the chords, their
+length, how many steps one pass of the progression takes) and whether the pattern's length suits it. When it does
+not, the panel offers the nearest lengths that would, as buttons (**48 steps (6 bars of 4/4)**: the pattern gets
+that many steps of the same length, then the run; one **Undo** reverts both); **Generate at 64 steps** runs on the
+pattern as it is. An options error (an unknown chord in a custom progression) shows there and holds Generate back.
+A new length keeps the time signature the run counted in: an "auto" one that the new length would change (24 beats
+are guessed as 3/4) is fixed to it. Through Claude: `ostinato_generate` with `preview: true` (nothing written) and
+`steps`.
+
 ## `melodic_swapper`
 
 **Track kinds:** melodic and chord tracks.
@@ -86,8 +95,8 @@ stay. Every bar starts with a kick. It has no parameters.
 
 ## `chord_progression`
 
-**Track kinds:** melodic and chord tracks. **Asks before a run:** `progression`, `chord_length`, `voicing`,
-`voice_leading`, `register`, `rhythm`.
+**Track kinds:** melodic and chord tracks. **Asks before a run:** `progression`, `custom` (shown when the
+progression is "custom…"), `chord_length`, `voicing`, `voice_leading`, `register`, `rhythm`.
 
 Replaces the sequence with a known chord progression (ii-V7-I, I-IV-V-I, i-VI-III-VII...) in the track's key. The
 pattern keeps its length and grid. With chord length `auto`, every chord gets the longest note value that fits the
@@ -95,7 +104,8 @@ whole progression in the pattern: four chords in 16 steps of 4/4 are quarter not
 whole notes; 3/4 and 6/8 count their own bars and beats. The progression then repeats until the pattern is full.
 
 **Progressions** are roman numerals relative to the tonic of the track's key (or a borrowed one), written in the
-`progressions` table or directly as `progression` (e.g. `"I vi IV V7"`):
+`progressions` table, as `custom` with progression "custom" (your own, typed in the panel), or directly as
+`progression` (e.g. `"I vi IV V7"`, in a call's options):
 
 - Upper case is a major chord, lower case minor; `°` (or `o`, `dim`) diminished, `ø` half-diminished (with its
   seventh), `+` (or `aug`) augmented.
@@ -112,7 +122,8 @@ The chords are spelled by their degree (`Bb`, not `A#`), and the result lists ea
 
 | Parameter | Default | Description / accepted values |
 |---|---:|---|
-| `progression` | `"ii-V7-I"` | A name in `progressions`, or roman numerals written out. Anything else: a note, and the first in the table. |
+| `progression` | `"ii-V7-I"` | A name in `progressions`; `"custom"`: the one in `custom`; or roman numerals written out. Anything else: a note, and the first in the table. |
+| `custom` | `"I vi IV V7"` | With progression `"custom"`: your own progression, written as in `progressions`. Not roman numerals: the run says why and writes nothing. |
 | `chord_length` | `"auto"` | `"auto"` (see above), `"2 bars"`, `"bar"`, `"half"`, `"quarter"`, `"eighth"`. Lengths are rounded to the grid. |
 | `voicing` | `"triad"` | `"triad"` (1-3-5, sevenths left out), `"as written"`, `"seventh"` (1-3-5-7 on every chord: the scale's seventh, so Imaj7, ii7, V7, viiø7), `"shell"` (1-3-7), `"no fifth"` (1-3 and a written seventh), `"fifth in bass"`, `"power"` (1-5-8). |
 | `voice_leading` | `"smooth"` | `"root position"`: every chord stacked from its root near the register's middle. `"smooth"`: the inversions that move the notes least from chord to chord, the last chord back to the first too (the pattern loops). `"smooth, bass on root"`: the same with the root lowest. |

@@ -396,8 +396,24 @@ def register(mcp, manager) -> None:
         try:
             needs(s, "writer")
             t = track_arg(request, s)
-            r = await run(s.engine.run_once, t, d.get("algorithm") or "melodic_swapper", d.get("options") or None)
+            steps = d.get("steps")
+            r = await run(lambda: s.engine.run_once(t, d.get("algorithm") or "melodic_swapper", d.get("options") or None,
+                                                    steps=None if steps is None else int(steps)))
             return JSONResponse({"text": f"{r['algorithm']}: " + "; ".join(r["changes"]), "scale": r["scale"]})
+        except (KeyError, ValueError, TypeError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    @mcp.custom_route("/api/ui/track/{track}/preview", methods=["POST"])
+    async def generate_preview(request: Request):
+        # what a run with these options would do (its plan: text, fits, lengths; or error): nothing is written
+        s, err = session_or_error()
+        if err:
+            return err
+        d = await body(request)
+        try:
+            t = track_arg(request, s)
+            return JSONResponse(await run(s.engine.preview, t, d.get("algorithm") or "melodic_swapper",
+                                          d.get("options") or None))
         except (KeyError, ValueError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 

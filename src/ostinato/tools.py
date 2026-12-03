@@ -1081,16 +1081,31 @@ def register(mcp, session) -> list[str]:
 
         @tool(WRITE)
         async def ostinato_generate(track: int, algorithm: str = "melodic_swapper", times: int = 1,
-                               options: dict | None = None) -> str:
+                               options: dict | None = None, steps: int | None = None, preview: bool = False) -> str:
             """Run a generative algorithm on a track now (times: 1-16 runs in a row) and write the result; ostinato_undo
             reverts one run at a time. options: values that override the setup for this call, e.g.
-            {"notes_per_trigger": {"2": 1}, "scale_source": 2}."""
+            {"notes_per_trigger": {"2": 1}, "scale_source": 2}.
+            preview=true: write nothing; say what a run would do and whether the pattern's length suits it (e.g.
+            chord_progression: how many steps one pass of the progression takes) and which lengths would.
+            steps: make the pattern that long first (same step length; one undo reverts both)."""
             if (e := ready(track)):
                 return e
+            if preview:
+                try:
+                    p = await _run(session.engine.preview, track, algorithm, options)
+                except (KeyError, ValueError) as ex:
+                    return f"Not previewed: {ex}"
+                if p.get("error"):
+                    return f"{algorithm} on track {track} would not run: {p['error']}"
+                out = [f"{algorithm} on track {track}: " + (p.get("text") or "(no plan: it runs on the pattern as it is)")]
+                out += [f"  ! {x}" for x in p.get("config_notes", [])]
+                if p.get("fits") is False:
+                    out.append("  lengths that suit it (steps=...): " + "; ".join(x["text"] for x in p.get("lengths", [])))
+                return "\n".join(out)
             lines = []
             try:
                 for k in range(max(1, min(16, times))):
-                    r = await _run(session.engine.run_once, track, algorithm, options)
+                    r = await _run(session.engine.run_once, track, algorithm, options, steps=steps if k == 0 else None)
                     if k == 0:
                         lines.append(f"{algorithm} on track {track}" + (f", scale: {r['scale']}" if r["scale"] else "")
                                      + f" (setup: {r['config']})")
