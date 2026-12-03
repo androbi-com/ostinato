@@ -33,6 +33,7 @@ class GenContext:
     keys: dict[int, Key] = field(default_factory=dict)  # every track's key (to borrow a scale)
     rng: random.Random = field(default_factory=random.Random)
     intensity: int = 1  # how hard the user asked (1 = one ordinary run; a longer knob turn gives more)
+    max_notes: int = 16  # notes the track can start together (the device's limit)
 
 
 @dataclass

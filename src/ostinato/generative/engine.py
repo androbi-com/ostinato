@@ -88,7 +88,8 @@ class GenerativeEngine:
             conf = cls.load_config(override)
             seed = conf.values.get("seed")
             ctx = GenContext(track, seq.copy(), s.key(track), s.all_keys(),
-                             random.Random(seed) if seed is not None else random.Random(), max(1, intensity))
+                             random.Random(seed) if seed is not None else random.Random(), max(1, intensity),
+                             s.limits(track).max_notes)
             res = cls(conf.values).apply(ctx)
             changed = res.seq.events != seq.events
             report = s.write(track, res.seq, label or algorithm, source="generator", key=res.key) if changed else None
