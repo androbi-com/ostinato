@@ -55,6 +55,22 @@ def test_switching_sequences_keeps_the_edits(virtual):
     assert PJ.sequences() == ["B"]
 
 
+def test_moving_a_sequence(virtual):
+    s = Session(virtual)
+    s.new_sequence("B")
+    s.new_sequence("C")
+    assert PJ.sequences() == ["Sequence 1", "B", "C"]
+    assert s.move_sequence("C", 1) == "'C' is now sequence 1: 1 C, 2 Sequence 1, 3 B"
+    assert s.move_sequence("C", 2).endswith("1 Sequence 1, 2 C, 3 B") and PJ.current_sequence() == "C"
+    assert s.move_sequence("C", 2) == "'C' is sequence 2 already"
+    with pytest.raises(PJ.ProjectError, match="no place 4"):
+        s.move_sequence("B", 4)
+    with pytest.raises(PJ.ProjectError, match="no sequence 'X'"):
+        s.move_sequence("X", 1)
+    s.load_state("B")  # (switching keeps the order)
+    assert PJ.sequences() == ["Sequence 1", "C", "B"]
+
+
 def test_new_and_open_projects(virtual):
     s = Session(virtual)
     s.write(1, seq(ev(0, 60)), "a")

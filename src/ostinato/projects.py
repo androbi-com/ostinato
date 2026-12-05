@@ -267,6 +267,23 @@ def rename_in_order(old: str, new: str, name: str | None = None) -> None:
     write_meta(name, meta)
 
 
+def move_sequence(seq: str, to: int, name: str | None = None) -> list[str]:
+    """Sequence `seq` to place `to` (1-based: the controllers' sequence buttons); the ones between move one place.
+    -> the new order."""
+    name = name or current()
+    order = sequences(name)
+    if seq not in order:
+        raise ProjectError(f"no sequence {seq!r} in the project")
+    if not 1 <= to <= len(order):
+        raise ProjectError(f"no place {to} (the project has {len(order)} sequences)")
+    order.remove(seq)
+    order.insert(to - 1, seq)
+    meta = read_meta(name)
+    meta["order"] = order
+    write_meta(name, meta)
+    return order
+
+
 def forget_sequence(seq: str, name: str | None = None) -> None:
     name = name or current()
     meta = read_meta(name)

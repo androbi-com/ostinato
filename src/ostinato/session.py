@@ -2106,6 +2106,17 @@ class Session:
         return {"name": name, "sequence": PJ.current_sequence(name), "sequences": PJ.sequences(name),
                 "cued": self.cued(), "projects": PJ.list_projects(), "folder": str(PJ.projects_dir()), "offer_folder": PJ.folder_offer()}
 
+    def move_sequence(self, name: str, to: int, source: str = "server") -> str:
+        """A sequence of the project to place `to` (1-based: sequence button `to`); the ones between move one place."""
+        from . import projects as PJ
+
+        before = PJ.sequences()
+        order = PJ.move_sequence(name, to)
+        if order == before:
+            return f"{name!r} is sequence {to} already"
+        self.log("state", None, f"sequence {name!r} moved to {to}", source=source)
+        return f"{name!r} is now sequence {to}: " + ", ".join(f"{i} {n}" for i, n in enumerate(order, 1))
+
     def rename_sequence(self, old: str, new: str) -> str:
         """A sequence of the project under another name (its file too)."""
         from . import projects as PJ

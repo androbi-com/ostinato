@@ -95,6 +95,7 @@ function askName(text, value = "") {
 
 function ProjectBar({ project }) {
   const [cur, , commit] = usePending(project.sequence || "", v => projectOp("open_sequence", { name: v }, "Sequence"));
+  const seqAt = project.sequences.indexOf(project.sequence);  // (its place: ← / → move it)
   const others = project.projects.filter(n => n !== project.name);
   const newProject = () => {
     const n = askName("Name of the new project (empty: a name is chosen)");
@@ -156,6 +157,12 @@ function ProjectBar({ project }) {
             title=${`${n}${cued ? ": starts at the switch" : n === project.sequence ? ": plays" : ""} (while playing, the next sequence starts at the end of the pattern: Settings, Ostinato)`}
             onClick=${() => projectOp("open_sequence", { name: n }, "Sequence")}>${i + 1}</button>`;
         })}</span>
+      ${project.sequences.length > 1 && html`<span class="move-track" role="group" aria-label="Move the current sequence">
+        <button title=${`Move "${project.sequence}" one place earlier (a lower sequence button)`} aria-label="Move the sequence earlier"
+          disabled=${seqAt <= 0} onClick=${() => projectOp("move_sequence", { name: project.sequence, to: seqAt }, "Move sequence")}>←</button>
+        <button title=${`Move "${project.sequence}" one place later (a higher sequence button)`} aria-label="Move the sequence later"
+          disabled=${seqAt < 0 || seqAt >= project.sequences.length - 1}
+          onClick=${() => projectOp("move_sequence", { name: project.sequence, to: seqAt + 2 }, "Move sequence")}>→</button></span>`}
       <span class="hint">${project.cued ? `next: ${project.cued.name} in ${project.cued.in_s.toFixed(1)} s`
         : "switching saves changes"}</span>
     </div>`;

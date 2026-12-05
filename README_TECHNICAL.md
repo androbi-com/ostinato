@@ -274,7 +274,7 @@ All named `ostinato_*`; tracks are numbered from 1, notes with 60 = C4.
 | `ostinato_undo` | writer | Undo the last write to a track (notes: writes, clears, runs, applied states; up to 30) |
 | `ostinato_generators`, `ostinato_generate` | writer | The algorithms and their setups; run one now |
 | `ostinato_generative_mode` | writer + controls | Arm a track: a control on the device drives the algorithm |
-| `ostinato_project`, `ostinato_open_project`, `ostinato_new_project`, `ostinato_new_sequence` | - | The project in use, its sequences, other projects: see below |
+| `ostinato_project`, `ostinato_open_project`, `ostinato_new_project`, `ostinato_new_sequence`, `ostinato_move_sequence` | - | The project in use, its sequences (and their order: the sequence buttons 1-8), other projects: see below |
 | `ostinato_add_track`, `ostinato_remove_track` | - | A track added at the end (melodic or drums), or removed (the ones after it move up one): see Backends, tracks on a device |
 | `ostinato_move_track` | - | A track moved to another place (e.g. the drums from 3 to 4); the ones between move one place |
 | `ostinato_save_state`, `ostinato_list_states`, `ostinato_load_state`, `ostinato_show_state`, `ostinato_delete_state` | - | The project's sequences: keep, list, open, show, delete |

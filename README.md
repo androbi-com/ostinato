@@ -115,7 +115,8 @@ in step: a knob turned on the controller moves the option on the page.
 The buttons **1-8** next to the Sequence list (and a controller's sequence buttons) start the project's first eight
 sequences. While it plays, the next one starts at the end of the pattern, without a gap: the button blinks yellow until
 then (or at the next bar, beat, or at once: Settings → Ostinato). Mutes stay as they are: they belong to the track.
-Gapless on the virtual device; a hardware device switches at once.
+Gapless on the virtual device; a hardware device switches at once. The **←** / **→** buttons after them move the current sequence one place
+earlier or later, onto another button (on the Tracks tab, **↑** / **↓** move a track the same way).
 
 ### 💾 Keep your work
 Ostinato saves the **whole state** (every note, sound, mix and setting) to a file on your computer, as often as you like.

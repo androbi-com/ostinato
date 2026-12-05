@@ -822,6 +822,18 @@ def register(mcp, session) -> list[str]:
                 return f"Not created: {ex}"
             return "\n".join(out)
 
+        @tool(WRITE)
+        async def ostinato_move_sequence(name: str, to: int) -> str:
+            """Move a sequence of the project in use to another place in its order (to: 1-based; the sequence
+            buttons 1-8 of the page and of a MIDI controller start the first eight); the ones between move one
+            place."""
+            from . import projects as PJ
+
+            try:
+                return await _run(session.move_sequence, name, to)
+            except (PJ.ProjectError, ValueError) as ex:
+                return f"Not moved: {ex}"
+
         @tool(FILE)
         async def ostinato_save_state(name: str | None = None, note: str | None = None, exact: bool = False,
                                       overwrite: bool = False) -> str:

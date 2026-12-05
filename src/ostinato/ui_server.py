@@ -864,7 +864,7 @@ def register(mcp, manager) -> None:
         """open_sequence {name} (it becomes Ostinato's sequence; the one left is kept), new_sequence {name?},
         save {exact?} (the current sequence, kept now; exact: with the device's own copy), revert {} (the current
         sequence as last kept), rename {name, new}, duplicate {new} (the current one saved as a new sequence, which
-        becomes the current one), delete_sequence {name}, new {name?} (an empty project with one empty sequence),
+        becomes the current one), delete_sequence {name}, move_sequence {name, to} (to place `to`, 1-based), new {name?} (an empty project with one empty sequence),
         open {name} (another project), adopt_folder {} (create the projects folder and move the projects there),
         add_track {kind: melodic / drums}, remove_track {track} (the ones after it move up one),
         move_track {track, to} (it becomes track `to`; the ones between move one place)."""
@@ -904,6 +904,8 @@ def register(mcp, manager) -> None:
                     raise ST.StateError(f"a sequence {new!r} exists")
                 x, _ = await run(s.save_state, new, None, False, False)
                 return JSONResponse({"text": f"saved as {x.name!r}"})
+            if op == "move_sequence":
+                return JSONResponse({"text": await run(s.move_sequence, name or "", int(d.get("to") or 0), "ui")})
             if op == "delete_sequence":
                 out = await run(s.delete_sequence, name or "")
                 return JSONResponse({"text": out[0], "lines": out})
