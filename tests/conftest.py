@@ -29,6 +29,7 @@ def wait_for(cond, timeout=60.0):  # (only a failure takes that long: a CI runne
 def _projects_folder(tmp_path, monkeypatch):
     """Never the user's Documents/Ostinato: a projects folder of the test's own (not created: as before the offer)."""
     monkeypatch.setenv("OSTINATO_PROJECTS_DIR", str(tmp_path / "Documents" / "Ostinato"))
+    monkeypatch.setenv("OSTINATO_NO_CONTROLLERS", "1")  # (a controller plugged in stays the user's)
 
 
 @pytest.fixture

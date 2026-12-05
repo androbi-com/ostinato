@@ -1,0 +1,63 @@
+{
+  "_": "Any MIDI controller: bind its knobs and buttons in Settings > Controllers (Learn, then touch the control).",
+  "enabled": false,
+  "input": "",
+  "output": "",
+  "knobs": "absolute",
+  "_knobs": "what the knobs send: absolute (where they are, 0-127), relative (64 is still: 65 = one step on, 63 one back), twos (1 on, 127 back), sign (1 on, 65 back)",
+  "pan_step": 2,
+  "level_step": 1,
+  "feedback": false,
+  "_feedback": "send the lights of bound buttons (mute, solo, active, play) back to the controller",
+  "mapping": {
+    "_open": true,
+    "generate": "",
+    "undo": "",
+    "clear": "",
+    "algorithm_prev": "",
+    "algorithm_next": "",
+    "active_prev": "",
+    "active_next": "",
+    "play": "",
+    "shift": "",
+    "param 1": "",
+    "param 2": "",
+    "param 3": "",
+    "param 4": "",
+    "param 5": "",
+    "param 6": "",
+    "param 7": "",
+    "param 8": "",
+    "level 1": "",
+    "level 2": "",
+    "level 3": "",
+    "level 4": "",
+    "mute 1": "",
+    "mute 2": "",
+    "mute 3": "",
+    "mute 4": ""
+  },
+  "_mapping": "what does what: an action and the control bound to it (\"cc 1/20\": channel 1, CC 20; \"note 10/36\"). Slots count in the bank: \"level 1\" is its first track; \"param 1\" the active track's first option. Learn them in Settings > Controllers",
+  "_ui": {
+    "choices": {
+      "knobs": [
+        "absolute",
+        "relative",
+        "twos",
+        "sign"
+      ]
+    },
+    "ranges": {
+      "pan_step": [
+        1,
+        10,
+        1
+      ],
+      "level_step": [
+        1,
+        10,
+        1
+      ]
+    }
+  }
+}

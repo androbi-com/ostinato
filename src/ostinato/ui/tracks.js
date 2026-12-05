@@ -221,14 +221,19 @@ function TrackCard({ t, st }) {
     <button aria-pressed=${view === name} onClick=${() => setKey(views, t.track, name)}>
       ${label}</button>`;
   return html`
-    <article class="track ${t.kind} ${folded ? "collapsed" : ""}" id=${`track-${t.track}`}>
+    <article class="track ${t.kind} ${folded ? "collapsed" : ""} ${st.active_track === t.track ? "active" : ""}"
+      id=${`track-${t.track}`}>
       <!-- the head: fold, number, the sound, (unfolded) the view, remove; below: the mix, key, pattern -->
       <div class="track-head">
         <button class="fold" aria-expanded=${!folded} aria-controls=${`track-body-${t.track}`}
           title=${folded ? "Show this track" : "Hide this track"} onClick=${() => toggleTrack(t.track)}>
           <svg class="tri" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
             <path d="M1.5 3.5 L10.5 3.5 L6 9.5 Z" fill="currentColor" /></svg></button>
-        <span class="track-num">${t.track}</span>
+        <button class="track-num" aria-pressed=${st.active_track === t.track}
+          title=${st.active_track === t.track ? "The active track (a MIDI controller's option knobs and buttons work on it): click to make none active"
+            : "Make this the active track (a MIDI controller's option knobs and buttons work on it)"}
+          onClick=${() => act(`/api/ui/track/${t.track}/active`, { active: st.active_track !== t.track }, "Active track")}>
+          ${t.track}</button>
         <div class="head-line">
           ${can("sounds") && !t.sound_fixed ? html`<${SoundSelect} t=${t} />`
             : html`<span class="track-title" title=${t.sound_fixed || null}>${t.instrument || t.name}</span>`}
@@ -446,10 +451,20 @@ function Mix({ t }) {
     ${t.pan && html`<${MixSlider} t=${t} what="pan" label="Pan" text=${panText} />`}`;
 }
 
-// the algorithm chosen for a track (else the first for its kind)
+// the algorithm chosen for a track: kept on the server (a controller changes it too); one chosen here just now
+// (algoChoice) until the server has it
 function chosenAlgo(t, st) {
   const algos = st.algorithms.filter(a => a.kinds.includes(t.kind));
-  return algos.find(a => a.name === algoChoice.value[t.track]) || algos[0];
+  const server = t.selection && t.selection.algorithm;
+  const pending = algoChoice.value[t.track];
+  return algos.find(a => a.name === (pending || server)) || algos[0];
+}
+function chooseAlgo(t, name) {
+  setKey(algoChoice, t.track, name);
+  setKey(optionsOpen, t.track, true);
+  api(`/api/ui/track/${t.track}/selection`, "POST", { algorithm: name })
+    .catch(e => toast(e.message, true))
+    .finally(() => setTimeout(() => setKey(algoChoice, t.track, undefined), 1500));  // (the poll has it by then)
 }
 
 // The algorithm line: its triangle opens the one area below it, the list (those that create a sequence, those that
@@ -476,7 +491,7 @@ function Algorithms({ t, st, data, armed }) {
         <svg class="tri" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
           <path d="M1.5 3.5 L10.5 3.5 L6 9.5 Z" fill="currentColor" /></svg></button>
       <select class="algo" aria-label=${`Algorithm of track ${t.track}`} value=${algo.name}
-        onChange=${e => { setKey(algoChoice, t.track, e.target.value); setKey(optionsOpen, t.track, true); }}>
+        onChange=${e => chooseAlgo(t, e.target.value)}>
         ${group("Create (replaces the notes)", algos.filter(a => a.initializes))}
         ${group("Vary (changes the notes)", algos.filter(a => !a.initializes))}
       </select>
@@ -498,6 +513,9 @@ function GenOptions({ t, st, algo, data, armed, post }) {
   const [error, setError] = useState("");
   const [plan, setPlan] = useState(null);
   const [edits, setEdits] = useState(0);  // (the form changed: ask for the plan again)
+  const [rev, setRev] = useState(0);  // (the options changed elsewhere, e.g. a controller's knob: the form again)
+  const touched = useRef(0);  // (when the form was last changed here)
+  const sel = t.selection && t.selection.algorithm === algo.name ? t.selection.options || {} : null;
   const sid = encodeURIComponent(`generators:${algo.name}`);
   useEffect(() => {
     let live = true;
@@ -508,7 +526,7 @@ function GenOptions({ t, st, algo, data, armed, post }) {
   useLayoutEffect(() => {
     if (!setup) return;
     const d = clone(setup.values);
-    const last = (lastOptions.value[t.track] || {})[algo.name] || {};
+    const last = sel && Object.keys(sel).length ? sel : (lastOptions.value[t.track] || {})[algo.name] || {};
     for (const p of algo.asks) if (getPath(last, p) !== undefined) setPath(d, p, clone(getPath(last, p)));
     draft.current = d;
     if (!algo.asks.length || !box.current) { setEdits(n => n + 1); return; }  // (no options: only the plan)
@@ -520,14 +538,26 @@ function GenOptions({ t, st, algo, data, armed, post }) {
     let timer = 0;
     const changed = e => {
       showIf(el, d, ui);
+      touched.current = Date.now();
       clearTimeout(timer);
-      timer = setTimeout(() => setEdits(n => n + 1), e.type === "input" ? 400 : 0);
+      timer = setTimeout(() => {
+        setEdits(n => n + 1);
+        api(`/api/ui/track/${t.track}/selection`, "POST", { algorithm: algo.name, options: chosen() })
+          .catch(e => toast(e.message, true));  // (kept on the server: a controller turns from there)
+      }, e.type === "input" ? 400 : 0);
     };
     el.addEventListener("change", changed);
     el.addEventListener("input", changed);
     setEdits(n => n + 1);
     return () => { clearTimeout(timer); el.removeEventListener("change", changed); el.removeEventListener("input", changed); };
-  }, [setup]);
+  }, [setup, rev]);
+  // options changed elsewhere (a controller): the form again, unless it is being changed here
+  useEffect(() => {
+    if (!sel || !draft.current || Date.now() - touched.current < 2500) return;
+    const differs = algo.asks.some(p => getPath(sel, p) !== undefined
+      && JSON.stringify(getPath(sel, p)) !== JSON.stringify(getPath(draft.current, p)));
+    if (differs) setRev(n => n + 1);
+  }, [JSON.stringify(sel)]);
   // the plan for these options, on the pattern as it is now
   const steps = data && data.grid ? data.grid.steps : null;
   useEffect(() => {

@@ -422,6 +422,34 @@ back to the centre after a pause far from it, the original value back afterwards
 only for the selected track, so select the armed track on the FM-1) and `keys` (any key; it still sounds, and
 records with REC on).
 
+## MIDI controllers (`ostinato/surfaces/`)
+Control surfaces for the page's knobs and buttons; independent of the device's own controls (generative mode).
+- `params.py`: an algorithm's options before a run (its `asks`) as turnable params, by the same `_ui` rules as the
+  page's form (choices, `#track`, `@table`, ranges by path or `a.*`, labels, `show_if`). Lists, tables and texts are
+  left to the page. A setting that may be empty (`null`) with a range gets one notch below the range: empty (the page
+  shows the same notch on its slider, named by the placeholder).
+- `hub.py`: `Choices` keeps per track the algorithm chosen and, per algorithm, the options set for it, and the active
+  track (one at a time), in `<setup folder>/choices.json`. The page reads them from `/api/ui/state` (`tracks[].selection`,
+  `active_track`) and writes them with `POST /api/ui/track/{t}/selection` and `/active`; Generate from the page keeps
+  its options there too. `Hub` opens the enabled controllers' ports when they appear (every 2 s), runs what they send
+  one after the other on its own thread (mix turns, mute / solo / active, option turns, actions: generate, undo,
+  clear, algorithm_next/prev, save_default, play, active_next/prev, bank_next/prev) and shows its `View` on them
+  after each change and every half second. `OSTINATO_NO_CONTROLLERS=1` (set by the tests) keeps it off the ports.
+- `base.py`: a driver is a `Setup` (`controllers/<name>.json`, in the Settings tab under Controllers) with `input` /
+  `output` port patterns (parts of the names, `|` between alternatives), `receive(bytes)`, `show(view)` (send only
+  what changed), `start` / `stop`. `learn_table`: the settings table (action → `"cc 1/20"` / `"note 10/36"`) that
+  Learn fills (`POST /api/ui/controllers/learn {controller, action}`: the next control touched; `/api/ui/controllers`:
+  state, bindings, the last messages).
+- `launch_control_3.py`: Novation Launch Control 3 (programmer's guide v1.1) on its DAW port: DAW mode on start
+  (`9F 0C 7F`), off on stop; both encoder rows relative (CC 77-92, 64 = still). Mixer mode (CC 30 = 1): row 1 pan,
+  row 2 level of the bank's tracks, buttons 37-44 mute / solo / active (Shift + button: active). Control mode
+  (CC 30 = 2): encoder 1 the active track's algorithm, encoders 2-16 its params 1-15, buttons = `control_buttons`. Screen: the stationary display (title +
+  8 names), each encoder's temporary display (title, name, value), the overlay for an action's result; LEDs by
+  palette index. The side buttons' CCs are not in the guide: `side_buttons` is learned.
+- `mapped.py`: any controller by its `mapping` (`pan N`, `level N`, `mute N`, `solo N`, `active N`, `algorithm`, `param N`,
+  `shift`, the actions); knobs absolute or relative (`relative` 64-centred, `twos`, `sign`); `feedback` sends the
+  bound buttons' lights. `mpc_one` is a preset of it (USB or "Akai Network - MIDI" ports).
+
 ## Notes on SLOOP
 
 The editor protocol (SysEx `F0 7D 46 4C <cmd> ... F7`, every data byte 7 bit) is documented in SLOOP's

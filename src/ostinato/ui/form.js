@@ -127,6 +127,19 @@ export function control(dv, getter, setter, path, ui, root) {
     return [sel];
   }
   if (typeof dv === "number") return numberControl(getter, setter, rangeFor(ui, path), Number.isInteger(dv) && !rangeFor(ui, path));
+  // a number in a range that may be left empty: a slider whose first notch (below the range) is "empty"
+  if (dv === null && rangeFor(ui, path)) {
+    const [lo, hi, step] = rangeFor(ui, path);
+    const empty = String((ui.placeholders || {})[path] || "empty").replace(/^empty: /, "");
+    const below = lo - step;
+    const rng = h("input", { type: "range", min: below, max: hi, step, value: getter() ?? below });
+    const out = h("span", { class: "range-value" });
+    const show = () => { const v = getter(); out.textContent = v == null ? empty : String(v); out.classList.toggle("empty", v == null); };
+    rng.oninput = () => { const v = Number(rng.value); setter(v <= below + step / 2 ? null : v); show(); };
+    rng.onchange = rng.oninput;
+    show();
+    return [rng, out];
+  }
   // a number that may be left empty
   if (dv === null) {
     const t = h("input", { type: "number", value: getter() ?? "", style: "width:12em",

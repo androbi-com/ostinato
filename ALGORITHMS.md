@@ -290,7 +290,8 @@ now be outside it (change the key in the track card to follow them).
 
 ## `art_mutate`
 
-**Track kinds:** melodic and chord tracks.
+**Track kinds:** melodic and chord tracks. **Asks before a run:** `probability`, `random`, `polyphony`,
+`density` (the device's own four).
 
 Mutates a segment of a pattern and keeps its musical identity. Runs are cumulative: each run changes the result of
 the previous run, and normal undo restores the previous result.
@@ -324,7 +325,7 @@ selected.
 
 ## `art_spice`
 
-**Track kinds:** melodic, chord, and drum tracks.
+**Track kinds:** melodic, chord, and drum tracks. **Asks before a run:** `amount`.
 
 Applies deterministic gate, ratchet, and silence variations over a saved pre-spice pattern. It is non-destructive:
 amount `0` restores the base pattern, larger amounts retain smaller-amount changes and add more, and the same seed
@@ -349,7 +350,7 @@ for the returned pitch sequence.
 
 ## `art_dice`
 
-**Track kinds:** melodic, chord, and drum tracks.
+**Track kinds:** melodic, chord, and drum tracks. **Asks before a run:** `amount` (empty: the track's last).
 
 Rerolls the spice seed without changing the pattern's pitches or explicitly mutating notes. It uses
 `art_spice`'s gate, ratchet, silence, and tail settings.

@@ -538,6 +538,7 @@ def run(port: int, simulate: str | None = None, midi_port: str | None = None, vi
     holder["server"] = server
 
     manager.start()
+    ui_server.hub_of(manager).start()  # (MIDI controllers: their ports opened when they are there)
 
     def warm():  # music21's first import takes a few seconds: not on the first staff request
         try:
@@ -563,6 +564,7 @@ def run(port: int, simulate: str | None = None, midi_port: str | None = None, vi
             return 1
     finally:
         print("stopping: releasing the device ...", flush=True)
+        ui_server.hub_of(manager).stop()
         manager.stop()
         try:
             if (read_info() or {}).get("pid") == os.getpid():

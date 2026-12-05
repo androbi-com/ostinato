@@ -14,8 +14,52 @@ export async function loadSetups() {
   const groups = {};
   for (const su of r.setups) (groups[su.group] = groups[su.group] || []).push(su);
   for (const [g, list] of Object.entries(groups)) {
-    box.append(h("div", { class: "setup-group" }, h("h2", { text: g }), ...list.map(setupCard)));
+    box.append(h("div", { class: "setup-group" }, h("h2", { text: g }),
+      g === "Controllers" ? controllersPanel() : null, ...list.map(setupCard)));
   }
+}
+
+// ---------------------------------------------------------------- MIDI controllers
+// Each controller: found or not, what it does now; for one that learns, its actions with the control bound to each
+// (Learn: the next control touched on it); the last messages that came from the controllers (to see what a control
+// sends). Looked at again every second and a half while the Settings tab is shown.
+let ctlTimer = 0;
+function controllersPanel() {
+  const box = h("div", { class: "controllers" }, h("div", { class: "empty", text: "looking…" }));
+  const learn = (controller, action, clear) =>
+    api("/api/ui/controllers/learn", "POST", clear ? { controller, action, clear: true } : { controller, action })
+      .then(r => { if (r.text) toast(r.text); refresh(); }).catch(e => toast(e.message, true));
+  let openOne = null;  // (the controller whose bindings are unfolded)
+  const draw = r => {
+    const recent = r.recent.slice(0, 8);
+    box.replaceChildren(
+      ...r.controllers.map(c => {
+        const learning = r.learning && r.learning[0] === c.name ? r.learning[1] : null;
+        const det = h("details", { class: "ctl-bind" },
+          h("summary", { text: `Bindings (${Object.values(c.bound).filter(Boolean).length} of ${c.learn.length})` }),
+          h("div", { class: "ctl-actions" }, ...c.learn.map(a => h("div", { class: `ctl-action ${learning === a ? "learning" : ""}` },
+            h("span", { class: "a", text: a }),
+            h("span", { class: "b", text: learning === a ? "touch the control…" : c.bound[a] || "—" }),
+            learning === a ? h("button", { class: "ghost small", onclick: () => learn(null, null) }, "Cancel")
+              : h("button", { class: "ghost small", onclick: () => learn(c.name, a) }, "Learn"),
+            c.bound[a] ? h("button", { class: "ghost small", title: "Unbind", onclick: () => learn(c.name, a, true) }, "×") : null))));
+        det.open = openOne === c.name || !!learning;
+        det.addEventListener("toggle", () => { openOne = det.open ? c.name : openOne === c.name ? null : openOne; });
+        return h("div", { class: `ctl ${c.connected ? "on" : ""}` },
+          h("div", { class: "ctl-head" }, h("span", { class: "dot" }), h("b", { text: c.title }),
+            h("span", { class: "hint", text: c.state + (c.detail ? ` · ${c.detail}` : "") })),
+          ...(c.learn.length ? [det] : []));
+      }),
+      h("div", { class: "ctl-recent" }, h("span", { class: "hint", text: "Last from the controllers: " }),
+        recent.length ? recent.map(x => h("code", { text: `${x.message}${x.did ? ` → ${x.did}` : ""}` }))
+          : h("span", { class: "hint", text: "nothing yet" })),
+      ...(r.message ? [h("div", { class: "hint", text: `Last: ${r.message}` })] : []));
+  };
+  const refresh = () => api("/api/ui/controllers").then(draw).catch(e => box.replaceChildren(h("div", { class: "notice", text: e.message })));
+  clearInterval(ctlTimer);
+  ctlTimer = setInterval(() => { if (box.isConnected && box.offsetParent) refresh(); else if (!box.isConnected) clearInterval(ctlTimer); }, 1500);
+  refresh();
+  return box;
 }
 
 // the same values, whatever the order of their keys

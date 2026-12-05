@@ -17,6 +17,7 @@
   --off: #a7a5a0;
   --mute: #f08a24;
   --solo: #e8c547;
+  --active: #d64545;
   --shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 4px 16px rgba(0, 0, 0, .04);
   --radius: 12px;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
@@ -137,6 +138,12 @@ select.algo { width: auto; min-width: 0; padding: 3px 6px; font-size: 13px; }
   background: color-mix(in srgb, var(--note) 15%, transparent); color: var(--note);
 }
 .track.drums .track-num { background: color-mix(in srgb, var(--drum) 15%, transparent); color: var(--drum); }
+button.track-num { border: 0; padding: 0; cursor: pointer; font: inherit; font-weight: 700; }
+button.track-num:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.track.active .track-num, .track.drums.active .track-num { background: var(--active); color: #fff; }
+.track.active { box-shadow: var(--shadow), inset 3px 0 0 var(--active); }
+.range-value { font-size: 12px; font-variant-numeric: tabular-nums; min-width: 3em; }
+.range-value.empty { color: var(--muted); font-style: italic; }
 .track-title { font-weight: 600; }
 select.track-title.sound { max-width: 260px; font: inherit; font-weight: 600; }
 .tag { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--grid); color: var(--muted); }
@@ -409,3 +416,17 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
 .gen-plan.misfit { color: var(--warn); }
 .gen-plan.error { color: var(--accent); }
 .gen-lengths { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+
+/* the Settings tab's MIDI controllers */
+.controllers { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.controllers .ctl { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--panel); }
+.controllers .ctl-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.controllers .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--off); }
+.controllers .ctl.on .dot { background: var(--ok); }
+.controllers .ctl-bind summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-top: 4px; }
+.controllers .ctl-actions { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 16px; margin-top: 6px; }
+.controllers .ctl-action { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.controllers .ctl-action .a { min-width: 8.5em; }
+.controllers .ctl-action .b { flex: 1; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.controllers .ctl-action.learning .b { color: var(--active); font-style: italic; }
+.controllers .ctl-recent { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }

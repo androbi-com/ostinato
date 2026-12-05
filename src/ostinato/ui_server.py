@@ -163,12 +163,23 @@ def _seq_json(session, track: int) -> dict:
             "events": evs}
 
 
+def hub_of(manager):
+    """The controllers' hub (also where each track's algorithm and options are kept): one per manager."""
+    h = getattr(manager, "hub", None)
+    if h is None:
+        from .surfaces.hub import Hub
+
+        h = manager.hub = Hub(manager)
+    return h
+
+
 def _setup_classes(manager) -> list:
     from . import generative as G
     from .generative.engine import GestureSetup
     from .settings import Settings
+    from .surfaces.hub import controller_classes
 
-    out = [Settings] + [G.REGISTRY[n] for n in G.names()] + [GestureSetup]
+    out = [Settings] + [G.REGISTRY[n] for n in G.names()] + [GestureSetup] + controller_classes()
     if manager.backend is not None:
         out += manager.backend.setups()
     return out
@@ -240,6 +251,8 @@ def register(mcp, manager) -> None:
             if st.get("connected") and not s.not_ready():
                 out["playing"] = s.playing()
 
+                hub = hub_of(m)
+
                 def collect():
                     from . import generative as G
 
@@ -258,7 +271,8 @@ def register(mcp, manager) -> None:
                                        "muted": s.track_muted(t.track) if s.backend.mixer else None,
                                        "solo": s.track_soloed(t.track) if s.backend.mixer else None,
                                        "level": _mix_json(s.track_level(t.track)) if s.backend.mixer else None,
-                                       "pan": _mix_json(s.track_pan(t.track)) if s.backend.mixer else None})
+                                       "pan": _mix_json(s.track_pan(t.track)) if s.backend.mixer else None,
+                                       "selection": hub.selection(t.track)})
                     eng = s.engine
                     armed = [{"track": a.track, "algorithm": a.algorithm, "control": a.source, "kind": a.kind,
                               "runs": a.runs, "depth": a.depth, "last": a.last, "warnings": a.warnings}
@@ -317,7 +331,8 @@ def register(mcp, manager) -> None:
                     keys = {"shared": {"root": sk.root, "scale": sk.scale, "name": SC.key_name(sk)},
                             "roots": list(SC.NOTE_NAMES), "scales": list(SC.SCALES)}
                     link = {"link": s.link, "why": s.link_why}  # (the live link to the device: "on" / "waits" / "off")
-                    return {"project": s.project_info(), "tracks": tracks, "keys": keys, "groove": groove, "link": link, "armed": armed, "algorithms": algos, "controls": ctrls,
+                    return {"active_track": hub.choices.active, "choices_version": hub.choices.version,
+                            "project": s.project_info(), "tracks": tracks, "keys": keys, "groove": groove, "link": link, "armed": armed, "algorithms": algos, "controls": ctrls,
                             "tempo": s.tempo(), "tempo_note": s.tempo_note(),
                             "tempo_range": {"min": r[0], "max": r[1], "step": r[2]} if r else None}
                 out.update(await run(collect))
@@ -398,11 +413,61 @@ def register(mcp, manager) -> None:
             needs(s, "writer")
             t = track_arg(request, s)
             steps = d.get("steps")
+            if d.get("algorithm"):
+                hub_of(manager).keep(t, d["algorithm"], d.get("options"))
             r = await run(lambda: s.engine.run_once(t, d.get("algorithm") or "melodic_swapper", d.get("options") or None,
                                                     steps=None if steps is None else int(steps)))
             return JSONResponse({"text": f"{r['algorithm']}: " + "; ".join(r["changes"]), "scale": r["scale"]})
         except (KeyError, ValueError, TypeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
+
+    @mcp.custom_route("/api/ui/track/{track}/selection", methods=["POST"])
+    async def selection(request: Request):
+        # the track's algorithm and its options before a run, as chosen on the page ({algorithm, options}); kept on
+        # the server, where a controller's knobs change them too
+        s, err = session_or_error()
+        if err:
+            return err
+        d = await body(request)
+        try:
+            t = track_arg(request, s)
+            if not d.get("algorithm"):
+                raise ValueError("algorithm?")
+            await run(hub_of(manager).keep, t, str(d["algorithm"]), d.get("options"))
+            return JSONResponse({"selection": hub_of(manager).selection(t)})
+        except (KeyError, ValueError, TypeError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    @mcp.custom_route("/api/ui/track/{track}/active", methods=["POST"])
+    async def track_active(request: Request):
+        # the active track (one at a time: what a controller's option knobs and actions work on); {active: bool}
+        s, err = session_or_error()
+        if err:
+            return err
+        d = await body(request)
+        try:
+            t = track_arg(request, s)
+            ch = hub_of(manager).choices
+            ch.set_active(t if d.get("active", True) else (None if ch.active == t else ch.active))
+            return JSONResponse({"active_track": ch.active})
+        except (KeyError, ValueError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    @mcp.custom_route("/api/ui/controllers", methods=["GET"])
+    async def controllers(request: Request):
+        return JSONResponse(await run(hub_of(manager).status))
+
+    @mcp.custom_route("/api/ui/controllers/learn", methods=["POST"])
+    async def controllers_learn(request: Request):
+        # {controller, action}: the next control touched on it is bound to the action; {} stops learning;
+        # {controller, action, clear: true} unbinds it
+        d = await body(request)
+        h = hub_of(manager)
+        if d.get("clear") and d.get("controller") and d.get("action"):
+            await run(h.unbind, str(d["controller"]), str(d["action"]))
+            return JSONResponse({"text": f"{d['action']}: not bound"})
+        h.learn(d.get("controller"), d.get("action"))
+        return JSONResponse({"learning": list(h.learning) if h.learning else None})
 
     @mcp.custom_route("/api/ui/track/{track}/preview", methods=["POST"])
     async def generate_preview(request: Request):
@@ -846,7 +911,10 @@ def register(mcp, manager) -> None:
                 n = await run(s.add_track, kind, "ui")
                 return JSONResponse({"text": f"track {n} added ({kind})", "track": n})
             if op == "remove_track":
-                return JSONResponse({"text": await run(s.remove_track, int(d.get("track") or 0), "ui")})
+                n = int(d.get("track") or 0)
+                text = await run(s.remove_track, n, "ui")
+                hub_of(manager).choices.removed(n)
+                return JSONResponse({"text": text})
             if op == "new":
                 out = await run(s.new_project, name)
                 return JSONResponse({"text": out[0], "lines": out})
@@ -902,7 +970,9 @@ def register(mcp, manager) -> None:
                 d["id"] = _setup_id(cls)
                 d["title"] = {":settings": "Ostinato", "generators:gesture": "Gestures (generative mode)",
                               "virtual_gm:device": "Virtual device"}.get(d["id"], cls.name.replace("_", " "))
-                d["group"] = ("General" if d["id"] == ":settings" else "Algorithms" if d["id"].startswith("generators:") and d["id"] != "generators:gesture"
+                if d["id"].startswith("controllers:"):
+                    d["title"] = cls.title
+                d["group"] = ("General" if d["id"] == ":settings" else "Controllers" if d["id"].startswith("controllers:") else "Algorithms" if d["id"].startswith("generators:") and d["id"] != "generators:gesture"
                               else "Generative mode" if d["id"] == "generators:gesture" else "Device")
                 out.append(d)
             return out

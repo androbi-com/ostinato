@@ -96,6 +96,20 @@ progression, it offers the lengths that would. All nine algorithms and their set
   12 synth engines), or a drum kit.
 - Set **level** and **pan**, **mute** or **solo** tracks (solo: on the virtual device), set the **tempo**, and **start / stop** playback. You hear changes as it plays.
 
+### 🎚️ MIDI controllers
+Turn knobs instead of typing into boxes. A **Novation Launch Control 3** works as soon as it is plugged in (Ostinato puts
+it into its DAW mode):
+- **DAW Mixer mode**: the upper row of encoders pans eight tracks, the lower row sets their levels, the buttons mute
+  them (or solo them, or pick the **active track**: one at a time, Shift + a button). The screen names the tracks.
+- **DAW Control mode**: the first encoder chooses the active track's algorithm, the others set its options (the same
+  ones as on the page); the buttons **Generate**, **Undo**, **Clear** (with Shift), save the options as the default,
+  play, and move to the previous / next track.
+  The screen shows each option's name and value as you turn it.
+
+Any other controller, such as an **Akai MPC One** in its controller mode, works by **Learn**: in Settings →
+Controllers, press Learn next to what a control should do, then touch the control. The page and the controller stay
+in step: a knob turned on the controller moves the option on the page.
+
 ### 💾 Keep your work
 Ostinato saves the **whole state** (every note, sound, mix and setting) to a file on your computer, as often as you like.
 - **Load** a saved state to look at it and compare it with the device before anything changes.
@@ -106,7 +120,7 @@ Ostinato saves the **whole state** (every note, sound, mix and setting) to a fil
 
 ### 🖥️ A page in your browser
 Tracks with live step rolls and staffs, folded to their sound and mix (**S**olo, **M**ute, level, pan) or open to the key, the
-pattern and the algorithms (**Generate** / Undo / Clear); the keys; play and tempo; saved states; settings for every algorithm and the sound output; and a log of everything
+pattern and the algorithms (**Generate** / Undo / Clear); the active track for a MIDI controller (click its number); the keys; play and tempo; saved states; settings for every algorithm and the sound output; and a log of everything
 that happened. You can use the page without Claude. Writing particular notes is Claude's part.
 
 ---
