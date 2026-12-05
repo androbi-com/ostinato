@@ -1,0 +1,161 @@
+{
+  "_doc": "bass_line: a bass line over the chords of another track (or of a progression): roots on the chord changes, fifths, approaches to the next chord, in the style chosen. Copy this file to your setup folder and change any value; keys starting with _ are comments.",
+  "style": "roots",
+  "_style": "roots: pumping eighths on the roots; root-fifth: root and fifth on beats 1 and 3, a pickup now and then; walking: a note every beat, steps and chord tones, approaching each chord; funk: syncopated sixteenths, octave pops, dead notes.",
+  "harmony": "auto",
+  "_harmony": "Where the chords come from: \"auto\" (the first other track with chords), a track number, or \"progression\".",
+  "progression": "ii-V7-I",
+  "_progression": "With harmony \"progression\": a progression's name (as chord_progression knows them) or roman numerals.",
+  "rhythm": "style",
+  "_rhythm": "style: the style's own rhythm; follow chords: the chords' track's rhythm, its important hits shared; follow kick: the kick of a drum track (bass and kick together).",
+  "guide": "auto",
+  "_guide": "With rhythm follow: the track to follow; auto: the chords' track (follow chords) or the first drum track (follow kick).",
+  "match": "most hits",
+  "_match": "With rhythm follow: how many of the guide's hits the bass shares in each bar: key hits, most hits, all hits.",
+  "extra_notes": 1,
+  "_extra_notes": "With rhythm follow: notes a bar besides the shared hits.",
+  "approach": "mixed",
+  "_approach": "The note before a chord change: chromatic (a half step to the next root), diatonic (a scale step), mixed, none (no approach: as any other note).",
+  "register": "standard",
+  "_register": "standard: E1-D3 (a 4-string bass); low: E1-A2; high: A1-A3; 5-string: B0-C3; custom: note_range.",
+  "repeat": "1 bar",
+  "_repeat": "1 bar / 2 bars: that rhythm in every bar (the notes follow the chords); none: a rhythm of its own in every bar.",
+  "dead_notes": 0.3,
+  "_dead_notes": "funk: how likely a soft, short dead note fills a gap after a note.",
+  "inversions": false,
+  "_inversions": "true: a chord's lowest note is the bass's root (C/E: E); false: the chord's root.",
+  "variety": 1.0,
+  "_variety": "Below 1: the likely moves more likely; above 1: bolder.",
+  "velocity": 100,
+  "_velocity": "On the beats and the changes; the others a little softer.",
+  "note_range": {
+    "low": 28,
+    "high": 50
+  },
+  "_note_range": "With register custom: the lowest and highest note.",
+  "scale_source": "auto",
+  "_scale_source": "The key's scale: auto (the track's key), own, or a track number to borrow from.",
+  "seed": null,
+  "_seed": "null: a new line every run; a number: the same one again.",
+  "_ui": {
+    "choices": {
+      "style": [
+        "roots",
+        "root-fifth",
+        "walking",
+        "funk"
+      ],
+      "harmony": [
+        "auto",
+        "#track",
+        "progression"
+      ],
+      "rhythm": [
+        "style",
+        "follow chords",
+        "follow kick"
+      ],
+      "guide": [
+        "auto",
+        "#track"
+      ],
+      "match": [
+        "key hits",
+        "most hits",
+        "all hits"
+      ],
+      "approach": [
+        "chromatic",
+        "diatonic",
+        "mixed",
+        "none"
+      ],
+      "register": [
+        "standard",
+        "low",
+        "high",
+        "5-string",
+        "custom"
+      ],
+      "repeat": [
+        "1 bar",
+        "2 bars",
+        "none"
+      ],
+      "scale_source": [
+        "auto",
+        "own",
+        "#track"
+      ]
+    },
+    "labels": {
+      "rhythm": {
+        "style": "the style's own",
+        "follow chords": "follow the chords' track",
+        "follow kick": "follow the kick"
+      },
+      "register": {
+        "standard": "standard (E1-D3)",
+        "low": "low (E1-A2)",
+        "high": "high (A1-A3)",
+        "5-string": "5-string (B0-C3)",
+        "custom": "custom"
+      }
+    },
+    "show_if": {
+      "progression": {
+        "harmony": "progression"
+      },
+      "guide": {
+        "rhythm": [
+          "follow chords",
+          "follow kick"
+        ]
+      },
+      "match": {
+        "rhythm": [
+          "follow chords",
+          "follow kick"
+        ]
+      },
+      "extra_notes": {
+        "rhythm": [
+          "follow chords",
+          "follow kick"
+        ]
+      },
+      "dead_notes": {
+        "style": "funk"
+      },
+      "note_range": {
+        "register": "custom"
+      }
+    },
+    "ranges": {
+      "extra_notes": [
+        0,
+        16,
+        1
+      ],
+      "dead_notes": [
+        0,
+        1,
+        0.05
+      ],
+      "variety": [
+        0.25,
+        4,
+        0.05
+      ],
+      "velocity": [
+        1,
+        127,
+        1
+      ]
+    },
+    "selects": {
+      "note_range.low": "pitch",
+      "note_range.high": "pitch"
+    }
+  }
+}

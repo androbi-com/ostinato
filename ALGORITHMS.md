@@ -1,6 +1,6 @@
 # Generative Algorithms
 
-Ostinato currently provides eleven registered generative algorithms. Algorithm setups are JSON files in
+Ostinato currently provides twelve registered generative algorithms. Algorithm setups are JSON files in
 `%APPDATA%\ostinato\generators\` on Windows (or `~/.config/ostinato/generators/` on other platforms). Set
 `OSTINATO_CONFIG_DIR` to use a different setup folder.
 
@@ -154,6 +154,50 @@ the plan offers the length that holds it.
 | `fidelity` | `0.8` | Range `0..1`: 1 plays every note's role exactly on the new chord; lower lets it vary. |
 
 The style, register and ending are not used in this mode; `method` and `variety` are.
+
+## `bass_line`
+
+**Track kinds:** melodic tracks. **Asks before a run:** `style`, `harmony`, `progression`, `rhythm`, `guide`, `match`,
+`extra_notes`, `approach`, `register`, `repeat`.
+
+Replaces the sequence with a bass line over the chords of another track (or of a progression), as `chord_melody` reads
+them (a chord holds until the next one; the pattern loops), in the track's key. Like `chord_melody` it draws the line
+from a constrained Markov chain, with a bass's own weights:
+
+- **Each note's place and role.** The first note of a chord takes its root nearly always (the line starts on it);
+  other strong beats the root or the fifth; weak places any chord tone and scale steps. The note at most a beat before
+  a chord change is an **approach**: a half step below or above the next root (`approach` `"chromatic"`), a scale step
+  to it (`"diatonic"`), its fifth, or the root early. The line loops: its last note approaches the first chord.
+- **The moves**, by `style`: repeated notes and octaves (`roots`), fifths and fourths (`root-fifth`), steps, each chord
+  mostly up or mostly down (`walking`), octave pops (`funk`). After an approach the steps onto the root are favoured, so
+  it leads where it points.
+- **The rhythm** (`rhythm` `"style"`): `roots` pumping eighths, `root-fifth` beats 1 and 3 with an eighth pickup now and
+  then, `walking` every beat, `funk` syncopated sixteenths (the one kept) with dead notes (soft and short, in the gaps:
+  `dead_notes`). Or it follows another track (as `rhythm_align`): `"follow chords"` the chords' track, `"follow kick"`
+  the kick of a drum track (GM 35/36; else its lowest drum), so bass and kick play together. `repeat` `"1 bar"` / `"2
+  bars"`: the first bars' rhythm in every bar.
+
+Funk and a followed rhythm put the pattern onto 1/16 when its step is coarser (when the device has the steps for it).
+
+| Parameter | Default | Description / accepted values |
+|---|---:|---|
+| `style` | `"roots"` | `"roots"`, `"root-fifth"`, `"walking"`, `"funk"`. |
+| `harmony` | `"auto"` | `"auto"` (the first other track with chords), a track number, or `"progression"`. |
+| `progression` | `"ii-V7-I"` | With harmony `"progression"`: a name `chord_progression` knows, or roman numerals. |
+| `rhythm` | `"style"` | `"style"`, `"follow chords"`, `"follow kick"`. |
+| `guide` | `"auto"` | With a followed rhythm: a track number; `"auto"`: the chords' track, or the first drum track. |
+| `match` | `"most hits"` | With a followed rhythm: `"key hits"`, `"most hits"`, `"all hits"` of each bar shared. |
+| `extra_notes` | `1` | Range `0..16`: with a followed rhythm, notes a bar besides the shared hits. |
+| `approach` | `"mixed"` | `"chromatic"`, `"diatonic"`, `"mixed"`, `"none"` (the note before a change: as any other). |
+| `register` | `"standard"` | `"standard"` (E1-D3), `"low"` (E1-A2), `"high"` (A1-A3), `"5-string"` (B0-C3), `"custom"` (`note_range`). |
+| `repeat` | `"1 bar"` | `"1 bar"`, `"2 bars"`: that rhythm in every bar; `"none"`: each bar its own. |
+| `dead_notes` | `0.3` | Range `0..1`: funk, how likely a dead note fills a gap. |
+| `inversions` | `false` | `true`: a chord's lowest note is the bass's root (C/E: E). |
+| `variety` | `1.0` | Range `0.25..4`: below 1 the likely moves more likely, above 1 bolder. |
+| `velocity` | `100` | On the beats and the changes; the others 85% of it, dead notes 40. |
+| `note_range` | E1-D3 | With register `"custom"`. |
+| `scale_source` | `"auto"` | The key: `"auto"`, `"own"`, or a track number. |
+| `seed` | `null` | `null` for a new line every run; otherwise a number. |
 
 ## `initialize_fotf`
 

@@ -394,6 +394,13 @@ key: each chord's tones by `voicing` (trimmed to `max_notes`), every close-posit
 around the loop plus a pull towards the middle (`lead`: a shortest path over the chords for each first placement).
 The chord length is the longest of bars, half notes, beats, eighths and a step that fits the whole progression.
 
+**bass_line** reuses chord_melody's chords and key (a helper instance) and the same chain, with a bass's weights:
+per note its place (a chord change, a strong or weak beat, an approach: the note within a beat before a change, weighed
+by its distance to the next root) and role (root, fifth, third, seventh, scale, outside), per style a table of moves;
+transitions are per position (`ConstrainedChain` takes a function): into a change after an approach the steps onto
+the root are favoured, walking leans each chord's line up or down. Its rhythm: the style's pattern, or
+`music/align.py` on the chords' track or a drum track's kick.
+
 **chord_melody** writes a melody over the chords of another track (`harmony`: auto, a track, or a progression
 through chord_progression on a blank copy). `music/harmony.py` names the chord sounding at each step
 (`chords_by_step`: templates, the bass preferred; rests and single notes carry the last chord; the pattern loops).
