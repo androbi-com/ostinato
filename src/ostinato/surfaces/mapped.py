@@ -92,6 +92,10 @@ class Mapped(Controller):
                 on = bool(t and (t.muted if kind == "mute" else t.solo if kind == "solo" else t.active))
             elif action == "play":
                 on = bool(view.playing)
+            elif kind == "sequence" and n.isdigit():
+                k = int(n)
+                name = view.sequences[k - 1] if k <= len(view.sequences) else None
+                on = bool(name) and name in (view.cued, view.sequence)
             if on is None:
                 continue
             m = spec_message(spec, 127 if on else 0)

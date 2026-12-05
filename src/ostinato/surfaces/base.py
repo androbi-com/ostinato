@@ -24,8 +24,9 @@ DEFAULTS_DIR = Path(__file__).parent / "defaults"
 
 # what a control can do (the generic mapping's names; a driver may use them too)
 TRACK_ACTIONS = ("pan", "level", "mute", "solo", "active")  # + the slot: "pan 1" (the bank's first track)
+SEQUENCES = 8  # the project's first 8 sequences can be started from a controller ("sequence 1".."sequence 8")
 ACTIONS = ("generate", "undo", "clear", "algorithm_next", "algorithm_prev", "save_default", "play",
-           "active_next", "active_prev", "bank_next", "bank_prev")
+           "active_next", "active_prev", "bank_next", "bank_prev") + tuple(f"sequence {i}" for i in range(1, SEQUENCES + 1))
 
 
 @dataclass
@@ -52,6 +53,9 @@ class View:
     playing: bool | None = None
     undo: int = 0
     message: str = ""  # the last action's result, for a screen
+    sequences: list[str] = field(default_factory=list)  # the project's first 8 (what "sequence N" starts)
+    sequence: str | None = None  # the one playing (or loaded)
+    cued: str | None = None  # the one that starts at the switch
 
 
 class Controller(Setup):

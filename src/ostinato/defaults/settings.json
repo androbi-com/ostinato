@@ -14,13 +14,17 @@
   "_start_virtual": "Start with the virtual device at once, even with a device plugged in. From the next start of the device server. (OSTINATO_VIRTUAL, --virtual)",
   "auto_virtual": true,
   "_auto_virtual": "Use the virtual device by itself when no device is found; off: wait for a device. From the next start of the device server. (OSTINATO_AUTO_VIRTUAL, --no-auto-virtual)",
+  "sequence_switch": "pattern",
+  "_sequence_switch": "While it plays, another sequence starts at: the end of the pattern (the longest track's), the next bar, the next beat, or now. The virtual device only; a device switches at once. Used at once. (OSTINATO_SEQUENCE_SWITCH)",
   "log_level": "INFO",
   "_log_level": "How much the device server writes to its log. From the next start of the device server. (OSTINATO_LOG)",
   "sloop_select_for_desc": true,
   "_sloop_select_for_desc": "FM-1 with SLOOP: may select another track for a moment to read its engine's parameter names. From the next connection to the device. (SLOOP_SELECT_FOR_DESC)",
   "_ui": {
+    "labels": {"sequence_switch": {"pattern": "the end of the pattern", "bar": "the next bar", "beat": "the next beat", "now": "now"}},
     "choices": {
-      "log_level": ["DEBUG", "INFO", "WARNING", "ERROR"]
+      "log_level": ["DEBUG", "INFO", "WARNING", "ERROR"],
+      "sequence_switch": ["pattern", "bar", "beat", "now"]
     }
   }
 }

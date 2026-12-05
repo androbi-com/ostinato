@@ -446,6 +446,10 @@ Control surfaces for the page's knobs and buttons; independent of the device's o
   (CC 30 = 2): encoder 1 the active track's algorithm, encoders 2-16 its params 1-15, buttons = `control_buttons`. Screen: the stationary display (title +
   8 names), each encoder's temporary display (title, name, value), the overlay for an action's result; LEDs by
   palette index. The side buttons' CCs are not in the guide: `side_buttons` is learned.
+- Sequences: the actions `sequence 1`..`sequence 8` start the project's first eight (its order) with
+  `Session.load_state`, as the page's Sequence list and its buttons 1-8 do. Launch Control 3 control mode: buttons 4-8
+  sequences 1-5, Shift + 4-6 sequences 6-8 (`shift_buttons`: Shift + 1 save as default, Shift + 3 clear, Shift + 7/8
+  the previous / next track); green: it plays, yellow: it starts at the switch.
 - `mapped.py`: any controller by its `mapping` (`pan N`, `level N`, `mute N`, `solo N`, `active N`, `algorithm`, `param N`,
   `shift`, the actions); knobs absolute or relative (`relative` 64-centred, `twos`, `sign`); `feedback` sends the
   bound buttons' lights. `mpc_one` is a preset of it (USB or "Akai Network - MIDI" ports).
@@ -534,6 +538,17 @@ command), every pattern up to 1024 steps.
 - **Without a device** the tools are the virtual device's, each answering that none is connected: a client that does
   not read a changed tool list again (Claude Code) has them when the virtual device is used later.
 
+
+### Switching sequences while it plays
+`load_state` while the virtual device plays and is linked writes the next sequence inside `held(at, bar)`: the player's
+`hold` keeps the audible part of what follows (patterns, programs, tracks, tempo) in a list, its data changes at once
+(the mirror stays right); `release` sets the switch's beat from the player's own count (`Sequencer.boundary`:
+"pattern" the end of the longest pattern from the origin, "bar" of the first track's meter, "beat", "now"; the
+setting `sequence_switch`). The clock thread plays the old sequence up to that beat, runs the list, sets the origin
+there (the patterns start from it) and re-anchors a new tempo: what sounds ends at its own time, nothing is skipped.
+Level and pan sent meanwhile are heard at once and again after the switch; mutes are a track's setting (at once; they
+carry over a switch, also in `load_state`). Stopping before the switch does it at once. Events `cued` {at, in_s} and
+`switched` reach the session (`Session.cued()`, the state's `project.cued`).
 ## Development
 
 ```

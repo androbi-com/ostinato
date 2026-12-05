@@ -314,8 +314,12 @@ class Hub:
         params, values = ([], [])
         if algo:
             params, values, _ = self.options(active, algo)
+        from .. import projects as PJ
+        from .base import SEQUENCES
+
+        cued = s.cued()
         return View(tracks, self.bank, active, algo, params, values, s.playing(), s.undo_depth(active) if active else 0,
-                    self.message)
+                    self.message, PJ.sequences()[:SEQUENCES], PJ.current_sequence(), cued["name"] if cued else None)
 
     def _show(self) -> None:
         if not self.controllers or self.manager.session is None:
@@ -365,6 +369,24 @@ class Hub:
         elif what == "active":
             self.choices.set_active(None if self.choices.active == track else track)
             self.message = f"track {track} active" if self.choices.active == track else "no track active"
+
+    def start_sequence(self, n: int) -> None:
+        """The project's n-th sequence (1-based): while playing, from the switch on (the settings' sequence_switch:
+        the end of the pattern...), gapless on the virtual device."""
+        from .. import projects as PJ
+
+        names = PJ.sequences()
+        if not 1 <= n <= len(names):
+            self.message = f"no sequence {n} (the project has {len(names)})"
+            return
+        name = names[n - 1]
+        cued = self.session.cued()
+        if name == PJ.current_sequence() and not cued:
+            self.message = f"{name} plays already"
+            return
+        self.session.load_state(name, source="controller")
+        cued = self.session.cued()
+        self.message = f"next: {name} in {cued['in_s']:.1f}s" if cued else f"sequence {name}"
 
     def turn_algorithm(self, delta: int = 0, position: float | None = None) -> None:
         """The active track's algorithm: `delta` on in its list (creating ones first, then varying; no wrap), or
@@ -416,6 +438,9 @@ class Hub:
             return
         if name == "play":
             self.message = "playing" if s.set_playing("toggle") else "stopped"
+            return
+        if name.startswith("sequence "):
+            self.start_sequence(int(name.split()[1]))
             return
         if track is None:
             self.message = "no track active: press R on a track"

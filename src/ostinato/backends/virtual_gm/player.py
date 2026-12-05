@@ -233,13 +233,14 @@ def compile_hits(seq: Sequence) -> list[tuple[float, float, int, int]]:
 
 
 class Sequencer:
-    """Beats in, MIDI messages out. Every track loops over its own length, all counted from the start: a pattern
-    changed while it plays is heard from here on, in its place."""
+    """Beats in, MIDI messages out. Every track loops over its own length, all counted from the origin (the start,
+    or where the last sequence switch was): a pattern changed while it plays is heard from here on, in its place."""
 
     def __init__(self, send: Callable[[int, list[int]], None]):
         self.send = send  # (port, message)
         self.drum_map: dict[int, int] = {}  # (the drum tracks' notes: played -> sent, -1: not sent)
         self.pos = 0.0  # beats played so far (what starts before this is done)
+        self.origin = 0.0  # the beat the patterns start from (0, or where the sequence was switched)
         self._due: list = []  # heap: (beat, 0 off / 1 on, order, (port, channel), pitch, velocity or id, length)
         self._on: dict[tuple, int] = {}  # sounding ((port, channel), pitch) -> the id of its note-on
         self._n = itertools.count()
@@ -269,7 +270,20 @@ class Sequencer:
         self.loop[t] = float(seq.length)
 
     def rewind(self) -> None:
+        self.origin = 0.0
         self.seek(0.0)
+
+    def boundary(self, how: str, bar: float) -> float:
+        """The next beat (from here on) a sequence switch may happen at: "pattern" the end of the longest pattern
+        (counted from the origin), "bar" (`bar` beats long), "beat", "now"."""
+        if how == "now":
+            return self.pos
+        if how == "pattern":
+            L = max((self.loop[t] for t in range(len(self.hits)) if self.hits[t]), default=bar)
+        else:
+            L = bar if how == "bar" else 1.0
+        L = L if L > 0 else 1.0
+        return self.origin + math.ceil((self.pos - self.origin) / L - 1e-9) * L
 
     def seek(self, beat: float) -> None:
         """Go on from this beat (what sounds should be silenced first)."""
@@ -278,10 +292,10 @@ class Sequencer:
 
     def _between(self, t: int, a: float, b: float):
         """The track's hits with a <= beat < b."""
-        L = self.loop[t]
+        L, o = self.loop[t], self.origin
         for start, dur, pitch, vel in self.hits[t]:
-            k = max(0, math.floor((a - start) / L) - 1)
-            while (beat := k * L + start) < b:
+            k = max(0, math.floor((a - o - start) / L) - 1)
+            while (beat := o + k * L + start) < b:
                 if beat >= a:
                     yield beat, dur, pitch, vel
                 k += 1
@@ -453,6 +467,9 @@ class Player:
         self._stop = False
         self._sent_at = 0.0
         self.late: deque = deque(maxlen=2000)  # ms, per note
+        # a sequence switch on its way: the next sequence's sounds, patterns, tempo... held back until the beat `at`
+        # (None: not released yet: more to come) {"at", "acts": [what to do then], "tracks": its tracks change}
+        self.pending: dict | None = None
         self._thread = threading.Thread(target=self._run, name="virtual-clock", daemon=True)
 
     @property
@@ -656,6 +673,7 @@ class Player:
             elif st in (0xFA, 0xFB):
                 if st == 0xFA:
                     self._start_at = 0.0
+                    self.seq.origin = 0.0
                 self._begin()
             elif st == 0xFC:
                 self._start_at = self.seq.pos
@@ -680,6 +698,9 @@ class Player:
             return
         self.playing = False
         self.seq.silence()
+        if self.pending is not None:
+            self.pending["at"] = None
+            self._switch()
         self._close_at = self._clock() + IDLE_CLOSE_S
         self.emit({"event": "transport", "playing": False, "text": f"{why} by {self.clock_name or 'the clock'}"})
         self.cv.notify_all()
@@ -725,9 +746,17 @@ class Player:
                     if (self._beat(now) - self.seq.pos) * spb > 1.0:  # (the computer slept: go on from where it was)
                         self._anchor(self.seq.pos)
                     beat = self._beat(self._clock())
+                    at = self._switch_at()
+                    if at is not None and beat >= at:  # (the old sequence up to the switch, then the new one)
+                        for b in self.seq.advance(at):
+                            self.late.append((beat - b) * spb * 1000)
+                        self._switch()
+                        continue
                     for b in self.seq.advance(beat):
                         self.late.append((beat - b) * spb * 1000)
                     due = self._t0 + self.seq.next_beat(0.5 / spb) * spb
+                    if at is not None:
+                        due = min(due, self._t0 + at * spb)
                     left = due - self._clock()
                     if left <= 0.003:  # (a wait ends a millisecond or two late: the last bit is slept)
                         if left > 0:
@@ -748,6 +777,10 @@ class Player:
             self._end("lost")
             return 3600.0
         beat = self._beat(now)
+        at = self._switch_at()
+        if at is not None and beat >= at:
+            self.seq.advance(at)
+            self._switch()
         self.seq.advance(beat)
         if self._period is None:
             return CLOCK_LOST_S
@@ -757,6 +790,62 @@ class Player:
         if nxt - late >= self._tick_beat + 1 / PPQN:  # (past the next clock: it is waited for)
             return CLOCK_LOST_S
         return max(0.0005, self._tick_t + (nxt - late - self._tick_beat) / bps - self._clock())
+
+    # ---- a sequence switch (cmd hold, then cmd release)
+    def _switch_at(self) -> float | None:
+        p = self.pending
+        return p["at"] if p is not None else None
+
+    def _defer(self, fn: Callable[[], None]) -> None:
+        """Do it now, or, while a switch is on its way, at the switch."""
+        if self.pending is not None:
+            self.pending["acts"].append(fn)
+        else:
+            fn()
+
+    def _switch(self) -> None:
+        """The switch's beat: the next sequence from here (its patterns from their start)."""
+        p, self.pending = self.pending, None
+        if p is None:
+            return
+        tempo = self.project["tempo"]
+        for fn in p["acts"]:
+            fn()
+        if p["at"] is not None:
+            self.seq.origin = p["at"]
+        if self.project["tempo"] != tempo and not self.follows and self.playing:
+            self._anchor(self.seq.pos)
+        self.emit({"event": "switched", "at": p["at"]})
+        self.cv.notify_all()
+
+    def cmd_hold(self, d):
+        """What comes next (patterns, sounds, mix, tempo, tracks) is held back until the switch (cmd release).
+        Not playing: nothing is held (it is all done at once)."""
+        if not self.playing:
+            return {"held": False}
+        if self.pending is None:
+            self.pending = {"at": None, "acts": [], "tracks": False}
+        return {"held": True}
+
+    def cmd_release(self, d):
+        """What was held is done at the switch: at the next "pattern" end (the longest one's, from the origin),
+        "bar" (d["bar"] beats), "beat" or "now". A switch already on its way keeps its beat. -> {at, in_s}."""
+        p = self.pending
+        if p is None:
+            return {"at": None}
+        if not self.playing:
+            self._switch()
+            return {"at": None}
+        how = d.get("at", "pattern")
+        if how not in ("pattern", "bar", "beat", "now"):
+            raise ValueError(f"at: pattern, bar, beat or now, not {how!r}")
+        if p["at"] is None:
+            bar = float(d.get("bar") or 4.0)
+            p["at"] = self.seq.boundary(how, bar if math.isfinite(bar) and bar > 0 else 4.0)
+        self.cv.notify_all()
+        left = max(0.0, p["at"] - self.seq.pos) * 60 / self.project["tempo"]
+        self.emit({"event": "cued", "at": p["at"], "in_s": left})
+        return {"at": p["at"], "in_s": left}
 
     # ---- the project
     def _changed(self) -> None:
@@ -823,11 +912,16 @@ class Player:
             return self.state()
         self.project["tracks"] = [old[t] if t < len(old) and old[t]["kind"] == k else new_track(k)
                                   for t, k in enumerate(kinds)]
-        self._reroute()
-        if self.out is not None:
-            self._open_more()
-            for t in range(len(kinds)):
-                self._channel(t)
+
+        def retrack():
+            self._reroute()
+            if self.out is not None:
+                self._open_more()
+                for t in range(len(self.kinds())):
+                    self._channel(t)
+        if self.pending is not None:
+            self.pending["tracks"] = True
+        self._defer(retrack)
         self._changed()
         return self.state()
 
@@ -868,7 +962,7 @@ class Player:
         t, x = self._track(d)
         s = check_seq(x["kind"], d["seq"], t)
         x["seq"] = seq_to_dict(s)
-        self.seq.set_pattern(t, s)
+        self._defer(lambda: self.seq.set_pattern(t, s))
         self._changed()
         return {"track": x}
 
@@ -885,15 +979,28 @@ class Player:
         if "muted" in d:
             new["muted"] = bool(d["muted"])
         x.update(new)
+        p = self.pending
         if "program" in new and not self.external:
-            port, ch = self.seq.routes[t]
-            self._send(port, [0xC0 | ch, x["program"]])
+            prog = x["program"]
+
+            def program():
+                port, ch = self.seq.routes[t]
+                self._send(port, [0xC0 | ch, prog])
+            self._defer(program)
         if "level" in new or "pan" in new:
-            self._mix(t)
-        if "muted" in new:
-            self.seq.muted[t] = x["muted"]
-            if x["muted"]:
-                self.seq.silence(t)
+            if p is not None and not p["tracks"]:
+                self._mix(t)  # (now, and again at the switch: after the next sequence's own)
+            self._defer(lambda: self._mix(t))
+        if "muted" in new:  # (a track's setting: it carries over a switch, so at once)
+            muted = x["muted"]
+
+            def mute():
+                self.seq.muted[t] = muted
+                if muted:
+                    self.seq.silence(t)
+            if p is not None and not p["tracks"]:
+                mute()
+            self._defer(mute)
         self._changed()
         return {"track": x}
 
@@ -917,8 +1024,12 @@ class Player:
         v = float(d["tempo"])
         if not math.isfinite(v):
             raise ValueError(f"not a tempo: {v}")
+        v = max(TEMPO_RANGE[0], min(TEMPO_RANGE[1], round(v)))
+        if self.pending is not None:  # (the next sequence's: at the switch)
+            self.pending["acts"].append(lambda: self.project.__setitem__("tempo", v))
+            return {"tempo": v}
         beat = self._beat(self._clock())
-        self.project["tempo"] = max(TEMPO_RANGE[0], min(TEMPO_RANGE[1], round(v)))
+        self.project["tempo"] = v
         self._anchor(beat)
         self._changed()
         return {"tempo": self.project["tempo"]}
@@ -945,6 +1056,9 @@ class Player:
         if self.playing:
             self.playing = False
             self.seq.silence()
+            if self.pending is not None:  # (stopped before the switch: the next sequence at once)
+                self.pending["at"] = None
+                self._switch()
             if not self.follows:
                 self.seq.rewind()
             self._close_at = self._clock() + IDLE_CLOSE_S

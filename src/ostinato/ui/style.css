@@ -430,3 +430,9 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
 .controllers .ctl-action .b { flex: 1; font-family: var(--mono); font-size: 12px; color: var(--muted); }
 .controllers .ctl-action.learning .b { color: var(--active); font-style: italic; }
 .controllers .ctl-recent { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+
+/* the sequence buttons: the one playing pressed, the one that starts at the switch yellow */
+.seq-buttons button { min-width: 28px; font-variant-numeric: tabular-nums; }
+.seq-buttons button.cued { background: var(--solo); border-color: var(--solo); color: #222; animation: cue-blink 1s steps(2) infinite; }
+@keyframes cue-blink { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .seq-buttons button.cued { animation: none; } }

@@ -102,13 +102,19 @@ it into its DAW mode):
 - **DAW Mixer mode**: the upper row of encoders pans eight tracks, the lower row sets their levels, the buttons mute
   them (or solo them, or pick the **active track**: one at a time, Shift + a button). The screen names the tracks.
 - **DAW Control mode**: the first encoder chooses the active track's algorithm, the others set its options (the same
-  ones as on the page); the buttons **Generate**, **Undo**, **Clear** (with Shift), save the options as the default,
-  play, and move to the previous / next track.
+  ones as on the page); the buttons **Generate**, **Undo**, **Clear** (with Shift), and start **sequences** 1-5 (with
+  Shift 6-8). With Shift: save the options as the default, the previous / next track.
   The screen shows each option's name and value as you turn it.
 
 Any other controller, such as an **Akai MPC One** in its controller mode, works by **Learn**: in Settings →
 Controllers, press Learn next to what a control should do, then touch the control. The page and the controller stay
 in step: a knob turned on the controller moves the option on the page.
+
+### ▶️ Switch sequences while it plays
+The buttons **1-8** next to the Sequence list (and a controller's sequence buttons) start the project's first eight
+sequences. While it plays, the next one starts at the end of the pattern, without a gap: the button blinks yellow until
+then (or at the next bar, beat, or at once: Settings → Ostinato). Mutes stay as they are: they belong to the track.
+Gapless on the virtual device; a hardware device switches at once.
 
 ### 💾 Keep your work
 Ostinato saves the **whole state** (every note, sound, mix and setting) to a file on your computer, as often as you like.

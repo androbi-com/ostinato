@@ -23,9 +23,11 @@ ENV = {
     "start_virtual": "OSTINATO_VIRTUAL",
     "auto_virtual": "OSTINATO_AUTO_VIRTUAL",
     "log_level": "OSTINATO_LOG",
+    "sequence_switch": "OSTINATO_SEQUENCE_SWITCH",
     "sloop_select_for_desc": "SLOOP_SELECT_FOR_DESC",
 }
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+SWITCH_AT = ("pattern", "bar", "beat", "now")
 
 
 class Settings(Setup):
@@ -45,6 +47,9 @@ class Settings(Setup):
         if cfg["log_level"] not in LOG_LEVELS:
             notes.append(f"log_level: one of {', '.join(LOG_LEVELS)}; using {d['log_level']}")
             cfg["log_level"] = d["log_level"]
+        if cfg["sequence_switch"] not in SWITCH_AT:
+            notes.append(f"sequence_switch: one of {', '.join(SWITCH_AT)}; using {d['sequence_switch']}")
+            cfg["sequence_switch"] = d["sequence_switch"]
         return cfg
 
     @classmethod

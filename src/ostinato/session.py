@@ -185,6 +185,9 @@ class Session:
                 log.exception("a notice from the device")
 
     def _take_device_event(self, ev: DeviceEvent) -> None:
+        if ev.kind == "switched":
+            self.cued_name = None
+            return
         try:
             if ev.kind == "reload" or (ev.kind == "connection" and ev.text in ("everything read", "ready")):
                 self.attach()
@@ -2069,7 +2072,7 @@ class Session:
 
         name = PJ.current()
         return {"name": name, "sequence": PJ.current_sequence(name), "sequences": PJ.sequences(name),
-                "projects": PJ.list_projects(), "folder": str(PJ.projects_dir()), "offer_folder": PJ.folder_offer()}
+                "cued": self.cued(), "projects": PJ.list_projects(), "folder": str(PJ.projects_dir()), "offer_folder": PJ.folder_offer()}
 
     def rename_sequence(self, old: str, new: str) -> str:
         """A sequence of the project under another name (its file too)."""
@@ -2222,6 +2225,7 @@ class Session:
             if self.keep_current():
                 out.append(f"{bound[1]!r} kept as it was")
         with self._lock:
+            mutes = {t.track: t.muted for t in self.project.tracks}  # (a track's setting: it carries over)
             for t in self.project.tracks:
                 if cur is not None and cur != s.path.stem:  # (another sequence: its own undo, none yet)
                     self.history[t.track] = []
@@ -2230,6 +2234,9 @@ class Session:
                 h.append((f"load {s.name}", t.seq.copy()))
                 del h[:-MAX_UNDO]
             self.project = s.project.copy()
+            for t in self.project.tracks:
+                if t.track in mutes:
+                    t.muted = mutes[t.track]
             self.project.signatures = {t: v for t, v in (self.project.signatures or {}).items() if v != str(MT.AUTO)}
             self._signatures = self._load_signatures()
             if s.keys:
@@ -2247,9 +2254,34 @@ class Session:
             PJ.set_current_sequence(s.path.stem)
             self.bound = (PJ.current(), s.path.stem)
             out.append(f"Ostinato's sequence is now {s.name!r}; grooves: {self._groove_summary()}")
-            out.append(self._replay())
+            held = getattr(self.backend.real, "held", None)
+            if held is not None and self.link == "on" and self.playing():  # (gapless: at the switch's beat)
+                from . import settings as SE
+
+                try:
+                    m = self.read(self.project.tracks[0].track).meter  # (a bar of the first track)
+                except (ValueError, IndexError):
+                    m = None
+                with held(SE.get("sequence_switch"), float(m.bar) if m else 4.0) as h:
+                    out.append(self._replay())
+                cue = self.backend.real.cue() if h else None
+                if cue is not None:
+                    self.cued_name = s.name
+                    out.append(f"it starts in {cue['in_s']:.1f} s (at the {SE.get('sequence_switch')} switch)")
+            else:
+                out.append(self._replay())
         self.log("state", None, f"loaded sequence {s.name!r}", source=source)
         return out
+
+    cued_name: str | None = None  # (a sequence switch on its way: the sequence that comes)
+
+    def cued(self) -> dict | None:
+        """A sequence switch on its way: {"name", "in_s" (from now)}, else None."""
+        fn = getattr(self.backend.real, "cue", None)
+        cue = fn() if fn is not None else None
+        if cue is None or self.cued_name is None:
+            return None
+        return {"name": self.cued_name, "in_s": max(0.0, (cue.get("in_s") or 0) - (time.monotonic() - cue["since"]))}
 
     def _replay(self) -> str:
         """Ostinato's sequence (new) onto the device, where it fits; else the link waits. -> in words."""

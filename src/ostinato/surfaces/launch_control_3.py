@@ -3,7 +3,7 @@
 DAW Mixer mode: upper row of encoders = pan of the bank's 8 tracks, lower row = level, the 8 buttons = mute (or solo,
 or the active track: one at a time, by the buttons' function chosen with the side buttons; Shift + a button: that track
 active). DAW Control mode: the first encoder = the active track's algorithm, the others its options (upper row 1-7, lower
-row 8-15), the buttons = actions (settings: control_buttons). The screen names what the encoders do and shows each value as it
+row 8-15), the buttons = actions (settings: control_buttons; with Shift held: shift_buttons), e.g. sequences 1-8. The screen names what the encoders do and shows each value as it
 turns; an action's result comes up on it."""
 from __future__ import annotations
 
@@ -126,11 +126,19 @@ class LaunchControl3(Controller):
         if self.mode == MIXER:
             self.hub.press_track(self.hub.slot(i), "active" if self.shift else self.buttons)
         elif self.mode == CONTROL:
-            a = self.cfg["control_buttons"].get(str(i + 1), "none")
+            a = self.action(i)
             if a == "clear" and not self.shift:
                 self.hub.message = "Shift + the button clears the track"
             elif a != "none":
                 self.hub.act(a)
+
+    def action(self, i: int) -> str:
+        """Control mode: what button i (0-based) does now (with Shift held: its shift action, if it has one)."""
+        if self.shift:
+            a = self.cfg.get("shift_buttons", {}).get(str(i + 1), "none")
+            if a != "none":
+                return a
+        return self.cfg["control_buttons"].get(str(i + 1), "none")
 
     # ------------------------------------------------------------ to the controller
     def put(self, key, msg: list[int]) -> None:
@@ -189,8 +197,13 @@ class LaunchControl3(Controller):
                 self.put(("led", cc), [0xB0, cc, (CYAN if i < 8 else GREEN) if p else OFF])
                 self.screen(cc, 0x62, [title, p.label if p else "", p.text(view.values[k]) if p else ""])
             for i in range(8):
-                a = self.cfg["control_buttons"].get(str(i + 1), "none")
+                a = self.action(i)
                 c = ACTION_COLOUR.get(a, OFF)
+                if a.startswith("sequence "):  # (green: it plays; yellow: it starts at the switch; dim: there)
+                    n = int(a.split()[1])
+                    name = view.sequences[n - 1] if n <= len(view.sequences) else None
+                    c = (OFF if name is None else YELLOW if name == view.cued else
+                         GREEN if name == view.sequence and not view.cued else DIM)
                 if a == "undo" and not view.undo:
                     c = DIM
                 if a in ("generate", "undo", "clear", "algorithm_prev", "algorithm_next", "save_default") \

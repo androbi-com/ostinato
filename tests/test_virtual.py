@@ -142,6 +142,50 @@ def test_mute_and_next_beat():
     assert r.s.next_beat(3) < r.s.pos + 3
 
 
+def test_origin_and_boundary():
+    r = Rig()
+    r.s.set_pattern(0, seq(ev(0, 60), ev(4, 62), steps=8))  # (2 beats)
+    r.s.set_pattern(1, seq(ev(0, 64), steps=24))  # (6 beats: the longest)
+    r.play(1.5)
+    assert r.s.boundary("pattern", 4) == 6 and r.s.boundary("bar", 4) == 4 and r.s.boundary("beat", 4) == 2
+    assert r.s.boundary("now", 4) == r.s.pos
+    r.play(6)
+    r.s.origin = 6.5  # (a switch at 6.5: the patterns start there)
+    r.s.set_pattern(0, seq(ev(0, 72), steps=8))
+    r.sent.clear()
+    r.play(9)
+    assert [b for b, k in r.ons(0)] == [6.516, 8.516]  # (from the switch on: 6.5 and 8.5, in 1/64 pieces)
+    assert r.s.boundary("pattern", 4) == 12.5
+
+
+def test_sequence_switch(rig):
+    p, outs, events = rig
+    pattern(p, 0, seq(*[ev(i, 60) for i in range(0, 16, 2)]))  # (a note every half beat, 4 beats)
+    p.handle("tempo", {"tempo": 240})
+    p.handle("play", {})
+    assert wait_for(lambda: outs and any(m[0] == 0x90 for m in outs[0].sent))
+    assert p.handle("hold", {}) == {"held": True}
+    pattern(p, 0, seq(ev(0, 72)))
+    p.handle("track", {"track": 0, "program": 5})
+    p.handle("track", {"track": 1, "muted": True})  # (a mute: at once)
+    p.handle("tempo", {"tempo": 200})
+    assert p.state()["project"]["tempo"] == 240 and p.seq.muted[1]  # (the tempo at the switch)
+    r = p.handle("release", {"at": "pattern"})
+    assert r["at"] % 4 == 0 and r["at"] > 0
+    assert p.handle("release", {"at": "now"})["at"] == r["at"]  # (on its way: its beat stays)
+    o = outs[0]
+    assert wait_for(lambda: any(e.get("event") == "switched" for e in events))
+    assert p.seq.origin == r["at"] and p.project["tempo"] == 200
+    assert wait_for(lambda: any(m[:2] == [0x90, 72] for m in o.sent))
+    i_prog, i_new = o.sent.index([0xC0, 5]), next(i for i, m in enumerate(o.sent) if m[:2] == [0x90, 72])
+    assert i_prog < i_new and not any(m[:2] == [0x90, 60] for m in o.sent[i_new:])  # (the old pattern: no more)
+    assert p.handle("hold", {}) == {"held": True}
+    pattern(p, 0, seq(ev(0, 74)))
+    p.handle("stop", {})  # (stopped before the switch: the next one at once)
+    assert p.pending is None and p.seq.hits[0][0][2] == 74
+    assert p.handle("hold", {}) == {"held": False}
+
+
 def test_solo(virtual):
     s = Session(virtual)
     assert s.track_soloed(1) is False

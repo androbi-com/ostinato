@@ -138,7 +138,15 @@ function ProjectBar({ project }) {
         <option value="duplicate">Duplicate…</option>
         <option value="revert">Revert to saved</option>
         <option value="delete" disabled=${project.sequences.length < 2}>Delete</option></select>
-      <span class="hint">switching saves changes</span>
+      <span class="seg seq-buttons" role="group" aria-label="Start a sequence">
+        ${project.sequences.slice(0, 8).map((n, i) => {
+          const cued = project.cued && project.cued.name === n;
+          return html`<button key=${n} class=${cued ? "cued" : ""} aria-pressed=${n === project.sequence}
+            title=${`${n}${cued ? ": starts at the switch" : n === project.sequence ? ": plays" : ""} (while playing, the next sequence starts at the end of the pattern: Settings, Ostinato)`}
+            onClick=${() => projectOp("open_sequence", { name: n }, "Sequence")}>${i + 1}</button>`;
+        })}</span>
+      <span class="hint">${project.cued ? `next: ${project.cued.name} in ${project.cued.in_s.toFixed(1)} s`
+        : "switching saves changes"}</span>
     </div>`;
 }
 

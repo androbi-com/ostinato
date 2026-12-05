@@ -162,3 +162,21 @@ def test_choices_kept_and_tracks_removed(cfgdir):
     c2.removed(2)
     assert c2.algorithm(2) is None and c2.options(2, "melodic_swapper") == {"variance": 2.5}
     assert c2.active == 2
+
+
+def test_sequence_buttons_and_mutes_carry_over(rig):
+    from ostinato import projects as PJ
+
+    hub, s = rig
+    s.new_sequence("one")
+    s.new_sequence("two")
+    first, second = PJ.sequences()[0], PJ.sequences()[1]
+    s.load_state(first)
+    s.set_track_muted(1, True)
+    d = lc3(hub)
+    feed(hub, d, [0xB6, 0x1E, 2])
+    assert [0xB0, 37 + 3, L.GREEN] in d.out and [0xB0, 37 + 4, L.DIM] in d.out  # (sequence 1 plays, 2 is there)
+    feed(hub, d, [0xB0, 37 + 4, 127])  # (button 5: sequence 2; not playing: at once)
+    assert PJ.current_sequence() == second and s.track_muted(1)  # (the mute: a track's, it carries over)
+    feed(hub, d, [0xB6, 0x3F, 127], [0xB0, 37 + 3, 127], [0xB6, 0x3F, 0])  # (Shift + 4: sequence 6)
+    assert "no sequence 6" in hub.message

@@ -13,6 +13,8 @@ import difflib
 import logging
 import re
 import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
@@ -197,6 +199,7 @@ class _Device:
         self.listeners: list[Callable[[DeviceEvent], None]] = []
         self.wanted = False
         self._seqs: dict[int, Sequence] = {}
+        self.cue: dict | None = None  # a sequence switch on its way: {"at" (beat), "in_s", "since"}
 
     def emit(self, ev: DeviceEvent) -> None:
         for fn in list(self.listeners):
@@ -236,6 +239,12 @@ class _Device:
                 if self.state is not None:
                     self.state["playing"] = bool(d.get("playing"))
             self.emit(DeviceEvent("transport", None, d.get("text", ""), d))
+            return
+        if d["event"] in ("cued", "switched"):  # (a sequence switch: on its way, done; no lock: a request may wait)
+            self.cue = ({"at": d.get("at"), "in_s": d.get("in_s"), "since": time.monotonic()}
+                        if d["event"] == "cued" else None)
+            if d["event"] == "switched":
+                self.emit(DeviceEvent("switched", None, "the next sequence plays", d))
             return
         if d["event"] == "clock":  # (its tempo)
             with self.lock:
@@ -325,6 +334,19 @@ class _Device:
             x = self.rq("pattern", track=track - 1, seq=seq_to_dict(seq))["track"]
             self.state["project"]["tracks"][track - 1] = x
             self._seqs.pop(track, None)
+
+    @contextmanager
+    def held(self, at: str, bar: float):
+        """While playing: what is written inside (patterns, sounds, mix, tempo, tracks) is heard from the switch on
+        (at: "pattern" / "bar" / "beat" / "now"); the mirror has it at once. -> yields whether it is held."""
+        held = bool(self.rq("hold")["held"])  # (not under the lock: the player's events come meanwhile)
+        try:
+            yield held
+        finally:
+            if held:
+                r = self.rq("release", at=at, bar=bar)
+                if r.get("at") is not None:
+                    self.cue = {"at": r["at"], "in_s": r.get("in_s"), "since": time.monotonic()}
 
     def set_tempo(self, bpm: float) -> float:
         with self.lock:
@@ -620,6 +642,14 @@ a grid (1/16 by default), a step up to 4 notes started together (16 drum hits)."
 
     def setups(self) -> list:
         return [DeviceSetup]
+
+    def held(self, at: str, bar: float):
+        """A sequence switch: what is written inside is heard from the switch on (see _Device.held)."""
+        return self.dev.held(at, bar)
+
+    def cue(self) -> dict | None:
+        """A sequence switch on its way: {"at": beat, "in_s": seconds from "since"}, else None."""
+        return self.dev.cue
 
     def set_track_kinds(self, kinds: list[str]) -> None:
         """Its tracks: as many, and of the kinds, as Ostinato's sequence has (track 1 first)."""
