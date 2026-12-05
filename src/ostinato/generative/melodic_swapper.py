@@ -24,7 +24,6 @@ levels and ratchets stay; so do the device's extras.
 from __future__ import annotations
 
 import math
-from statistics import NormalDist
 from fractions import Fraction
 
 from ..model import Event, Sequence
@@ -32,22 +31,17 @@ from ..music import harmony as HM
 from ..music import markov as MK
 from ..music import meter as MT
 from ..music import scales as SC
-from .base import GenContext, GenResult, Generator, register, resolve_scale, weighted_choice
+from .base import GenContext, GenResult, Generator, register, resolve_scale
 from .chord_melody import FUNCTION, STYLES, interval_weight, scale_step, steps_between
+from .variation import PER, Variation, check_counting, unit
 
 CHOICES = {"vary_from": ("original", "current"), "style": tuple(STYLES), "chords": ("top", "parallel", "skip"),
            "fallback_scale": ("pattern", "chromatic")}
-PER = ("pattern", "bar", "phrase")
 TARGETS = ("root", "third", "fifth")
 
 
-def _unit(cfg: dict, key: str) -> float:
-    cfg[key] = max(0.0, min(1.0, float(cfg[key])))
-    return cfg[key]
-
-
 @register
-class MelodicSwapper(Generator):
+class MelodicSwapper(Variation, Generator):
     name = "melodic_swapper"
     description = ("A variation of the line: a few notes change (drawn by their place), the rhythm stays; the new "
                    "notes come from a Markov chain that fits them between the notes that stay, to the chords and "
@@ -67,24 +61,11 @@ class MelodicSwapper(Generator):
             if not (v in extra or (isinstance(v, int) and not isinstance(v, bool) and v >= 1)):
                 notes.append(f"{k}: {v!r} is not {' / '.join(extra)} / a track number, using auto")
                 cfg[k] = "auto"
-        ch = cfg["changes"]
-        ch["mean"] = max(0.0, min(64.0, float(ch["mean"])))
-        ch["min"] = max(1, min(64, int(ch["min"])))
-        cfg["variance"] = max(0.0, min(16.0, float(cfg["variance"])))
-        _unit(ch, "max_fraction")
-        cfg["intensity_gain"] = max(0.0, min(4.0, float(cfg["intensity_gain"])))
-        pos = cfg["positions"]
-        for k in ("start", "middle", "end"):
-            pos[k] = max(0.0, float(pos[k]))
-        if pos["per"] not in PER:
-            notes.append(f"positions.per: {pos['per']!r} is not one of {', '.join(PER)}; using pattern")
-            pos["per"] = "pattern"
-        for k in cfg["metric"]:
-            cfg["metric"][k] = max(0.0, float(cfg["metric"][k]))
+        check_counting(cfg, notes)
         for k in cfg["weights"]:
             cfg["weights"][k] = max(0.0, float(cfg["weights"][k]))
-        for k in ("clustering", "closeness", "keep_contour", "self_similarity"):
-            _unit(cfg, k)
+        for k in ("closeness", "keep_contour", "self_similarity"):
+            unit(cfg, k)
         ap = cfg["approach"]
         ap["weight"] = max(0.0, float(ap["weight"]))
         for k in ("below", "above"):
@@ -112,77 +93,8 @@ class MelodicSwapper(Generator):
         out.grid, out.meter = seq.grid, seq.meter
         return out, "varied from the original"
 
-    def count(self, ctx: GenContext, n: int, available: int) -> int:
-        ch = self.cfg["changes"]
-        mean = ch["mean"] * (1 + self.cfg["intensity_gain"] * (max(1, ctx.intensity) - 1))
-        lo, sd = ch["min"], self.cfg["variance"]
-        k = max(lo, round(self.cut_gauss(mean, sd, lo, ctx.rng.random())))
-        return min(k, max(1, math.floor(ch["max_fraction"] * n + 1e-9)), available)
-
-    @staticmethod
-    def cut_gauss(mean: float, sd: float, lo: float, u: float) -> float:
-        """A Gaussian draw cut off below lo (u: uniform in [0, 1)): only the part at or above lo, its shape kept."""
-        if sd <= 0:
-            return max(mean, lo)
-        nd = NormalDist(mean, sd)
-        p = nd.cdf(lo)
-        if p > 1 - 1e-9:  # (lo far above the mean: nothing left to draw from)
-            return lo
-        return nd.inv_cdf(min(1 - 1e-12, max(1e-12, p + (1 - p) * u)))
-
-    @staticmethod
-    def expected(mean: float, sd: float, lo: float) -> float:
-        """The cut-off Gaussian's mean."""
-        if sd <= 0:
-            return max(mean, lo)
-        a = (lo - mean) / sd
-        tail = 1 - NormalDist().cdf(a)
-        return lo if tail < 1e-9 else mean + sd * math.exp(-a * a / 2) / math.sqrt(2 * math.pi) / tail
-
-    def position_weights(self, seq: Sequence, line: list[Event]) -> list[float]:
-        """Each event's weight to be changed: its place in its group (pattern, bar, phrase) times its metric place."""
-        cfg = self.cfg
-        pos, met = cfg["positions"], cfg["metric"]
-        m = MT.of(seq)
-        if pos["per"] == "bar":
-            group = [int(e.start // m.bar) for e in line]
-        elif pos["per"] == "phrase":
-            group, g = [], 0
-            for i, e in enumerate(line):
-                if i and e.start - line[i - 1].end >= m.beat:
-                    g += 1
-                group.append(g)
-        else:
-            group = [0] * len(line)
-        out = []
-        for i, e in enumerate(line):
-            first = i == 0 or group[i - 1] != group[i]
-            last = i == len(line) - 1 or group[i + 1] != group[i]
-            w = pos["start"] if first else pos["end"] if last else pos["middle"]
-            w *= met["downbeat"] if e.start % m.bar == 0 else met["beat"] if e.start % m.beat == 0 else met["offbeat"]
-            if cfg["chords"] == "skip" and len(e.notes) > 1:
-                w = 0.0
-            out.append(w)
-        return out
-
-    def choose(self, ctx: GenContext, weights: list[float], k: int) -> list[int]:
-        """k positions, drawn one after the other without replacement; clustering pulls towards those drawn."""
-        n, c = len(weights), self.cfg["clustering"]
-        chosen: list[int] = []
-        for _ in range(k):
-            w = []
-            for j, x in enumerate(weights):
-                if j in chosen or x <= 0:
-                    w.append(0.0)
-                    continue
-                if chosen and c > 0:
-                    d = min(min(abs(j - i), n - abs(j - i)) for i in chosen)
-                    x *= (1 - c) + c * 0.5 ** (d - 1)
-                w.append(x)
-            if not any(w):
-                break
-            chosen.append(weighted_choice(ctx.rng, list(range(n)), w))
-        return sorted(chosen)
+    def skips(self, e: Event) -> bool:
+        return self.cfg["chords"] == "skip" and len(e.notes) > 1
 
     def harmony(self, ctx: GenContext, seq: Sequence, key, line: list[Event]) -> tuple[list[HM.Chord | None], str]:
         """The chord at each event's start (None: none known; then the tonic triad, if the key has one)."""
@@ -309,9 +221,7 @@ class MelodicSwapper(Generator):
         available = sum(1 for x in self.position_weights(seq, line) if x > 0)
         if not available:
             return {"text": "no note may change (positions, metric, chords)"}
-        ch = self.cfg["changes"]
-        cap = min(max(1, math.floor(ch["max_fraction"] * len(line) + 1e-9)), available)
-        mean = min(cap, round(self.expected(ch["mean"], self.cfg["variance"], ch["min"]), 1))
+        cap, mean = self.cap(len(line), available), self.mean_count(len(line), available)
         _, harmony = self.harmony(ctx, seq, key, line)
         src = ("the original of this series" if note == "varied from the original" else "the track as it is")             if self.cfg["vary_from"] == "original" else "the track as it is"
         return {"text": f"about {mean:g} of {len(line)} notes change (at most {cap}; {available} may), in "

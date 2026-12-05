@@ -1,6 +1,6 @@
 # Generative Algorithms
 
-Ostinato currently provides eight registered generative algorithms. Algorithm setups are JSON files in
+Ostinato currently provides nine registered generative algorithms. Algorithm setups are JSON files in
 `%APPDATA%\ostinato\generators\` on Windows (or `~/.config/ostinato/generators/` on other platforms). Set
 `OSTINATO_CONFIG_DIR` to use a different setup folder.
 
@@ -223,6 +223,56 @@ in it. Because of this, several runs in a row (`ostinato_generate times`) give o
 | `range.below` | `2` | Range `0..24`: semitones below the pattern's lowest pitch at which new notes may be chosen. |
 | `range.above` | `3` | Range `0..24`: semitones above the pattern's highest pitch at which new notes may be chosen. |
 | `max_leap` | `7` | Range `1..24`: the largest interval in semitones from or to a changed note (loosened when nothing fits). |
+| `seed` | `null` | `null` for a fresh random sequence; otherwise a number for repeatable results. |
+
+## `rhythmic_swapper`
+
+**Track kinds:** melodic and chord tracks. **Asks before a run:** `variance`, `style`, `density`, `anchor`,
+`vary_from`.
+
+Makes a variation of the rhythm: the pitches stay in their order, and a few notes move, change length, split into
+repeats or merge. Velocities, levels, accents, ratchets and backend-specific data go with the notes (a split's accent
+and slide stay on its first part); a chord moves as one; muted events stay where they are.
+
+**With `melodic_swapper`:** run one after the other, in any order. Running another algorithm starts a new series, so
+each varies the other's last result: a rhythmic variation of a melodic variation, and so on. With `vary_from`
+`"original"`, repeated runs of the same swapper vary what that swapper started from, as with `melodic_swapper`.
+
+How many places and which: as `melodic_swapper` (`changes`, `variance`, `positions`, `metric`, `clustering`). The
+places are drawn in order; each gets one operation, drawn by weight among those that fit there; where none fits, the
+next place drawn is tried, until the count is reached.
+
+| Operation | What it does | Notes |
+|---|---|---|
+| shift | the note moves by 1..`max_shift` grid steps, its length kept; a note before that joined it (or would overlap) follows | same count |
+| trade | the border with the next note (joined to it) moves: one longer, the other shorter (dotted figures) | same count |
+| syncopate | a note on a beat starts earlier, half a beat or as much as there is room for, held over the beat | same count |
+| gap | the note is shortened, leaving a rest; or a rest after it is filled | same count |
+| split | the note becomes 2 or 3 repeats of its pitch: even, dotted (3+1, 1+3) or 2+1+1 | one or two more |
+| merge | the note joins the next (or the one before) of the same pitch(es) | one fewer |
+| absorb | a short note (a beat or less) is left out; the note before holds on (only with `absorb`) | one fewer, and its pitch |
+
+The rules: `anchor` notes keep their start; no note gets shorter than `min_length` grid steps; notes never overlap and
+stay on the grid; the pattern's length stays; with `keep_phrase_ends` a note before a rest of a beat or more keeps its
+end; with `keep_count` there is no split, merge or absorb.
+
+| Parameter | Default | Description / accepted values |
+|---|---:|---|
+| `changes.mean`, `changes.min`, `changes.max_fraction`, `variance`, `intensity_gain` | as `melodic_swapper` | How many places vary per run. |
+| `vary_from` | `"original"` | `"original"`: the line before this series of runs (when it still has the track's length); `"current"`: the last result. |
+| `style` | `"subtle"` | The operations' weights: `"subtle"` (shift, trade), `"syncopated"` (syncopate), `"dotted"` (trade, dotted splits), `"breathe"` (gap, merge, absorb), `"ornamental"` (split, 2+1+1 preferred). |
+| `density` | `"as it is"` | `"busier"`: split x3, merge and absorb x0.25; `"sparser"`: the other way round. |
+| `operations.*` | `1.0` each | Times the style's weight, per operation (`shift`, `trade`, `syncopate`, `gap`, `split`, `merge`, `absorb`); `0`: never. |
+| `anchor` | `"downbeat"` | Notes that keep their start: on the bar's first beat, on every beat (`"beat"`), or `"none"`. |
+| `keep_count` | `false` | `true`: the number of notes stays (no split, merge or absorb). |
+| `absorb` | `false` | `true`: allows absorb (a pitch is lost). |
+| `keep_phrase_ends` | `false` | `true`: a note before a rest of a beat or more keeps its end. |
+| `max_shift` | `2` | Range `1..16`: grid steps a shift moves at most. |
+| `min_length` | `1` | Range `1..16`: the shortest note a change may leave, in grid steps. |
+| `positions.start` / `middle` / `end` | `0.5` / `1.0` / `0.5` | As `melodic_swapper`. |
+| `positions.per` | `"phrase"` | As `melodic_swapper`. |
+| `metric.downbeat` / `beat` / `offbeat` | `0.5` / `1.0` / `1.0` | As `melodic_swapper`. |
+| `clustering` | `0.0` | As `melodic_swapper`. |
 | `seed` | `null` | `null` for a fresh random sequence; otherwise a number for repeatable results. |
 
 ## `transpose`

@@ -359,7 +359,7 @@ length (same step length; notes past the end left out), then runs, in one write:
 the new length would change is fixed to the one the run counted in.
 
 **melodic_swapper** varies the line, keeping its rhythm. How many notes: a Gaussian draw (`changes.mean`, times
-`1 + intensity_gain x (intensity - 1)`, width `changes.width`), at least 1, at most `changes.max_fraction` of the notes.
+`1 + intensity_gain x (intensity - 1)`, width `variance`, cut off below `changes.min`), at most `changes.max_fraction` of the notes.
 Which: drawn without replacement, weighted by place in the pattern, bar or phrase (`positions`: start / middle / end)
 times metric place (`metric`), pulled towards those drawn by `clustering`. Into what: one constrained Markov chain
 (`music/markov.py`) over the whole line, rotated to start and end on a note that stays (the loop): kept notes fixed
@@ -371,6 +371,13 @@ interval by `style` mixed with the line's own interval histogram (`self_similari
 (`approach`) or `weights.outside`. Unsatisfiable: `max_leap` and `keep_contour` are loosened, then the changed note
 nearest the failure is kept, until it samples. `vary_from` "original" starts from `GenContext.origin` (when its rhythm
 is still the track's). Chords: the top note, or `parallel` (the others by as many scale steps), or `skip`.
+
+**rhythmic_swapper** varies the rhythm, keeping the pitches in their order. Counting and placing are shared with
+melodic_swapper (`generative/variation.py`: the cut-off Gaussian count, position and metric weights, clustering). The
+places are drawn in order; each gets one operation (shift, trade, syncopate, gap, split, merge, absorb) drawn by
+`style` x `operations` x `density` among those that fit (anchors, `min_length`, no overlap, the grid, the pattern's
+length, `keep_phrase_ends`, `keep_count`); a place where none fits passes to the next drawn. It and melodic_swapper
+chain: another algorithm starts a new series, so each varies the other's last result.
 
 **initialize_fotf** (drums) replaces the pattern with the bass drum on every beat of the track's time signature.
 
@@ -515,7 +522,7 @@ The simulator (`backends/fm1_sloop/sim.py`) is seeded from the SLOOP web editor'
 | --- | --- |
 | `model.py` | The generic model |
 | `music/` | `scales.py`, `views.py` (text), `notation.py` (staffs), `notes_io.py` (JSON / MIDI in, fit), `meter.py` (time signatures), `drums.py` (GM voices), `harmony.py` (the chord at each step, names), `markov.py` (constrained Markov chains) |
-| `generative/` | `base.py`, `melodic_swapper.py`, `transpose.py`, `initialize_fotf.py`, `chord_progression.py`, `chord_melody.py`, `art.py` (art_mutate / spice / dice), `engine.py` (runs, generative mode, gestures), `defaults/` |
+| `generative/` | `base.py`, `variation.py` (shared by the swappers), `melodic_swapper.py`, `rhythmic_swapper.py`, `transpose.py`, `initialize_fotf.py`, `chord_progression.py`, `chord_melody.py`, `art.py` (art_mutate / spice / dice), `engine.py` (runs, generative mode, gestures), `defaults/` |
 | `session.py`, `tools.py` | The session (undo, change log, engine, mix, sounds, playback, saved states); the generic tools by capability |
 | `states.py` | Saved-state files: format, Sequence <-> JSON, list / read / write / delete |
 | `setup.py`, `config.py` | JSON setups (defaults + yours, checked); the setup folder |

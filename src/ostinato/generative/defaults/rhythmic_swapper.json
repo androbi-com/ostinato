@@ -1,0 +1,91 @@
+{
+  "_doc": "rhythmic_swapper: a variation of the rhythm: the pitches stay in their order; a few notes move, trade length with the next, are syncopated, leave a rest, split into repeats or merge. Run after melodic_swapper (or before it) to vary both: each varies the other's last result. Copy this file to your setup folder (the ostinato_generators tool does it) and change any value; keys starting with _ are comments.",
+  "changes": {
+    "mean": 1.0,
+    "min": 1,
+    "max_fraction": 0.3
+  },
+  "_changes": "How many places vary per run: a Gaussian draw around mean (its spread: variance), cut off below min (drawn again from the part at or above it), rounded; at most max_fraction of the notes (at least 1) and the notes that may vary.",
+  "variance": 1.5,
+  "_variance": "How much the number of places varies from run to run: the Gaussian's standard deviation. 0.5: in 68% of the runs the mean (rounded), 1.5: the mean or one more or less, 2.5: up to two, 3.5: up to three.",
+  "intensity_gain": 0.5,
+  "_intensity_gain": "A longer knob turn (intensity 2, 3, ...) varies more places: the mean times 1 + gain x (intensity - 1).",
+  "vary_from": "original",
+  "_vary_from": "\"original\": every run varies the line as it was before the first of a series of runs (a series ends when the track is edited or another algorithm runs; undo stays in it); \"current\": each run varies the last result.",
+  "style": "subtle",
+  "_style": "Which operations it leans on: subtle (small shifts and trades), syncopated (notes anticipated over the beat), dotted (long-short figures), breathe (rests, merged notes), ornamental (notes split into quick repeats).",
+  "density": "as it is",
+  "_density": "\"busier\": splits more likely, merges less; \"sparser\": the other way round; \"as it is\": as the style says.",
+  "operations": {
+    "shift": 1.0,
+    "trade": 1.0,
+    "syncopate": 1.0,
+    "gap": 1.0,
+    "split": 1.0,
+    "merge": 1.0,
+    "absorb": 1.0
+  },
+  "_operations": "Each operation's weight, times the style's: shift (the note moves, its length kept), trade (the border with the next note moves), syncopate (a note on a beat comes early, half a beat or what there is room for, held over the beat), gap (shortened, leaving a rest; or a rest after it filled), split (2 or 3 repeats of its pitch), merge (with the next note of the same pitch), absorb (a short note left out, only with absorb on). 0: never.",
+  "anchor": "downbeat",
+  "_anchor": "Notes that keep their start: on the bar's first beat (downbeat), on every beat (beat), or none.",
+  "keep_count": false,
+  "_keep_count": "true: the number of notes stays (no split, merge or absorb).",
+  "absorb": false,
+  "_absorb": "true: a short note may be left out, the note before holding on (one pitch less).",
+  "keep_phrase_ends": false,
+  "_keep_phrase_ends": "true: a note before a rest of a beat or more keeps its end.",
+  "max_shift": 2,
+  "_max_shift": "How far a note moves at most, in grid steps.",
+  "min_length": 1,
+  "_min_length": "The shortest note a change may leave, in grid steps.",
+  "positions": {
+    "start": 0.5,
+    "middle": 1.0,
+    "end": 0.5,
+    "per": "phrase"
+  },
+  "_positions": "How likely each note is to vary by its place: the first note (start), the last one (end), the ones between (middle); 0: never. per: of the whole pattern, of each bar, or of each phrase (notes up to a rest of a beat or more).",
+  "metric": {
+    "downbeat": 0.5,
+    "beat": 1.0,
+    "offbeat": 1.0
+  },
+  "_metric": "Times the position's weight, by where the note starts: on a bar's first beat, on another beat, between beats.",
+  "clustering": 0.0,
+  "_clustering": "0: the places are drawn independently; towards 1: next to the ones already drawn.",
+  "seed": null,
+  "_seed": "null: different every time; a number: repeatable results.",
+  "_ui": {
+    "_doc": "Hints for settings forms: choices, labels and slider ranges [min, max, step] by dotted key.",
+    "choices": {
+      "vary_from": ["original", "current"],
+      "style": ["subtle", "syncopated", "dotted", "breathe", "ornamental"],
+      "density": ["as it is", "sparser", "busier"],
+      "anchor": ["downbeat", "beat", "none"],
+      "positions.per": ["pattern", "bar", "phrase"],
+      "variance": [0.5, 1.5, 2.5, 3.5]
+    },
+    "labels": {
+      "variance": {
+        "0.5": "steady: the mean",
+        "1.5": "± 1 note",
+        "2.5": "± 2 notes",
+        "3.5": "± 3 notes"
+      }
+    },
+    "ranges": {
+      "changes.mean": [0, 8, 0.1],
+      "changes.min": [1, 16, 1],
+      "changes.max_fraction": [0, 1, 0.05],
+      "intensity_gain": [0, 4, 0.1],
+      "operations.*": [0, 3, 0.05],
+      "positions.start": [0, 2, 0.05],
+      "positions.middle": [0, 2, 0.05],
+      "positions.end": [0, 2, 0.05],
+      "metric.*": [0, 2, 0.05],
+      "clustering": [0, 1, 0.05],
+      "max_shift": [1, 8, 1],
+      "min_length": [1, 8, 1]
+    }
+  }
+}
