@@ -436,3 +436,15 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
 .seq-buttons button.cued { background: var(--solo); border-color: var(--solo); color: #222; animation: cue-blink 1s steps(2) infinite; }
 @keyframes cue-blink { 50% { opacity: .55; } }
 @media (prefers-reduced-motion: reduce) { .seq-buttons button.cued { animation: none; } }
+
+/* a number in a range as a value box you drag (form.js dragBox) */
+.drag-box { position: relative; display: inline-flex; align-items: center; justify-content: center; min-width: 4.2em;
+  height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
+  cursor: ns-resize; user-select: none; touch-action: none; overflow: hidden; font-variant-numeric: tabular-nums; }
+.drag-box .fill { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 22%, transparent);
+  pointer-events: none; }
+.drag-box .v { position: relative; font-weight: 600; }
+.drag-box.empty .v { font-weight: 400; color: var(--muted); }
+.drag-box:hover, .drag-box.dragging { border-color: var(--accent); }
+.drag-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.drag-box input { position: relative; width: 4em; border: 0; background: transparent; text-align: center; font: inherit; }

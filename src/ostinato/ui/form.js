@@ -81,6 +81,104 @@ export function numberControl(get, set, range, isInt) {
   return [rng, num].filter(Boolean);
 }
 
+// A number in a range as a value box you drag (up: more), scroll, or step with the arrow keys; double-click to type.
+// A fill behind the number shows where it is in its range. Changes send "input" (as it moves) and "change" (when done).
+// empty (a text): the value may be left empty (null), one step below the range, shown as that text.
+export function dragBox(get0, set0, range, isInt, empty = null) {
+  const [lo0, hi, step] = range.map(Number);
+  const lo = empty == null ? lo0 : lo0 - step;  // (the "empty" notch)
+  const get = empty == null ? get0 : () => get0() ?? lo;
+  const set = empty == null ? set0 : v => set0(v <= lo + step / 2 ? null : v);
+  const digits = isInt ? 0 : Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
+  const clamp = v => Math.min(hi, Math.max(lo, Math.round((v - lo) / step) * step + lo));
+  const text = v => (v == null ? "" : empty != null && v <= lo + step / 2 ? empty : Number(v).toFixed(digits));
+  const box = h("div", { class: "drag-box", tabindex: "0", role: "spinbutton", "aria-valuemin": lo,
+    "aria-valuemax": hi, title: "Drag up or down, scroll, or use the arrow keys (Shift: finer); double-click to type" });
+  const fill = h("span", { class: "fill" });
+  const shown = h("span", { class: "v" });
+  box.append(fill, shown);
+  const draw = () => {
+    const v = get();
+    shown.textContent = text(v);
+    box.classList.toggle("empty", empty != null && v <= lo + step / 2);
+    fill.style.width = `${v == null ? 0 : ((v - lo) / ((hi - lo) || 1)) * 100}%`;
+    box.setAttribute("aria-valuenow", v ?? "");
+  };
+  const put = (v, done) => {
+    v = clamp(v);
+    if (isInt) v = Math.round(v); else v = Number(v.toFixed(digits));
+    if (v !== get()) { set(v); draw(); box.dispatchEvent(new Event("input", { bubbles: true })); }
+    if (done) box.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const cur = () => Number(get() ?? lo);
+  // drag: a step every 8 px (Shift: every 24), from where it started
+  let y0 = null, v0 = 0, moved = false;
+  box.addEventListener("pointerdown", e => {
+    if (e.button !== 0 || box.querySelector("input")) return;
+    y0 = e.clientY; v0 = cur(); moved = false;
+    box.setPointerCapture(e.pointerId);
+    box.classList.add("dragging");
+    e.preventDefault();
+    box.focus();
+  });
+  box.addEventListener("pointermove", e => {
+    if (y0 === null) return;
+    const n = Math.trunc((y0 - e.clientY) / (e.shiftKey ? 24 : 8));
+    if (n) moved = true;
+    put(v0 + n * step, false);
+  });
+  const end = () => {
+    if (y0 === null) return;
+    y0 = null;
+    box.classList.remove("dragging");
+    if (moved) box.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  box.addEventListener("pointerup", end);
+  box.addEventListener("pointercancel", end);
+  // scroll: a step a notch (while the pointer is on it)
+  box.addEventListener("wheel", e => {
+    e.preventDefault();
+    put(cur() + (e.deltaY < 0 ? step : -step), true);
+  }, { passive: false });
+  box.addEventListener("keydown", e => {
+    const k = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 }[e.key];
+    if (k) { e.preventDefault(); put(cur() + k * step, true); }
+    else if (e.key === "Home") { e.preventDefault(); put(lo, true); }
+    else if (e.key === "End") { e.preventDefault(); put(hi, true); }
+    else if (e.key === "Enter") { e.preventDefault(); type(); }
+  });
+  // type a value: Enter or leaving keeps it, Escape does not
+  const type = () => {
+    const t = h("input", { type: "number", min: lo0, max: hi, step, value: get0() == null ? "" : text(get()),
+      placeholder: empty ?? "" });
+    let gone = false;
+    const close = keep => {
+      if (gone) return;
+      gone = true;
+      if (keep && t.value === "" && empty != null) put(lo, true);
+      else if (keep && t.value !== "" && Number.isFinite(Number(t.value))) put(Number(t.value), true);
+      t.remove();
+      shown.hidden = false;
+      box.focus();
+    };
+    t.addEventListener("keydown", e => {
+      e.stopPropagation();
+      if (e.key === "Enter") close(true); else if (e.key === "Escape") close(false);
+    });
+    t.addEventListener("blur", () => close(true));
+    t.addEventListener("pointerdown", e => e.stopPropagation());
+    t.addEventListener("input", e => e.stopPropagation());  // (the form hears it when it is kept)
+    t.addEventListener("change", e => e.stopPropagation());
+    shown.hidden = true;
+    box.append(t);
+    t.focus();
+    t.select();
+  };
+  box.addEventListener("dblclick", type);
+  draw();
+  return box;
+}
+
 // the control for a value, by the kind of its default (dv); root: the whole draft (for choices from its tables)
 export function control(dv, getter, setter, path, ui, root) {
   const choices = choicesFor(ui, path, root);
@@ -126,6 +224,15 @@ export function control(dv, getter, setter, path, ui, root) {
     sel.onchange = () => { const c = list.find(x => String(x) === sel.value); setter(c); };
     return [sel];
   }
+  // a number in a range: a drag box (ui.drag: all of them, e.g. an algorithm's options; or the "drag" widget hint)
+  const drag = rangeFor(ui, path) && (ui.drag || (ui.widgets || {})[path] === "drag");
+  // (whole numbers by the range's steps: a default of 0 may be a fraction's)
+  const whole = r => Number.isInteger(Number(r[0])) && Number.isInteger(Number(r[2]));
+  if (typeof dv === "number" && drag) return [dragBox(getter, setter, rangeFor(ui, path), whole(rangeFor(ui, path)))];
+  if (dv === null && drag) {
+    return [dragBox(getter, setter, rangeFor(ui, path), whole(rangeFor(ui, path)),
+      String((ui.placeholders || {})[path] || "empty").replace(/^empty: /, ""))];
+  }
   if (typeof dv === "number") return numberControl(getter, setter, rangeFor(ui, path), Number.isInteger(dv) && !rangeFor(ui, path));
   // a number in a range that may be left empty: a slider whose first notch (below the range) is "empty"
   if (dv === null && rangeFor(ui, path)) {
@@ -154,8 +261,9 @@ export function control(dv, getter, setter, path, ui, root) {
 
 // a row per setting: its name, its control, its help text.
 // opts.only: the settings to show (paths; a table's shows it all), opts.widgets: kind -> (draft, k, path, ui) -> element
-// for the _ui "widgets" hints, opts.help: false leaves the help texts out
+// for the _ui "widgets" hints, opts.help: false leaves the help texts out, opts.drag: numbers in a range as drag boxes
 export function fields(schema, draft, prefix, ui, opts = {}) {
+  if (opts.drag) ui = { ...ui, drag: true };
   const out = [];
   const root = opts.root || draft;
   const only = opts.only ? opts.only.map(String) : null;
@@ -176,7 +284,7 @@ export function fields(schema, draft, prefix, ui, opts = {}) {
     } else {
       ctl = h("div", { class: "ctl" }, ...control(dv, () => draft[k], v => (draft[k] = v), path, ui, root));
     }
-    const first = ctl.querySelector("select, input");  // (named for screen readers)
+    const first = ctl.querySelector("select, input, [role=spinbutton]");  // (named for screen readers)
     if (first && !first.getAttribute("aria-label")) first.setAttribute("aria-label", humanize(k));
     out.push(h("div", { class: "field", "data-path": path }, h("label", { text: humanize(k), title: opts.help === false ? schema["_" + k] : null }), ctl,
       help ? h("div", { class: "help", text: help }) : null));
@@ -233,7 +341,9 @@ function openTable(draft, k, path, ui, dv) {
     }
     box.replaceChildren(...Object.keys(tbl).sort((a, b) => Number(a) - Number(b)).map(kk =>
       h("div", { class: "row" }, h("span", { class: "k", text: kk }),
-        ...numberControl(() => tbl[kk], v => (tbl[kk] = v), rangeFor(ui, `${path}.${kk}`), false),
+        ...(ui.drag && rangeFor(ui, `${path}.${kk}`)
+          ? [dragBox(() => tbl[kk], v => (tbl[kk] = v), rangeFor(ui, `${path}.${kk}`), false)]
+          : numberControl(() => tbl[kk], v => (tbl[kk] = v), rangeFor(ui, `${path}.${kk}`), false)),
         h("button", { class: "small", title: "Remove", onclick: () => { delete tbl[kk]; render(); } }, "×"))),
       h("div", { class: "row" }, h("button", { class: "small", onclick: () => {
         const keys = Object.keys(tbl).map(Number).filter(n => !isNaN(n));

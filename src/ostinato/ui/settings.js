@@ -81,7 +81,7 @@ function setupCard(su) {
     for (const k of Object.keys(draft)) if (!(k in values)) delete draft[k];
     body.replaceChildren(
       su.schema._doc ? h("p", { class: "doc", text: su.schema._doc.replace(/ Copy this file.*$/, "").replace(/ Keys starting with _ are comments\./, "") }) : null,
-      ...fields(su.schema, draft, "", ui, { widgets: { "drum-keys": drumKeys } }),
+      ...fields(su.schema, draft, "", ui, { widgets: { "drum-keys": drumKeys }, drag: su.group === "Algorithms" }),
       h("div", { class: "foot" },
         h("button", { class: "ghost", onclick: reset, title: "Remove your file: the defaults again" }, "Reset to defaults"),
         h("span", { class: "path", text: su.path }),

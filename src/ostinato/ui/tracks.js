@@ -540,7 +540,7 @@ function GenOptions({ t, st, algo, data, armed, post }) {
     if (!algo.asks.length || !box.current) { setEdits(n => n + 1); return; }  // (no options: only the plan)
     const ui = { ...(setup.schema._ui || {}), ownTrack: t.track };  // (its own track: not a choice of "#track")
     const el = box.current;
-    el.replaceChildren(...fields(setup.schema, d, "", ui, { only: algo.asks, help: false }));
+    el.replaceChildren(...fields(setup.schema, d, "", ui, { only: algo.asks, help: false, drag: true }));
     showIf(el, d, ui);
     // a change: the fields that depend on it, and the plan again (typing: after a pause)
     let timer = 0;
