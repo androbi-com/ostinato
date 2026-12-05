@@ -49,7 +49,8 @@ export function drawRoll(d, width) {
   const bandH = rows.length * rowH + 18, GAP = 12;
   // the picture itself
   const W = labelW + perLine * cellW + 2, H = lines * bandH + (lines - 1) * GAP;
-  const svg = s("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+  // (data-loop: the pattern's length in beats, for the notes sounding while it plays: playhead.js)
+  const svg = s("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img", "data-loop": d.length,
     "aria-label": `Track ${d.track}: ${d.events.length} notes` + (lines > 1 ? `, in ${lines} lines` : "") });
   const rowOf = Object.fromEntries(rows.map((p, i) => [p, i]));
   // the theme's colours (SVG attributes cannot use CSS variables)
@@ -97,7 +98,9 @@ export function drawRoll(d, width) {
         const last = to >= end;
         const x = labelW + (from - L * perLine) * cellW + 1.5, y = L * (bandH + GAP) + 18 + rowOf[n.pitch] * rowH + 1.5;
         const w = Math.max(4, (to - from) * cellW - (last ? 3 : 1.5)), hh = rowH - 3;
-        const g = s("g", {});
+        // (when it sounds, in beats within the loop: from data-a, data-n long; a drum hit at least a step)
+        const g = s("g", e.muted ? {} : { "data-a": e.start + (e.offset || 0),
+          "data-n": drums ? Math.max(e.length, stepBeats) : e.length });
         g.append(s("rect", { x, y, width: w, height: hh, rx: 3,
           fill: e.muted ? "none" : fillCol, "fill-opacity": LEVEL_OPACITY[n.level] || 0.88,
           stroke: e.accent && from === st ? col("--accent") : e.muted ? fillCol : "none",

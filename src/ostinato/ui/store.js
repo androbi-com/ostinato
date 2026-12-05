@@ -73,6 +73,7 @@ export async function poll(force = false) {
   if (n < shown) return;
   shown = n;
   serverError.value = "";
+  if (st.playhead) st.playhead.recv = performance.now();  // (the page counts the beats on from here: playhead.js)
   state.value = st;
   // the notes are loaded again when the log moved on or the tracks are others
   const key = JSON.stringify([st.log_version, st.tracks.map(t => [t.track, t.kind, t.instrument, t.key])]);

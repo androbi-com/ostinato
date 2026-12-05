@@ -1085,6 +1085,15 @@ class Player:
         self.cv.notify_all()
         return {"output": self.out_name}
 
+    def cmd_position(self, d):
+        """Where it plays now (for the page's playhead): the beat (from the start), the origin the patterns start
+        from (they loop over their own length from there), the tempo, the beat of a sequence switch on its way."""
+        if not self.playing:
+            return {"playing": False}
+        tempo = (self.clock_tempo() if self.follows else None) or self.project["tempo"]
+        return {"playing": True, "beat": self._beat(self._clock()), "origin": self.seq.origin, "tempo": tempo,
+                "switch_at": self._switch_at()}
+
     def cmd_stats(self, d):
         """How late the notes were sent (ms)."""
         x = sorted(self.late)

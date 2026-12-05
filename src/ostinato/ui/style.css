@@ -444,6 +444,8 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
 .drag-box .fill { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 22%, transparent);
   pointer-events: none; }
 .drag-box .v { position: relative; font-weight: 600; }
+/* a note sounding now (playhead.js) */
+.roll g.sounding > rect:first-child { fill: var(--accent); fill-opacity: 1; }
 .drag-box.empty .v { font-weight: 400; color: var(--muted); }
 .drag-box:hover, .drag-box.dragging { border-color: var(--accent); }
 .drag-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

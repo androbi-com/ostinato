@@ -2275,6 +2275,20 @@ class Session:
 
     cued_name: str | None = None  # (a sequence switch on its way: the sequence that comes)
 
+    def playhead(self) -> dict | None:
+        """Where the device plays now, for the page to show the notes sounding: {"beat" (now), "origin" (the patterns
+        loop from it), "tempo", "switch_at" (a sequence switch's beat: the origin from then on)}; None: not
+        playing, or the device does not say."""
+        fn = getattr(self.backend.real, "position", None)
+        try:
+            p = fn() if fn is not None else None
+        except Exception:  # (the device went away meanwhile)
+            return None
+        if not p:
+            return None
+        beat = p["beat"] + (time.monotonic() - p["at"]) * p["tempo"] / 60
+        return {"beat": beat, "origin": p["origin"], "tempo": p["tempo"], "switch_at": p.get("switch_at")}
+
     def cued(self) -> dict | None:
         """A sequence switch on its way: {"name", "in_s" (from now)}, else None."""
         fn = getattr(self.backend.real, "cue", None)

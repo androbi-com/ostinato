@@ -14,6 +14,7 @@ import { loadSetups } from "./settings.js";
 import { loadTransfer, refreshTransfer } from "./transfer.js";
 import { poll, state } from "./store.js";
 import { Tracks } from "./tracks.js";
+import { followPlayhead } from "./playhead.js";
 
 // the Preact parts of the page
 render(html`<${Header} />`, $("#header"));
@@ -33,6 +34,9 @@ document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click
   if (b.dataset.tab === "settings" && setupsShown !== device) { setupsShown = device; loadSetups(); }
   if (b.dataset.tab === "transfer") loadTransfer();
 }));
+
+// the notes sounding, lit in the piano rolls while it plays
+followPlayhead();
 
 // start, then keep asking
 poll(true);

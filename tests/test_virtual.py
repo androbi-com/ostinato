@@ -186,6 +186,39 @@ def test_sequence_switch(rig):
     assert p.handle("hold", {}) == {"held": False}
 
 
+def test_position(rig):
+    p, outs, events = rig
+    assert p.handle("position", {}) == {"playing": False}
+    pattern(p, 0, seq(ev(0, 60)))
+    p.handle("tempo", {"tempo": 240})
+    p.handle("play", {})
+    time.sleep(0.3)
+    pos = p.handle("position", {})
+    assert pos["playing"] and pos["origin"] == 0 and pos["tempo"] == 240 and pos["switch_at"] is None
+    assert 0.8 < pos["beat"] < 3  # (0.3 s at 4 beats a second, and the start)
+    p.handle("hold", {})
+    pattern(p, 0, seq(ev(0, 62)))
+    at = p.handle("release", {"at": "pattern"})["at"]
+    assert p.handle("position", {})["switch_at"] == at  # (the origin from then on)
+    p.handle("stop", {})
+    assert p.handle("position", {}) == {"playing": False}
+
+
+def test_playhead(virtual):
+    s = Session(virtual)
+    assert s.playhead() is None  # (not playing)
+    s.set_playing("play")
+    try:
+        assert wait_for(lambda: s.playhead() is not None)
+        a = s.playhead()
+        time.sleep(0.2)
+        b = s.playhead()
+        assert set(a) == {"beat", "origin", "tempo", "switch_at"} and b["beat"] > a["beat"]
+    finally:
+        s.set_playing("stop")
+    assert wait_for(lambda: s.playhead() is None)
+
+
 def test_solo(virtual):
     s = Session(virtual)
     assert s.track_soloed(1) is False

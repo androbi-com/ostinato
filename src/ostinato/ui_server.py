@@ -336,6 +336,8 @@ def register(mcp, manager) -> None:
                             "tempo": s.tempo(), "tempo_note": s.tempo_note(),
                             "tempo_range": {"min": r[0], "max": r[1], "step": r[2]} if r else None}
                 out.update(await run(collect))
+                # (last: as close to the reply as it can be; the page counts on from here)
+                out["playhead"] = await run(s.playhead) if out["playing"] else None
         return JSONResponse(out)
 
     @mcp.custom_route("/api/ui/log", methods=["GET"])

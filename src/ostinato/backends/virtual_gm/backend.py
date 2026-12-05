@@ -647,6 +647,14 @@ a grid (1/16 by default), a step up to 4 notes started together (16 drum hits)."
         """A sequence switch: what is written inside is heard from the switch on (see _Device.held)."""
         return self.dev.held(at, bar)
 
+    def position(self) -> dict | None:
+        """Where it plays now (see the player's cmd_position), with "at": time.monotonic() of the answer; None:
+        not playing (or not running)."""
+        if not self.dev.connected:
+            return None
+        p = self.dev.rq("position")
+        return {**p, "at": time.monotonic()} if p.get("playing") else None
+
     def cue(self) -> dict | None:
         """A sequence switch on its way: {"at": beat, "in_s": seconds from "since"}, else None."""
         return self.dev.cue
