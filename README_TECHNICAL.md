@@ -397,7 +397,9 @@ The chord length is the longest of bars, half notes, beats, eighths and a step t
 **chord_melody** writes a melody over the chords of another track (`harmony`: auto, a track, or a progression
 through chord_progression on a blank copy). `music/harmony.py` names the chord sounding at each step
 (`chords_by_step`: templates, the bass preferred; rests and single notes carry the last chord; the pattern loops).
-The rhythm comes first (keep / quarters / eighths / mixed), then a constrained Markov chain (`music/markov.py`,
+The rhythm comes first (keep / quarters / eighths / mixed / follow: `music/align.py`, also behind **rhythm_align**:
+the guide track's note starts, looped and scored by their place in the bar, pushes, accents, length and chord changes;
+the best of each bar shared as anchors, extra notes on its other hits or in its rests), then a constrained Markov chain (`music/markov.py`,
 after Pachet, Roy & Barbieri 2011) over the key's notes in the register: transitions are interval weights by `style`
 (tempered by `variety`), each position's weights how a note fits its chord and beat, with hard constraints (the
 first note a chord tone, the ending). The backward pass makes sampling exact and dead-end free; `best` is the

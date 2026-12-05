@@ -5,7 +5,9 @@ outside it, e.g. the leading tone of V7 in minor): its transitions are the melod
 tempered by `variety`); each note's weight at each place says how it fits there: a chord tone, a scale tone on a beat
 or between beats, a note outside the key, near the middle of the register or not. Hard: the first note is a chord tone,
 the last one as `ending` says. Then a draw from exactly that distribution (`sample`), or the most likely melody
-(`best`). The rhythm is chosen first (`rhythm`): the track's own, or quarters, eighths, a mix.
+(`best`). The rhythm is chosen first (`rhythm`): the track's own, or quarters, eighths, a mix, or one that follows the
+harmony track's (music/align.py: its important hits shared, as many as `match` says, `extra_notes` more a bar
+together with it or in its rests, `feel`).
 
 The chords: those sounding at each note's start on the harmony track (music/harmony.py; its pattern loops under the
 melody), or those chord_progression would write for a progression over the melody's length.
@@ -24,6 +26,7 @@ import math
 from fractions import Fraction
 
 from ..model import Event, Key, Note, Sequence
+from ..music import align as AL
 from ..music import harmony as HM
 from ..music import markov as MK
 from ..music import meter as MT
@@ -38,7 +41,8 @@ STYLES = {
     "wide": {0: 0.2, 1: 0.6, 2: 0.7, 3: 0.7, 4: 0.7, 5: 0.6, 7: 0.6, 8: 0.3, 9: 0.3, 12: 0.3},
 }
 OTHER = 0.03
-CHOICES = {"mode": ("new", "repeat part"), "rhythm": ("eighths", "quarters", "mixed", "keep"), "style": ("singable", "smooth", "wide"),
+CHOICES = {"mode": ("new", "repeat part"), "rhythm": ("eighths", "quarters", "mixed", "keep", "follow"),
+           "match": tuple(AL.MATCH), "feel": AL.FEELS, "style": ("singable", "smooth", "wide"),
            "register": ("middle", "low", "high", "custom"), "ending": ("tonic", "chord tone", "free"),
            "method": ("sample", "best")}
 
@@ -122,8 +126,8 @@ class ChordMelody(Generator):
     kinds = ("melodic", "chords")
     order = 1
     initializes = True
-    asks = ("mode", "harmony", "progression", "repeat_from", "repeat_to", "repeat_at", "fidelity", "rhythm", "style",
-            "register", "ending", "method")
+    asks = ("mode", "harmony", "progression", "repeat_from", "repeat_to", "repeat_at", "fidelity", "rhythm", "match",
+            "feel", "extra_notes", "style", "register", "ending", "method")
 
     @classmethod
     def check(cls, cfg: dict, notes: list[str]) -> dict:
@@ -140,6 +144,7 @@ class ChordMelody(Generator):
             notes.append(f"scale_source: {src!r} is not own / auto / a track number, using auto")
             cfg["scale_source"] = "auto"
         cfg["density"] = max(0.0, min(1.0, float(cfg["density"])))
+        cfg["extra_notes"] = max(0, min(16, int(cfg["extra_notes"])))
         cfg["fidelity"] = max(0.0, min(1.0, float(cfg["fidelity"])))
         cfg["repeat_from"] = max(1, int(cfg["repeat_from"]))
         cfg["repeat_to"] = max(1, int(cfg["repeat_to"]))
@@ -161,12 +166,18 @@ class ChordMelody(Generator):
         return cfg
 
     # ---------------------------------------------------------- the parts of a run
+    def harmony_track(self, ctx: GenContext) -> tuple[int, Sequence] | None:
+        """The track the chords come from and its pattern (None: a progression). NoHarmony when there is none."""
+        self.chords(ctx)
+        return self._from
+
     def chords(self, ctx: GenContext) -> tuple[list[HM.Chord | None], str, int | None]:
         """-> (the chord at each step of the melody, where they come from, the harmony's length in the melody's
         steps (None: it fits by itself)). NoHarmony when there are none."""
         cfg, seq = self.cfg, ctx.seq
         step, steps = self._grid(seq)
         h = cfg["harmony"]
+        self._from = None
         if h == "progression":
             return self._progression_chords(ctx), f"the progression {cfg['progression']}", None
         numbers = [h] if isinstance(h, int) else sorted(ctx.tracks)
@@ -180,6 +191,7 @@ class ChordMelody(Generator):
                 continue
             ch = HM.chords_by_step(other, step, steps)
             if any(ch):
+                self._from = (t, other)
                 cycle = other.length / step
                 return ch, f"track {t}", int(cycle) if cycle.denominator == 1 else None
             if isinstance(h, int):
@@ -230,6 +242,8 @@ class ChordMelody(Generator):
                     k = int(e.start / step)
                     lengths[k] = max(lengths.get(k, 0), max(1, round(e.length / step)))
             return [(s, lengths[s]) for s in starts]
+        if cfg["rhythm"] == "follow":
+            return self.follow(ctx)
         beat = max(1, round(m.beat / step))
         half = max(1, beat // 2)
         if cfg["rhythm"] == "quarters":
@@ -238,6 +252,29 @@ class ChordMelody(Generator):
             starts = list(range(0, steps, half))
         else:  # mixed: the beats, and half beats by density
             starts = [s for s in range(0, steps, half) if s % beat == 0 or ctx.rng.random() < cfg["density"]]
+        out = []
+        for i, s in enumerate(starts):
+            nxt = starts[i + 1] if i + 1 < len(starts) else steps
+            out.append((s, max(1, round((nxt - s) * cfg["legato"]))))
+        return out
+
+    def follow(self, ctx: GenContext) -> list[tuple[int, int]]:
+        """The rhythm of the harmony track, its important hits shared (music/align.py). -> (start step, steps)."""
+        cfg, seq = self.cfg, ctx.seq
+        src = self.harmony_track(ctx)
+        if src is None:
+            raise NoHarmony("rhythm follow: the chords come from a progression, not a track: choose a harmony track, "
+                            "or another rhythm")
+        t, guide = src
+        step, steps = self._grid(seq)
+        m = MT.of(seq)
+        hs = AL.hits(guide, seq.length, m)
+        if not hs:
+            raise NoHarmony(f"rhythm follow: track {t} has no notes to follow")
+        onsets, anchors = AL.rhythm(hs, seq.length, m, step, cfg["match"], cfg["feel"], cfg["extra_notes"], ctx.rng,
+                                    guide)
+        self._followed = AL.summary(onsets, anchors, hs) + f" of track {t}"
+        starts = [int(o / step) for o in onsets]
         out = []
         for i, s in enumerate(starts):
             nxt = starts[i + 1] if i + 1 < len(starts) else steps
@@ -457,7 +494,9 @@ class ChordMelody(Generator):
             return {"error": self._why(e, notes)}
         step, steps = self._grid(ctx.seq)
         names = "-".join(c.name(key) if c else "—" for _, _, c in HM.segments(chords))
-        text = f"over {source} ({names}): {'about ' if self.cfg['rhythm'] == 'mixed' else ''}{len(notes)} notes, {self.cfg['rhythm']}; ends: {self.cfg['ending']}"
+        rh = f"following track {self._from[0]}'s rhythm ({self.cfg['match']}, {self.cfg['feel']})" \
+            if self.cfg["rhythm"] == "follow" else self.cfg["rhythm"]
+        text = f"over {source} ({names}): {'about ' if self.cfg['rhythm'] in ('mixed', 'follow') else ''}{len(notes)} notes, {rh}; ends: {self.cfg['ending']}"
         if cycle is None:
             return {"text": text, "fits": True, "lengths": []}
         fit = fit_lengths(steps, cycle, step, MT.of(ctx.seq), ctx.max_steps)
@@ -490,8 +529,10 @@ class ChordMelody(Generator):
         nm = SC.namer(key)
         names = "-".join(c.name(key) if c else "—" for _, _, c in HM.segments(chords))
         fit = sum(1 for (s, _), p in zip(notes, pitches) if chords[s] and p % 12 in chords[s].pcs)
-        summary = [f"melody over {source} ({names}): {len(pitches)} notes, {cfg['rhythm']}, {cfg['style']}"
+        rh = f"following track {self._from[0]}'s rhythm" if cfg["rhythm"] == "follow" else cfg["rhythm"]
+        summary = [f"melody over {source} ({names}): {len(pitches)} notes, {rh}, {cfg['style']}"
                    + (", the most likely" if cfg["method"] == "best" else ""),
+                   *([self._followed] if cfg["rhythm"] == "follow" else []),
                    f"{fit} of {len(pitches)} on chord tones; range {nm(min(pitches))}-{nm(max(pitches))}; "
                    f"ends on {nm(pitches[-1])}",
                    " ".join(nm(p) for p in pitches[:32]) + (" ..." if len(pitches) > 32 else "")]

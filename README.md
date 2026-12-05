@@ -84,12 +84,12 @@ on the page, in the tray menu, or ask Claude. It never switches away from it by 
 - **Start** from a known chord progression (ii-V7-I, I-V-vi-IV, a 12-bar blues... as triads, sevenths or shells,
   with smooth voice leading), a melody over the chords of another track, or a four on the floor on the drums.
 - **Repeat** a part of a melody you like elsewhere in the track, adapted to the chords there.
-- **Vary** what is there: transpose it, swap notes within the scale, vary its rhythm (shift, syncopate, split, merge notes; the pitches stay), mutate a phrase, add spice (gate lengths, ratchets, rests).
+- **Vary** what is there: transpose it, swap notes within the scale, vary its rhythm (shift, syncopate, split, merge notes; the pitches stay), give it a new funky rhythm, align its rhythm with another track, mutate a phrase, add spice (gate lengths, ratchets, rests).
 - **Generative mode** (FM-1) puts it on the device: turn a knob and the pattern evolves as it plays, turn it back to undo.
 
 Choose an algorithm in a track and its area opens: the options it asks for, if any, what a run would do, and
 **Apply** (change something, apply again). For a chord progression it can be your own (custom), and when the pattern's length does not suit the
-progression, it offers the lengths that would. All ten algorithms and their settings are in [ALGORITHMS.md](ALGORITHMS.md).
+progression, it offers the lengths that would. All eleven algorithms and their settings are in [ALGORITHMS.md](ALGORITHMS.md).
 
 ### 🎛️ Sound and mix
 - **Choose a sound** for each track: General MIDI standalone, every factory preset on the FM-1 (153 on SLOOP 2.8, across

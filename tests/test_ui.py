@@ -94,9 +94,9 @@ def test_state_tracks_staff(ui):
     assert st == 200 and s["backend"].startswith("FM-1 with SLOOP") and len(s["tracks"]) == 4
     assert {"writer", "mixer"} <= set(s["capabilities"]) and {x["name"] for x in s["controls"]} == {"knob", "keys"}
     assert all(t["muted"] is False for t in s["tracks"])
-    assert [a["name"] for a in s["algorithms"]][:7] == ["chord_progression", "chord_melody", "initialize_fotf",
-                                                    "melodic_swapper", "rhythmic_swapper", "rhythm_reshaper",
-                                                    "transpose"]
+    assert [a["name"] for a in s["algorithms"]][:8] == ["chord_progression", "chord_melody", "initialize_fotf",
+                                                    "melodic_swapper", "rhythmic_swapper", "rhythm_align",
+                                                    "rhythm_reshaper", "transpose"]
     assert [a["name"] for a in s["algorithms"] if a["initializes"]] == ["chord_progression", "chord_melody",
                                                                               "initialize_fotf"]
     assert [a["name"] for a in s["algorithms"] if "drums" in a["kinds"]][0] == "initialize_fotf"

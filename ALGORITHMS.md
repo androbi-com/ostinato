@@ -1,6 +1,6 @@
 # Generative Algorithms
 
-Ostinato currently provides ten registered generative algorithms. Algorithm setups are JSON files in
+Ostinato currently provides eleven registered generative algorithms. Algorithm setups are JSON files in
 `%APPDATA%\ostinato\generators\` on Windows (or `~/.config/ostinato/generators/` on other platforms). Set
 `OSTINATO_CONFIG_DIR` to use a different setup folder.
 
@@ -113,7 +113,10 @@ the `style`. A constrained Markov chain combines the two: the first note is alwa
 |---|---:|---|
 | `harmony` | `"auto"` | Where the chords come from: `"auto"` (the first other track with chords, not a drum track), a track number, or `"progression"`. No chords there: the run says why and writes nothing. |
 | `progression` | `"ii-V7-I"` | With harmony `"progression"`: a name in `chord_progression`'s table, or roman numerals (`"I vi IV V7"`). |
-| `rhythm` | `"eighths"` | Which steps start a note: `"keep"` (the track's own notes: only their pitches change), `"quarters"` (every beat), `"eighths"` (every half beat), `"mixed"` (every beat, and half beats by `density`). |
+| `rhythm` | `"eighths"` | Which steps start a note: `"keep"` (the track's own notes: only their pitches change), `"quarters"` (every beat), `"eighths"` (every half beat), `"mixed"` (every beat, and half beats by `density`), `"follow"` (the rhythm of the harmony track: its important hits shared, see `rhythm_align`; not with a progression). |
+| `match` | `"key hits"` | With rhythm `"follow"`: `"key hits"`, `"most hits"`, `"all hits"` of each bar shared (as in `rhythm_align`). |
+| `feel` | `"together"` | With rhythm `"follow"`: the other notes `"together"` with its hits, or `"answer"` (in its rests). |
+| `extra_notes` | `2` | Range `0..16`: with rhythm `"follow"`, notes a bar besides the shared hits. |
 | `density` | `0.5` | Range `0..1`: with rhythm `"mixed"`, the share of half beats that start a note. |
 | `style` | `"singable"` | `"smooth"` (mostly steps), `"singable"` (steps and thirds, a leap now and then), `"wide"` (leaps welcome). Never more than an octave. |
 | `register` | `"middle"` | `"low"` (A2-A4), `"middle"` (A3-A5), `"high"` (E4-E6), or `"custom"` (`note_range`). |
@@ -305,6 +308,37 @@ beat `1 - 0.7 s`, the "and" `0.6`, the "e" `0.3 + 0.7 s`, the "a" (the push) `0.
 | `keep_one` | `true` | The bar's first beat always has a note. |
 | `push_pitch` | `true` | A push takes the next beat's chord; `false`: the one sounding there. |
 | `reshape_from` | `"original"` | `"original"`: the line before this series of runs; `"current"`: the track as it is. |
+| `seed` | `null` | `null` for a fresh random rhythm; otherwise a number for repeatable results. |
+
+## `rhythm_align`
+
+**Track kinds:** melodic and chord tracks. **Asks before a run:** `guide`, `match`, `feel`, `extra_notes`, `length`.
+
+Aligns a line's rhythm with another track's, for example a melody with chords that `rhythm_reshaper` made funky. Aligned
+does not mean the same: the guide's important hits are shared, and the line keeps notes of its own besides. Its pitches
+stay in their order: each new note takes the line's note sounding there (else the last one before it), so a long note
+may be heard twice and a short one between two new notes left out; a push takes the note the line has on the next beat.
+A pattern on a coarser step goes onto 1/16 when the guide's hits fall between its steps (when the device has the steps
+for it). Each run aligns the line it started from (`align_from` `"original"`): apply again for another try.
+`chord_melody` does the same when it writes a melody, with rhythm `"follow"`.
+
+The guide's hits (where it starts its notes, a chord as one; its pattern loops over the line's length) are scored by how
+much they carry the groove: their place in the bar (the bar's first beat `1`, a beat `0.6`, a half beat `0.35`, else
+`0.2`), a push (a hit at most a sixteenth before a beat that has no hit of its own: `+0.8`), an accent `+0.3`, a long note
+(up to `+0.4`), a chord change `+0.3`. In each bar the best scored are anchors, always taken: `"key hits"` 40% of the
+bar's hits (one at least), `"most hits"` 75%, `"all hits"` all. Then `extra_notes` more a bar: `"together"` on its other
+hits (the better scored first; then the bar's other places), `"answer"` in its rests (where none of its notes sounds),
+weighted by their place in the bar.
+
+| Parameter | Default | Description / accepted values |
+|---|---:|---|
+| `guide` | `"auto"` | A track number, or `"auto"`: the first other track with chords, else with notes (not drums: a drum track by its number). |
+| `match` | `"key hits"` | `"key hits"` (a similar feel), `"most hits"`, `"all hits"` (locked together). |
+| `feel` | `"together"` | `"together"`: the other notes with the guide's hits; `"answer"`: in its rests (call and response). |
+| `extra_notes` | `1` | Range `0..16`: notes a bar besides the shared hits. |
+| `length` | `"held"` | `"held"` (up to the next note), `"short"` (one step), `"mixed"` (one to three steps). |
+| `push_pitch` | `true` | A push takes the line's note on the next beat; `false`: the one sounding there. |
+| `align_from` | `"original"` | `"original"`: the line before this series of runs; `"current"`: the track as it is. |
 | `seed` | `null` | `null` for a fresh random rhythm; otherwise a number for repeatable results. |
 
 ## `transpose`

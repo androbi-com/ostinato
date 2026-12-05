@@ -15,7 +15,13 @@
   "fidelity": 0.8,
   "_fidelity": "How closely the repeat follows the part: 1, each note plays its role (chord tone, step from it) on the new chord exactly; lower, it may move to fit and sing better, keeping the rhythm and the shape.",
   "rhythm": "eighths",
-  "_rhythm": "Which steps start a note: \"keep\" (the track's own notes: only their pitches change), \"quarters\" (every beat), \"eighths\" (every half beat), \"mixed\" (every beat, and half beats by density).",
+  "_rhythm": "Which steps start a note: \"keep\" (the track's own notes: only their pitches change), \"quarters\" (every beat), \"eighths\" (every half beat), \"mixed\" (every beat, and half beats by density), \"follow\" (the rhythm of the harmony track: its important hits shared, notes of its own besides).",
+  "match": "key hits",
+  "_match": "With rhythm \"follow\": how many of the harmony track's hits the melody shares, in each bar: \"key hits\" (the important ones: the bar's first beat, pushes before a beat, accents, chord changes; a similar feel), \"most hits\", \"all hits\" (locked together).",
+  "feel": "together",
+  "_feel": "With rhythm \"follow\": where the melody's other notes go: \"together\" (on the harmony track's other hits, then elsewhere in the bar), \"answer\" (in its rests: call and response).",
+  "extra_notes": 2,
+  "_extra_notes": "With rhythm \"follow\": notes a bar besides the shared hits (0: only those).",
   "density": 0.5,
   "_density": "With rhythm \"mixed\": the share of the half beats between the beats that start a note.",
   "style": "singable",
@@ -64,7 +70,8 @@
         "keep",
         "quarters",
         "eighths",
-        "mixed"
+        "mixed",
+        "follow"
       ],
       "style": [
         "smooth",
@@ -90,6 +97,15 @@
         "auto",
         "own",
         "#track"
+      ],
+      "match": [
+        "key hits",
+        "most hits",
+        "all hits"
+      ],
+      "feel": [
+        "together",
+        "answer"
       ]
     },
     "show_if": {
@@ -119,6 +135,18 @@
       },
       "ending": {
         "mode": "new"
+      },
+      "match": {
+        "mode": "new",
+        "rhythm": "follow"
+      },
+      "feel": {
+        "mode": "new",
+        "rhythm": "follow"
+      },
+      "extra_notes": {
+        "mode": "new",
+        "rhythm": "follow"
       }
     },
     "ranges": {
@@ -171,11 +199,25 @@
         0,
         1,
         0.05
+      ],
+      "extra_notes": [
+        0,
+        16,
+        1
       ]
     },
     "selects": {
       "note_range.low": "pitch",
       "note_range.high": "pitch"
+    },
+    "labels": {
+      "rhythm": {
+        "follow": "follow the chords' track"
+      },
+      "feel": {
+        "together": "together with it",
+        "answer": "in its rests (answer)"
+      }
     }
   }
 }
