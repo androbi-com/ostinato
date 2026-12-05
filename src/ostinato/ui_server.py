@@ -866,7 +866,8 @@ def register(mcp, manager) -> None:
         sequence as last kept), rename {name, new}, duplicate {new} (the current one saved as a new sequence, which
         becomes the current one), delete_sequence {name}, new {name?} (an empty project with one empty sequence),
         open {name} (another project), adopt_folder {} (create the projects folder and move the projects there),
-        add_track {kind: melodic / drums}, remove_track {track} (the ones after it move up one)."""
+        add_track {kind: melodic / drums}, remove_track {track} (the ones after it move up one),
+        move_track {track, to} (it becomes track `to`; the ones between move one place)."""
         from . import projects as PJ
         from . import states as ST
 
@@ -916,6 +917,14 @@ def register(mcp, manager) -> None:
                 n = int(d.get("track") or 0)
                 text = await run(s.remove_track, n, "ui")
                 hub_of(manager).choices.removed(n)
+                return JSONResponse({"text": text})
+            if op == "move_track":
+                from .project import moved_to
+
+                n, to = int(d.get("track") or 0), int(d.get("to") or 0)
+                text = await run(s.move_track, n, to, "ui")
+                if n != to:
+                    hub_of(manager).choices.renumbered(lambda x: moved_to(x, n, to))
                 return JSONResponse({"text": text})
             if op == "new":
                 out = await run(s.new_project, name)

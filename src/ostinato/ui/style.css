@@ -157,6 +157,11 @@ select.track-title.sound { max-width: 260px; font: inherit; font-weight: 600; }
   color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; }
 .remove-track:hover:not(:disabled) { background: var(--grid); color: var(--ink); }
 .remove-track:disabled { opacity: .35; cursor: default; }
+.move-track { display: inline-flex; gap: 2px; }
+.move-track button { width: 24px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent;
+  color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer; }
+.move-track button:hover:not(:disabled) { background: var(--grid); color: var(--ink); }
+.move-track button:disabled { opacity: .35; cursor: default; }
 .add-track { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
 .add-track .hint { color: var(--muted); font-size: 12px; }
 .pattern { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 13px; }

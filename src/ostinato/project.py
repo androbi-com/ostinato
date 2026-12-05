@@ -101,6 +101,19 @@ class Project:
         self.device_tracks = {b: [renumber(n, track) for n in xs if n != track] for b, xs in self.device_tracks.items()}
         return t
 
+    def move_track(self, track: int, to: int) -> None:
+        """Track `track` becomes track `to`; the ones between move one place to make room (their time signatures and
+        device places with them)."""
+        self.track(track)
+        if not 1 <= to <= len(self.tracks):
+            raise ValueError(f"no place {to} (Ostinato's sequence has {len(self.tracks)} tracks)")
+        for x in self.tracks:
+            x.track = moved_to(x.track, track, to)
+        self.tracks.sort(key=lambda x: x.track)
+        if self.signatures is not None:
+            self.signatures = {moved_to(n, track, to): v for n, v in self.signatures.items()}
+        self.device_tracks = {b: [moved_to(n, track, to) for n in xs] for b, xs in self.device_tracks.items()}
+
     def track(self, track: int) -> TrackState:
         for t in self.tracks:
             if t.track == track:
@@ -196,6 +209,17 @@ class Project:
 def renumber(n: int, removed: int) -> int:
     """A track's number after track `removed` was taken out (the ones after it move up one)."""
     return n - 1 if n > removed else n
+
+
+def moved_to(n: int, track: int, to: int) -> int:
+    """A track's number after track `track` became track `to` (the ones between move one place)."""
+    if n == track:
+        return to
+    if track < n <= to:
+        return n - 1
+    if to <= n < track:
+        return n + 1
+    return n
 
 
 def clamp_db(db) -> float | None:

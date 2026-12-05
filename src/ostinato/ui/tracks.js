@@ -51,24 +51,35 @@ function AddTrack({ st }) {
     </div>`;
 }
 
-// what this page keeps per track number (folded, view, algorithm): the tracks after a removed one move up one
-function shiftDown(sig, removed) {
+// what this page keeps per track number (folded, view, algorithm), renumbered: where(old) -> new, or null (gone)
+const PER_TRACK = () => [views, algoChoice, controlChoice, collapsed, optionsOpen, lastOptions];
+function remap(sig, where) {
   const next = {};
   for (const [k, v] of Object.entries(sig.value)) {
-    const n = Number(k);
-    if (n < removed) next[n] = v; else if (n > removed) next[n - 1] = v;
+    const n = where(Number(k));
+    if (n != null) next[n] = v;
   }
   sig.value = next;
+}
+function remapAll(where) {
+  for (const sig of PER_TRACK()) remap(sig, where);
+  try { localStorage.setItem("ostinato.collapsed", JSON.stringify(collapsed.value)); } catch (e) { /* (not kept) */ }
+  keepOptions();
 }
 
 async function removeTrack(t) {
   if (!confirm(`Remove track ${t.track} (${t.kind})? Its notes, sound and mix go; the tracks after it move up one. ` +
                "Undo does not bring it back.")) return;
   const r = await projectOp("remove_track", { track: t.track }, "Remove track");
+  if (r) remapAll(n => n === t.track ? null : n > t.track ? n - 1 : n);
+}
+
+// one place up or down: it swaps places with its neighbour, with all that is its own
+async function moveTrack(t, to) {
+  const r = await projectOp("move_track", { track: t.track, to }, "Move track");
   if (r) {
-    for (const sig of [views, algoChoice, controlChoice, collapsed, optionsOpen, lastOptions]) shiftDown(sig, t.track);
-    try { localStorage.setItem("ostinato.collapsed", JSON.stringify(collapsed.value)); } catch (e) { /* (not kept) */ }
-    keepOptions();
+    remapAll(n => n === t.track ? to : n === to ? t.track : n);
+    requestAnimationFrame(() => document.getElementById(`track-${to}`)?.scrollIntoView({ block: "nearest" }));
   }
 }
 
@@ -250,6 +261,13 @@ function TrackCard({ t, st }) {
             <span class="pulse"></span>armed</span>`}
           <span class="spacer"></span>
           ${!folded && html`<div class="seg" role="group">${viewButton("roll", "Steps")}${viewButton("staff", "Staff")}</div>`}
+          ${st.tracks.length > 1 && html`<span class="move-track" role="group" aria-label=${`Move track ${t.track}`}>
+            <button title=${st.armed.length ? "Disarm the generative mode first" : `Move up: becomes track ${t.track - 1}`}
+              aria-label=${`Move track ${t.track} up`} disabled=${t.track === 1 || st.armed.length > 0}
+              onClick=${() => moveTrack(t, t.track - 1)}>↑</button>
+            <button title=${st.armed.length ? "Disarm the generative mode first" : `Move down: becomes track ${t.track + 1}`}
+              aria-label=${`Move track ${t.track} down`} disabled=${t.track === st.tracks.length || st.armed.length > 0}
+              onClick=${() => moveTrack(t, t.track + 1)}>↓</button></span>`}
           <button class="remove-track" title=${st.tracks.length < 2 ? "A sequence has at least one track"
                 : armed ? "Disarm the generative mode first" : "Remove this track"}
               aria-label=${`Remove track ${t.track}`} disabled=${st.tracks.length < 2 || st.armed.length > 0}

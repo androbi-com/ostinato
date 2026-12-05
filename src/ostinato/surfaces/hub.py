@@ -80,17 +80,19 @@ class Choices:
 
     def removed(self, track: int) -> None:
         """Track `track` was removed: the ones after it move down."""
+        self.renumbered(lambda n: None if n == track else n - 1 if n > track else n)
+
+    def renumbered(self, where) -> None:
+        """The tracks have new numbers: where(old) -> new, or None (removed)."""
         with self.lock:
             out = {}
             for k, v in self.tracks.items():
-                n = int(k)
-                if n != track:
-                    out[str(n - 1 if n > track else n)] = v
+                n = where(int(k))
+                if n is not None:
+                    out[str(n)] = v
             self.tracks = out
-            if self.active == track:
-                self.active = None
-            elif self.active is not None and self.active > track:
-                self.active -= 1
+            if self.active is not None:
+                self.active = where(self.active)
             self._save()
 
 

@@ -77,6 +77,57 @@ def test_the_session_adds_and_removes_tracks(virtual):
     assert Session(virtual).track_kinds() == ["melodic"]  # (kept)
 
 
+def test_moved_to():
+    from ostinato.project import moved_to
+
+    assert [moved_to(n, 3, 4) for n in (1, 2, 3, 4, 5)] == [1, 2, 4, 3, 5]  # (one down: a swap)
+    assert [moved_to(n, 4, 3) for n in (1, 2, 3, 4, 5)] == [1, 2, 4, 3, 5]  # (one up: the same)
+    assert [moved_to(n, 1, 4) for n in (1, 2, 3, 4, 5)] == [4, 1, 2, 3, 5]
+    assert [moved_to(n, 5, 2) for n in (1, 2, 3, 4, 5)] == [1, 3, 4, 5, 2]
+
+
+def test_the_session_moves_a_track(virtual):
+    s = Session(virtual)
+    s.add_track()
+    s.add_track("drums")
+    s.add_track()
+    s.write(3, seq(ev(0, 36)), "kick")
+    s.write(3, seq(ev(0, 38)), "snare")
+    s.write(4, seq(ev(0, 67)), "four")
+    s.set_signature(4, "3/4")
+    s.set_key(4, "D", "dorian")
+    s.set_track_muted(3, True)
+    s.set_track_feel(3, 0.1)
+    s.project.device_tracks = {"fm1_sloop": [1, 3]}
+    out = s.move_track(3, 4)  # (the drums from 3 to 4)
+    assert out == "track 3 (drums) moved to 4; track 4 moved to 3"
+    assert [t.kind for t in s.tracks()] == ["melodic", "melodic", "melodic", "drums"]
+    assert virtual.dev.kinds() == ["melodic", "melodic", "melodic", "drums"]  # (the device plays them so)
+    assert [e.pitches for e in s.read(4).sounding()] == [[38]] and s.undo_depth(4) == 2 and s.track_muted(4)
+    assert s.track_feels().get(4) is not None and s.track_feels().get(3) is None
+    assert [e.pitches for e in s.read(3).sounding()] == [[67]] and str(s.read(3).meter) == "3/4"
+    assert s.key(3).scale == "dorian" and s.project.device_tracks == {"fm1_sloop": [1, 4]}
+    assert [e.pitches for e in s.undo(4) and s.read(4).sounding()] == [[36]]
+    assert "tracks 1-3 renumbered (+1)" in s.move_track(4, 1)
+    assert [t.kind for t in s.tracks()] == ["drums", "melodic", "melodic", "melodic"]
+    assert s.move_track(1, 1) == "track 1 stays where it is"
+    with pytest.raises(ValueError, match="cannot move to 5"):
+        s.move_track(1, 5)
+    assert Session(virtual).track_kinds() == ["drums", "melodic", "melodic", "melodic"]  # (kept)
+
+
+def test_the_choices_follow_a_move(tmp_path):
+    from ostinato.project import moved_to
+    from ostinato.surfaces.hub import Choices
+
+    c = Choices(tmp_path / "choices.json")
+    c.choose(3, "rhythm_align")
+    c.choose(4, "transpose")
+    c.set_active(3)
+    c.renumbered(lambda n: moved_to(n, 3, 4))
+    assert c.algorithm(4) == "rhythm_align" and c.algorithm(3) == "transpose" and c.active == 4
+
+
 # ---------------------------------------------------------------------- the virtual device
 
 def test_routes_over_channels_and_ports():

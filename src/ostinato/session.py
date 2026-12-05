@@ -265,25 +265,57 @@ class Session:
         self.log("tracks", None, what, source=source)
         return what
 
+    def move_track(self, track: int, to: int, source: str = "server") -> str:
+        """Track `track` becomes track `to` (e.g. one up: to = track - 1), with all that is its own (pattern, sound,
+        mix, key, groove, undo); the ones between move one place to make room. -> what was done."""
+        self.track_info(track)
+        self._check_disarmed()
+        n = len(self.project.tracks)
+        if not 1 <= to <= n:
+            raise ValueError(f"track {track} cannot move to {to} (the sequence has tracks 1-{n})")
+        if to == track:
+            return f"track {track} stays where it is"
+        from .project import moved_to
+
+        with self._lock:
+            kind = self.project.track(track).kind
+            self.project.move_track(track, to)
+            self._renumber(lambda t: moved_to(t, track, to))
+            self.project.save()
+            self._after_tracks_changed()
+        lo, hi, by = (to, track - 1, "+1") if to < track else (track + 1, to, "-1")
+        what = f"track {track} ({'drums' if kind == 'drums' else 'melodic'}) moved to {to}" + (
+            f"; track {to} moved to {track}" if lo == hi else f"; tracks {lo}-{hi} renumbered ({by})")
+        self.log("tracks", to, what, source=source)
+        return what
+
     def _drop_track(self, track: int) -> None:
         """A track out, and everything kept per track renumbered with it (project.renumber)."""
         from .project import renumber
 
-        def moved(d: dict) -> dict:
-            return {renumber(t, track): v for t, v in d.items() if t != track}
-
         self.project.remove_track(track)
+        self._renumber(lambda t: None if t == track else renumber(t, track))
+
+    def _renumber(self, where) -> None:
+        """Everything kept per track (but the project's tracks) to its new number: where(old) -> new, or None (gone)."""
+        def moved(d: dict) -> dict:
+            return {where(t): v for t, v in d.items() if where(t) is not None}
+
         self.history = moved(self.history)
         self._assign = moved(self._assign)
         self._rendered = moved(self._rendered)
         self._feels = moved(self._feels)
-        self._use = GrooveUse(self._use.all, sorted(renumber(t, track) for t in self._use.tracks if t != track))
+        self._use = GrooveUse(self._use.all, sorted(where(t) for t in self._use.tracks if where(t) is not None))
         self._grids_seen = None
         self._signatures = moved(self._signatures)
         self.project.signatures = {t: str(m) for t, m in sorted(self._signatures.items())}
         with self.keys.lock:
             self.keys.own = moved(self.keys.own)
         self.keys.save()
+        eng = getattr(self, "engine", None)
+        if eng is not None:
+            with eng._lock:
+                eng._series = moved(eng._series)
         self._save_grooves()
 
     def _after_tracks_changed(self) -> None:

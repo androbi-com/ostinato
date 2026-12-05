@@ -801,6 +801,16 @@ def register(mcp, session) -> list[str]:
                 return f"Not removed: {ex}"
 
         @tool(WRITE)
+        async def ostinato_move_track(track: int, to: int) -> str:
+            """Move a track to another place in Ostinato's sequence (e.g. the drums from 3 to 4): it becomes track
+            `to` with all that is its own (pattern, sound, mix, key, groove, undo); the tracks between move one place
+            to make room. Not while the generative mode is armed."""
+            try:
+                return await _run(session.move_track, track, to)
+            except ValueError as ex:
+                return f"Not moved: {ex}"
+
+        @tool(WRITE)
         async def ostinato_new_sequence(name: str | None = None) -> str:
             """A new, empty sequence in the project in use (at the current tempo); it becomes Ostinato's sequence
             (the one left is kept first). name: default "Sequence <n>"."""

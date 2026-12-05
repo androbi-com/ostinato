@@ -132,7 +132,9 @@ names; no key: no key signature, sharps; no writer: no writing tools; no transpo
 drums in any order; an empty one has one melodic track. They are added at the end and removed anywhere (the Tracks
 tab, `ostinato_add_track` / `ostinato_remove_track`): the tracks after a removed one move up one, with their undo,
 time signatures, keys, grooves (pool assignments, push / lay back, the tracks "one groove" plays on) and the device
-choice; not the last track, not while the generative mode is armed. The session talks to the backend through
+choice; not the last track, not while the generative mode is armed. A track moves to another place the same way
+(the Tracks tab's ↑ / ↓, `ostinato_move_track`; `project.moved_to`): the ones between move one place, with all that is
+theirs (the algorithm choices and the active track too). The session talks to the backend through
 `MappedBackend`, which takes Ostinato's track numbers:
 
 - A device that takes any number of tracks (`Backend.flexible_tracks`: the virtual device) is given their kinds
@@ -274,6 +276,7 @@ All named `ostinato_*`; tracks are numbered from 1, notes with 60 = C4.
 | `ostinato_generative_mode` | writer + controls | Arm a track: a control on the device drives the algorithm |
 | `ostinato_project`, `ostinato_open_project`, `ostinato_new_project`, `ostinato_new_sequence` | - | The project in use, its sequences, other projects: see below |
 | `ostinato_add_track`, `ostinato_remove_track` | - | A track added at the end (melodic or drums), or removed (the ones after it move up one): see Backends, tracks on a device |
+| `ostinato_move_track` | - | A track moved to another place (e.g. the drums from 3 to 4); the ones between move one place |
 | `ostinato_save_state`, `ostinato_list_states`, `ostinato_load_state`, `ostinato_show_state`, `ostinato_delete_state` | - | The project's sequences: keep, list, open, show, delete |
 | `ostinato_link_info` | (SLOOP's own) | Diagnostics of the MIDI link |
 
