@@ -1,5 +1,7 @@
 {
   "_doc": "rhythmic_swapper: a variation of the rhythm: the pitches stay in their order; a few notes move, trade length with the next, are syncopated, leave a rest, split into repeats or merge. Run after melodic_swapper (or before it) to vary both: each varies the other's last result. Copy this file to your setup folder (the ostinato_generators tool does it) and change any value; keys starting with _ are comments.",
+  "amount": "a few",
+  "_amount": "How many notes vary per run: a few (as changes says), about half, most.",
   "changes": {
     "mean": 1.0,
     "min": 1,
@@ -14,8 +16,10 @@
   "_vary_from": "\"original\": every run varies the line as it was before the first of a series of runs (a series ends when the track is edited or another algorithm runs; undo stays in it); \"current\": each run varies the last result.",
   "style": "subtle",
   "_style": "Which operations it leans on: subtle (small shifts and trades), syncopated (notes anticipated over the beat), dotted (long-short figures), breathe (rests, merged notes), ornamental (notes split into quick repeats).",
+  "push": "1/8 held",
+  "_push": "How a syncopated note comes early: an eighth, held over the beat; a sixteenth, held; a sixteenth, short (the rest of its length a rest: funk); or mixed.",
   "density": "as it is",
-  "_density": "\"busier\": splits more likely, merges less; \"sparser\": the other way round; \"as it is\": as the style says.",
+  "_density": "\"busier\": splits more likely, merges less; \"sparser\": shorter notes and longer rests, merges and left-out notes more likely; \"as it is\": as the style says.",
   "operations": {
     "shift": 1.0,
     "trade": 1.0,
@@ -58,34 +62,126 @@
   "_ui": {
     "_doc": "Hints for settings forms: choices, labels and slider ranges [min, max, step] by dotted key.",
     "choices": {
-      "vary_from": ["original", "current"],
-      "style": ["subtle", "syncopated", "dotted", "breathe", "ornamental"],
-      "density": ["as it is", "sparser", "busier"],
-      "anchor": ["downbeat", "beat", "none"],
-      "positions.per": ["pattern", "bar", "phrase"],
-      "variance": [0.5, 1.5, 2.5, 3.5]
+      "vary_from": [
+        "original",
+        "current"
+      ],
+      "style": [
+        "subtle",
+        "syncopated",
+        "dotted",
+        "breathe",
+        "ornamental"
+      ],
+      "density": [
+        "as it is",
+        "sparser",
+        "busier"
+      ],
+      "anchor": [
+        "downbeat",
+        "beat",
+        "none"
+      ],
+      "positions.per": [
+        "pattern",
+        "bar",
+        "phrase"
+      ],
+      "variance": [
+        0.5,
+        1.5,
+        2.5,
+        3.5
+      ],
+      "push": [
+        "1/8 held",
+        "1/16 held",
+        "1/16 short",
+        "mixed"
+      ],
+      "amount": [
+        "a few",
+        "about half",
+        "most"
+      ]
     },
     "labels": {
       "variance": {
         "0.5": "steady: the mean",
-        "1.5": "± 1 note",
-        "2.5": "± 2 notes",
-        "3.5": "± 3 notes"
+        "1.5": "\u00b1 1 note",
+        "2.5": "\u00b1 2 notes",
+        "3.5": "\u00b1 3 notes"
       }
     },
     "ranges": {
-      "changes.mean": [0, 8, 0.1],
-      "changes.min": [1, 16, 1],
-      "changes.max_fraction": [0, 1, 0.05],
-      "intensity_gain": [0, 4, 0.1],
-      "operations.*": [0, 3, 0.05],
-      "positions.start": [0, 2, 0.05],
-      "positions.middle": [0, 2, 0.05],
-      "positions.end": [0, 2, 0.05],
-      "metric.*": [0, 2, 0.05],
-      "clustering": [0, 1, 0.05],
-      "max_shift": [1, 8, 1],
-      "min_length": [1, 8, 1]
+      "changes.mean": [
+        0,
+        8,
+        0.1
+      ],
+      "changes.min": [
+        1,
+        16,
+        1
+      ],
+      "changes.max_fraction": [
+        0,
+        1,
+        0.05
+      ],
+      "intensity_gain": [
+        0,
+        4,
+        0.1
+      ],
+      "operations.*": [
+        0,
+        3,
+        0.05
+      ],
+      "positions.start": [
+        0,
+        2,
+        0.05
+      ],
+      "positions.middle": [
+        0,
+        2,
+        0.05
+      ],
+      "positions.end": [
+        0,
+        2,
+        0.05
+      ],
+      "metric.*": [
+        0,
+        2,
+        0.05
+      ],
+      "clustering": [
+        0,
+        1,
+        0.05
+      ],
+      "max_shift": [
+        1,
+        8,
+        1
+      ],
+      "min_length": [
+        1,
+        8,
+        1
+      ]
+    },
+    "show_if": {
+      "push": {
+        "style": [
+          "syncopated"
+        ]
+      }
     }
   }
 }

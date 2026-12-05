@@ -377,7 +377,14 @@ melodic_swapper (`generative/variation.py`: the cut-off Gaussian count, position
 places are drawn in order; each gets one operation (shift, trade, syncopate, gap, split, merge, absorb) drawn by
 `style` x `operations` x `density` among those that fit (anchors, `min_length`, no overlap, the grid, the pattern's
 length, `keep_phrase_ends`, `keep_count`); a place where none fits passes to the next drawn. It and melodic_swapper
-chain: another algorithm starts a new series, so each varies the other's last result.
+chain: another algorithm starts a new series, so each varies the other's last result. `amount` counts on the notes
+instead of `changes`; `push` sets syncopate's anticipation (an eighth or a sixteenth, held or short); `density`
+"sparser" weights gap and allows absorb, cuts notes short and never fills a rest.
+
+**rhythm_reshaper** draws a new onset set on sixteenths per bar (or two bars, repeated; or every bar) by slot weights
+(beat, "e", "and", "a", tilted by `syncopation`), each onset taking the event sounding there in the line it started
+from (`GenContext.origin`), a push the next beat's; lengths short / mixed / held, ghost repeats. A coarser grid goes
+to 1/16 when `max_steps` allows (the engine writes the new length).
 
 **initialize_fotf** (drums) replaces the pattern with the bass drum on every beat of the track's time signature.
 
@@ -565,7 +572,7 @@ The simulator (`backends/fm1_sloop/sim.py`) is seeded from the SLOOP web editor'
 | --- | --- |
 | `model.py` | The generic model |
 | `music/` | `scales.py`, `views.py` (text), `notation.py` (staffs), `notes_io.py` (JSON / MIDI in, fit), `meter.py` (time signatures), `drums.py` (GM voices), `harmony.py` (the chord at each step, names), `markov.py` (constrained Markov chains) |
-| `generative/` | `base.py`, `variation.py` (shared by the swappers), `melodic_swapper.py`, `rhythmic_swapper.py`, `transpose.py`, `initialize_fotf.py`, `chord_progression.py`, `chord_melody.py`, `art.py` (art_mutate / spice / dice), `engine.py` (runs, generative mode, gestures), `defaults/` |
+| `generative/` | `base.py`, `variation.py` (shared by the swappers), `melodic_swapper.py`, `rhythmic_swapper.py`, `rhythm_reshaper.py`, `transpose.py`, `initialize_fotf.py`, `chord_progression.py`, `chord_melody.py`, `art.py` (art_mutate / spice / dice), `engine.py` (runs, generative mode, gestures), `defaults/` |
 | `session.py`, `tools.py` | The session (undo, change log, engine, mix, sounds, playback, saved states); the generic tools by capability |
 | `states.py` | Saved-state files: format, Sequence <-> JSON, list / read / write / delete |
 | `setup.py`, `config.py` | JSON setups (defaults + yours, checked); the setup folder |

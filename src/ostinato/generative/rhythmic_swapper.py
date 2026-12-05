@@ -11,11 +11,14 @@ Per run:
    merge / absorb) among those that fit there:
    - shift: the note moves by 1..max_shift grid steps, its length kept (the note before follows if it was joined);
    - trade: the border with the next note moves: one gets longer, the other shorter (dotted figures);
-   - syncopate: a note on a beat starts earlier (half a beat, or less where there is no room), held over it;
+   - syncopate: a note on a beat starts earlier (`push`: an eighth or a sixteenth, or less where there is no room),
+     held over it, or short (a sixteenth push: the rest of the note a rest);
    - gap / fill: the note is shortened and leaves a rest, or a rest after it is filled;
    - split: the note becomes 2 or 3 repeats of its pitch, even or dotted;
    - merge: the note and the next one, of the same pitch, become one;
-   - absorb (only with `absorb`): a short note goes, the note before it holds on (its pitch is lost).
+   - absorb (with `absorb`, or `density` "sparser"): a short note goes, the note before it holds on (its pitch is lost).
+   `density` "sparser" also shortens notes more (long rests after them) and never fills a rest.
+How many places: `amount` "a few" as `changes` says, "about half" or "most" of the notes.
    With `keep_count` the count of notes stays: no split, merge or absorb.
 The rules: `anchor` notes (on the bar's first beat, or on every beat) keep their start; no note gets shorter than
 `min_length` grid steps; notes never overlap; the pattern's length stays; with `keep_phrase_ends` a note before a rest
@@ -25,6 +28,7 @@ ratchets and the device's extras go with the notes (a split's accent and slide: 
 from __future__ import annotations
 
 import copy
+import math
 from fractions import Fraction
 
 from ..model import Event, Sequence
@@ -44,10 +48,13 @@ STYLES = {
     "ornamental": {"shift": 0.3, "trade": 0.5, "syncopate": 0.3, "gap": 0.3, "split": 3.0, "merge": 0.2,
                    "absorb": 0.1},
 }
-DENSITY = {"as it is": {}, "sparser": {"split": 0.25, "merge": 3.0, "absorb": 3.0},
+DENSITY = {"as it is": {}, "sparser": {"split": 0.25, "merge": 3.0, "absorb": 3.0, "gap": 3.0},
            "busier": {"split": 3.0, "merge": 0.25, "absorb": 0.25}}
+PUSHES = ("1/8 held", "1/16 held", "1/16 short", "mixed")
+# how many places per run: "a few" as `changes` says; else a share of the notes (the mean) and the most there may be
+AMOUNTS = {"a few": None, "about half": (0.5, 0.7), "most": (0.8, 1.0)}
 CHOICES = {"vary_from": ("original", "current"), "style": tuple(STYLES), "density": tuple(DENSITY),
-           "anchor": ("downbeat", "beat", "none")}
+           "anchor": ("downbeat", "beat", "none"), "push": PUSHES, "amount": tuple(AMOUNTS)}
 
 
 def length_name(beats: Fraction) -> str:
@@ -67,7 +74,7 @@ class RhythmicSwapper(Variation, Generator):
                    "the next, are syncopated, leave a rest, split into repeats or merge.")
     kinds = ("melodic", "chords")
     order = 5
-    asks = ("variance", "style", "density", "anchor", "vary_from")
+    asks = ("amount", "variance", "style", "push", "density", "anchor", "vary_from")
 
     @classmethod
     def check(cls, cfg: dict, notes: list[str]) -> dict:
@@ -84,6 +91,25 @@ class RhythmicSwapper(Variation, Generator):
         for k in ("keep_count", "absorb", "keep_phrase_ends"):
             cfg[k] = bool(cfg[k])
         return cfg
+
+    # ---------------------------------------------------------- how many places (amount over `changes`)
+    def changes(self, n: int) -> dict:
+        a = AMOUNTS[self.cfg["amount"]]
+        ch = self.cfg["changes"]
+        return ch if a is None else {"mean": a[0] * n, "min": ch["min"], "max_fraction": a[1]}
+
+    def cap(self, n: int, available: int) -> int:
+        return min(max(1, math.floor(self.changes(n)["max_fraction"] * n + 1e-9)), available)
+
+    def mean_count(self, n: int, available: int) -> float:
+        ch = self.changes(n)
+        return min(self.cap(n, available), round(self.expected(ch["mean"], self.cfg["variance"], ch["min"]), 1))
+
+    def count(self, ctx: GenContext, n: int, available: int) -> int:
+        ch = self.changes(n)
+        mean = ch["mean"] * (1 + self.cfg["intensity_gain"] * (max(1, ctx.intensity) - 1))
+        k = max(ch["min"], round(self.cut_gauss(mean, self.cfg["variance"], ch["min"], ctx.rng.random())))
+        return min(k, self.cap(n, available))
 
     # ---------------------------------------------------------- the parts of a run
     def base(self, ctx: GenContext) -> tuple[Sequence, str]:
@@ -103,7 +129,7 @@ class RhythmicSwapper(Variation, Generator):
         if cfg["keep_count"]:
             for k in COUNTING:
                 w[k] = 0.0
-        if not cfg["absorb"]:
+        if not cfg["absorb"] and cfg["density"] != "sparser":  # (sparser: notes may be left out)
             w["absorb"] = 0.0
         return w
 
@@ -160,7 +186,8 @@ class RhythmicSwapper(Variation, Generator):
                   "none": "any note may move"}[cfg["anchor"]]
         count = "the count of notes stays" if cfg["keep_count"] else (
             "notes may split or merge" + ("" if cfg["density"] == "as it is" else f", {cfg['density']}"))
-        return {"text": f"about {mean:g} of {len(line)} notes vary (at most {cap}), {cfg['style']}; {anchor}; "
+        push = f" ({cfg['push']} pushes)" if cfg["style"] == "syncopated" else ""
+        return {"text": f"about {mean:g} of {len(line)} notes vary (at most {cap}), {cfg['style']}{push}; {anchor}; "
                         f"{count}; in {src}"}
 
 
@@ -230,13 +257,18 @@ class _Rhythm:
         return None
 
     def syncopate(self, i: int, rng) -> str | None:
-        """A note on a beat starts earlier (half a beat, else as much of it as there is room for: whole grid steps),
-        held over the beat."""
+        """A note on a beat starts earlier (`push`: an eighth or a sixteenth, else as much as there is room for: whole
+        grid steps), held over the beat, or short (a sixteenth, the rest of its length a rest)."""
         e = self.line[i]
         if self.anchored(e) or e.start % self.beat != 0:
             return None
+        push = self.cfg["push"]
+        if push == "mixed":
+            push = rng.choice(PUSHES[:3])
+        by = Fraction(1, 2) if push.startswith("1/8") else Fraction(1, 4)
+        short = push.endswith("short")
         prev = self.line[i - 1] if i else None
-        k = int(self.beat / 2 / self.q)
+        k = int(by / self.q)
         while k >= 1:
             s = e.start - k * self.q
             if s >= 0 and (prev is None or s - prev.start >= self.min):
@@ -246,6 +278,10 @@ class _Rhythm:
             return None
         if prev is not None and prev.end > s:
             prev.length = s - prev.start
+        if short:
+            e.length = max(self.min, min(k * self.q, e.end - s))
+            e.start = s
+            return f"pushed a {length_name(k * self.q)} early, short ({length_name(e.length)})"
         e.length += e.start - s
         e.start = s
         return f"anticipated by {length_name(k * self.q)}, held over the beat"
@@ -255,16 +291,17 @@ class _Rhythm:
         if self.end_fixed(i):
             return None
         room = self.limit(i) - e.end
-        if room >= self.q and rng.random() < 0.5:  # (a rest after it: fill it)
+        sparser = self.cfg["density"] == "sparser"
+        if room >= self.q and not sparser and rng.random() < 0.5:  # (a rest after it: fill it)
             e.length += room
             return f"held on to the next note (+{length_name(room)})"
         cut = [k for k in range(1, int(e.length / self.q)) if e.length - k * self.q >= self.min]
         if not cut:
-            if room >= self.q:
+            if room >= self.q and not sparser:
                 e.length += room
                 return f"held on to the next note (+{length_name(room)})"
             return None
-        k = min(cut, key=lambda x: x + rng.random() * 2)
+        k = (max if sparser else min)(cut, key=lambda x: x + rng.random() * 2)  # (sparser: short notes, long rests)
         e.length -= k * self.q
         return f"shortened: a {length_name(k * self.q)} rest after it"
 

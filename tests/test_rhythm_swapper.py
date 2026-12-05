@@ -159,3 +159,23 @@ def test_chains_with_the_melodic_swapper(sloop):
     s.engine.run_once(1, "rhythmic_swapper", one)  # (and back: the melodic variation's pitches stay in order)
     again = s.read(1)
     assert squash([max(e.pitches) for e in again.sounding()]) == squash([max(e.pitches) for e in both.sounding()])
+
+
+def test_sixteenth_short_pushes_and_amount():
+    quarters = melody([60, 60, 57, 57, 53, 53, 55, 55], step=Fraction(1))
+    res, g, ctx = run(dict(only("syncopate"), style="syncopated", push="1/16 short", amount="most", changes={"mean": 1, "max_fraction": 0.3}),
+                      quarters, seed=2)
+    assert g.cap(8, 8) == 8 and g.mean_count(8, 8) >= 6  # (most: not the changes' cap of 2)
+    pushed = [e for e in res.seq.sounding() if e.start % 1 == Fraction(3, 4)]
+    assert pushed and all(e.length == Fraction(1, 4) for e in pushed)  # (a sixteenth early, a sixteenth long)
+    valid(res.seq)
+    assert "1/16 short pushes" in g.plan(ctx)["text"]
+
+
+def test_sparser_leaves_rests():
+    quarters = melody([60, 62, 64, 65, 67, 65, 64, 62], step=Fraction(1))
+    res, g, _ = run(dict(only("gap"), density="sparser", changes={"mean": 4, "max_fraction": 1}), quarters, seed=1)
+    ev = res.seq.sounding()
+    assert sum(1 for e in ev if e.length < 1) >= 3 and all(e.length <= 1 for e in ev)  # (never filled)
+    assert g.weights()["absorb"] == 0  # (only gap here; sparser allows absorb otherwise)
+    assert run({"density": "sparser"}, quarters)[1].weights()["absorb"] > 0
