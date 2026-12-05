@@ -74,22 +74,83 @@ export async function poll(force = false) {
   shown = n;
   serverError.value = "";
   if (st.playhead) st.playhead.recv = performance.now();  // (the page counts the beats on from here: playhead.js)
+  if (holdForSwitch(st, force)) return;
+  show(st, force);
+}
+
+// show a state, and load the notes again when the log moved on or the tracks are others
+function show(st, force) {
   state.value = st;
-  // the notes are loaded again when the log moved on or the tracks are others
-  const key = JSON.stringify([st.log_version, st.tracks.map(t => [t.track, t.kind, t.instrument, t.key])]);
+  const key = notesKey(st);
   if (key !== loadedFor || force) {
     loadedFor = key;
     loadNotes(st);  // (not waited for)
   }
 }
 
+const notesKey = st => JSON.stringify([st.log_version, st.tracks.map(t => [t.track, t.kind, t.instrument, t.key])]);
+
+// A sequence switch on its way (it waits for the end of the pattern): the server has the next sequence already, but
+// the old one plays until the switch. The page goes on showing what plays (the last state before the switch was
+// asked for, with the transport and the cue as they are now) and loads the next one's notes meanwhile; at the switch
+// both come in at once. -> whether the state was held.
+let playing = null;      // the last state with no switch on its way (what plays)
+let held = null;         // the newest state while it is held: { st, at (performance.now() of the switch) }
+let staged = null;       // the next sequence's notes, loaded while held: { key, replies }
+let shownCue = null;     // the switch already shown (its polls until the server calls it done: not held again)
+let switchTimer = 0;
+function holdForSwitch(st, force) {
+  const cue = st.project && st.playing ? st.project.cued : null;
+  if (!cue) { playing = st; shownCue = null; held = null; clearTimeout(switchTimer); return false; }
+  if (!playing || cue.name === shownCue) return false;  // (the page opened meanwhile, or the switch is shown)
+  const at = performance.now() + (cue.in_s || 0) * 1000;
+  held = { st, at };
+  state.value = { ...playing, playing: st.playing, playhead: st.playhead, status: st.status,
+                  project: { ...playing.project, cued: cue } };
+  const key = notesKey(st);
+  if (!staged || staged.key !== key || force) stage(st, key);
+  clearTimeout(switchTimer);
+  switchTimer = setTimeout(switchNow, Math.max(0, at - performance.now()));
+  return true;
+}
+
+// load the next sequence's notes (not shown yet)
+async function stage(st, key) {
+  staged = { key, replies: null };
+  const replies = await fetchNotes(st);
+  if (staged && staged.key === key) staged.replies = replies;
+}
+
+// the switch: the next sequence comes in (its notes too, when they are loaded)
+function switchNow() {
+  if (!held) return;
+  const st = held.st;
+  shownCue = st.project.cued.name;
+  held = null;
+  const key = notesKey(st);
+  if (staged && staged.key === key && staged.replies) {
+    state.value = st;
+    loadedFor = key;
+    putNotes(st, staged.replies);
+  } else show(st, true);
+  staged = null;
+}
+
 let loads = 0;
 // load every track's notes at once
 async function loadNotes(st) {
   const n = ++loads;
-  const replies = await Promise.all(st.tracks.map(t =>
-    api(`/api/ui/track/${t.track}`).catch(e => ({ error: e.message }))));
+  const replies = await fetchNotes(st);
   if (n !== loads) return;  // (a newer load is on its way)
+  putNotes(st, replies);
+}
+
+function fetchNotes(st) {
+  return Promise.all(st.tracks.map(t => api(`/api/ui/track/${t.track}`).catch(e => ({ error: e.message }))));
+}
+
+function putNotes(st, replies) {
+  loads++;  // (a load still on its way is older: dropped)
   const old = trackData.value, next = {};
   st.tracks.forEach((t, i) => {  // (unchanged notes stay the same object: not drawn again)
     const was = old[t.track];
