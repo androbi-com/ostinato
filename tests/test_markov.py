@@ -112,7 +112,7 @@ def test_name_chord(notes, bass, name):
 
 def test_names_spelled_in_the_key():
     assert H.name_chord([58, 62, 65], 10).name(Key(5, "major")) == "Bb"
-    assert H.name_chord([58, 62, 65], 10).name() == "A#"
+    assert H.name_chord([58, 62, 65], 10).name() == "Bb"  # (no key: the fewest accidentals, not A#-C##-E#)
     assert H.name_chord([63, 67, 70, 74], 3).name(Key(0, "natural minor")) == "Ebmaj7"
 
 
@@ -171,3 +171,14 @@ def test_a_run_reads_the_other_tracks(sloop):
     assert s.read(1).events  # (a copy)
     with pytest.raises(KeyError):
         ctx.tracks[2]
+
+
+def test_chords_outside_the_key_spelled_by_their_notes():
+    c, cm = Key(0, "major"), Key(0, "natural minor")
+    name = lambda notes, key: H.name_chord(notes, notes[0] % 12).name(key)  # noqa: E731
+    # i-VI-III-VII on a C major track: Eb and Bb, not D# and A#
+    assert [name(n, c) for n in ([60, 63, 67], [60, 63, 68], [58, 63, 67], [58, 62, 65])] == [
+        "Cm", "Ab/C", "Eb/Bb", "Bb"]
+    assert name([61, 65, 68], c) == "Db" and name([63, 67, 70, 73], c) == "Eb7"
+    assert name([66, 70, 73], c) == "F#" and name([66, 70, 73], cm) == "Gb"  # (a tie: as the key's accidentals)
+    assert name([62, 66, 69], c) == "D" and name([64, 68, 71], cm) == "E"  # (in the key: as there)

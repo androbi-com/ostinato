@@ -185,64 +185,77 @@ function SharedKey({ keys }) {
     </div>`;
 }
 
-// a melodic track's key: the shared one, or its own
+// a melodic track's key: the shared one, or its own (then its root and scale)
 function TrackKey({ t, keys }) {
   const own = t.key_own;
   const post = (body, label) => act("/api/ui/key", { track: t.track, ...body }, label);
   const [mode, , commitMode] = usePending(own ? "own" : "shared", v => v === "shared"
     ? post({ shared: true }, "Shared key")
     : post({ root: keys.shared.root, scale: keys.shared.scale }, "Own key"));
+  const shared = keys.shared.scale === "chromatic" ? "none" : keys.shared.name;
+  const choice = (value, label, title) => html`
+    <button aria-pressed=${mode === value} title=${title}
+      onClick=${() => mode !== value && commitMode(value)}>${label}</button>`;
   return html`
     <span class="track-key">
-      <select class="key-mode" value=${mode} aria-label=${`Key of track ${t.track}`}
-        title="The shared key (set above the tracks), or a key of this track's own"
-        onChange=${e => commitMode(e.target.value)}>
-        <option value="shared">${`key: ${keys.shared.scale === "chromatic" ? "none" : keys.shared.name} (shared)`}</option>
-        <option value="own">own key</option></select>
+      <span class="mix-label">Key</span>
+      <span class="seg" role="group" aria-label=${`Key of track ${t.track}`}>
+        ${choice("shared", `Shared · ${shared}`, "The shared key, set above the tracks")}
+        ${choice("own", "Own", "A key of this track's own")}</span>
       ${own && mode === "own" && html`<${KeyFields} keys=${keys} root=${own.root} scale=${own.scale}
         label=${`Key of track ${t.track}`} onChange=${(r, s) => post(r !== null ? { root: r } : { scale: s }, "Key")} />`}
     </span>`;
 }
 
-// one track: its head (sound, tags, view buttons) and its body (actions, notes)
+// One track, in levels: its head (always: sound and view; below, its mix), and when unfolded its body: the key and
+// the pattern, the algorithm with its area (options, Generate, generative mode), and the notes.
 function TrackCard({ t, st }) {
   const folded = !!collapsed.value[t.track];
   const view = views.value[t.track] || "roll";
   const data = trackData.value[t.track];
   const known = data && !data.error;
-  // the options of the algorithm chosen, when asked for
-  const algo = chosenAlgo(t, st);
-  const showOptions = can("writer") && algo && optionsOpen.value[t.track] === algo.name && algo.asks.length > 0;
-  // the Steps / Staff buttons
+  const armed = st.armed.find(a => a.track === t.track);
+  const mixes = can("mixer");
+  // the Steps / Staff buttons (shown on an unfolded track)
   const viewButton = (name, label) => html`
-    <button aria-pressed=${view === name} onClick=${() => setKey(views, t.track, name)}>${label}</button>`;
+    <button aria-pressed=${view === name} onClick=${() => setKey(views, t.track, name)}>
+      ${label}</button>`;
   return html`
     <article class="track ${t.kind} ${folded ? "collapsed" : ""}" id=${`track-${t.track}`}>
-      <!-- the head: fold, number, sound, tags, view -->
+      <!-- the head: fold, number, the sound, (unfolded) the view, remove; below: the mix, key, pattern -->
       <div class="track-head">
         <button class="fold" aria-expanded=${!folded} aria-controls=${`track-body-${t.track}`}
           title=${folded ? "Show this track" : "Hide this track"} onClick=${() => toggleTrack(t.track)}>
           <svg class="tri" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
             <path d="M1.5 3.5 L10.5 3.5 L6 9.5 Z" fill="currentColor" /></svg></button>
         <span class="track-num">${t.track}</span>
-        ${can("sounds") && !t.sound_fixed ? html`<${SoundSelect} t=${t} />`
-          : html`<span class="track-title" title=${t.sound_fixed || null}>${t.instrument || t.name}</span>`}
-        <span class="tag">${t.kind}</span>
-        ${t.kind !== "drums" && st.keys ? html`<${TrackKey} t=${t} keys=${st.keys} />`
-          : t.key && html`<span class="tag key">${t.key}</span>`}
-        ${known && html`<${Pattern} t=${t} st=${st} data=${data} />`}
-        ${t.muted && html`<span class="tag">MUTED</span>`}
-        <span class="spacer"></span>
-        <div class="seg" role="group">${viewButton("roll", "Steps")}${viewButton("staff", "Staff")}</div>
-        <button class="remove-track" title=${st.tracks.length < 2 ? "A sequence has at least one track"
-            : st.armed.some(a => a.track === t.track) ? "Disarm the generative mode first" : "Remove this track"}
-          aria-label=${`Remove track ${t.track}`} disabled=${st.tracks.length < 2 || st.armed.length > 0}
-          onClick=${() => removeTrack(t)}>×</button>
+        <div class="head-line">
+          ${can("sounds") && !t.sound_fixed ? html`<${SoundSelect} t=${t} />`
+            : html`<span class="track-title" title=${t.sound_fixed || null}>${t.instrument || t.name}</span>`}
+          <span class="tag">${t.kind}</span>
+          ${armed && html`<span class="armed-chip small" title=${`Generative mode: ${spaced(armed.algorithm)} on ${armed.control}`}>
+            <span class="pulse"></span>armed</span>`}
+          <span class="spacer"></span>
+          ${!folded && html`<div class="seg" role="group">${viewButton("roll", "Steps")}${viewButton("staff", "Staff")}</div>`}
+          <button class="remove-track" title=${st.tracks.length < 2 ? "A sequence has at least one track"
+                : armed ? "Disarm the generative mode first" : "Remove this track"}
+              aria-label=${`Remove track ${t.track}`} disabled=${st.tracks.length < 2 || st.armed.length > 0}
+              onClick=${() => removeTrack(t)}>×</button>
+        </div>
+        <div class="head-mix">
+          ${mixes && html`<${Mix} t=${t} />`}
+          ${html`
+            ${mixes && html`<span class="vsep"></span>`}
+            ${t.kind !== "drums" && st.keys ? html`<${TrackKey} t=${t} keys=${st.keys} />`
+              : t.key && html`<span class="tag key">${t.key}</span>`}
+            ${known && html`<span class="track-pattern"><span class="vsep"></span><span class="mix-label">Pattern</span>
+              <${Pattern} t=${t} st=${st} data=${data} /></span>`}`}
+        </div>
       </div>
-      <!-- the body: buttons, then the notes -->
+      <!-- the body: the algorithm, the notes -->
       <div class="track-body" id=${`track-body-${t.track}`}>
-        <div class="track-actions"><${TrackActions} t=${t} st=${st} /></div>
-        ${showOptions && html`<${GenOptions} key=${algo.name} t=${t} algo=${algo} data=${data} />`}
+        ${can("writer") ? html`<${Algorithms} t=${t} st=${st} data=${data} armed=${armed} />`
+          : !can("mixer") && html`<div class="track-line"><span class="empty">This device cannot be written to.</span></div>`}
         ${!folded && (view === "staff" ? html`<${Staff} track=${t.track} />` : html`<${Roll} data=${data} />`)}
       </div>
     </article>`;
@@ -417,33 +430,20 @@ function MixSlider({ t, what, label, text }) {
 // melodic_swapper -> melodic swapper
 const spaced = name => name.replace(/_/g, " ");
 
-// the row of buttons: mix, vary, undo, clear, generative mode (as the device can)
-function TrackActions({ t, st }) {
-  const armed = st.armed.find(a => a.track === t.track);
-  const post = (what, body, label) => act(`/api/ui/track/${t.track}/${what}`, body, label);
-  // the algorithms for this kind of track, and the one chosen
-  const algos = st.algorithms.filter(a => a.kinds.includes(t.kind));
-  const algo = (chosenAlgo(t, st) || {}).name;
+// the mix, under the sound: solo (S, where the device has it; only the soloed tracks sound, the others' mutes stay),
+// mute (M, orange while muted), level, pan
+function Mix({ t }) {
+  const post = (body, label) => act(`/api/ui/track/${t.track}/mute`, body, label);
   return html`
-    <!-- mute, level, pan -->
-    ${can("mixer") && html`
-      <button class=${t.muted ? "primary" : "ghost"} aria-pressed=${!!t.muted}
-        title=${t.muted ? "Unmute this track" : "Mute this track"}
-        onClick=${() => post("mute", { muted: !t.muted }, t.muted ? "Unmute" : "Mute")}>${t.muted ? "Unmute" : "Mute"}</button>
-      ${t.level && html`<${MixSlider} t=${t} what="level" label="Level" text=${levelText} />`}
-      ${t.pan && html`<${MixSlider} t=${t} what="pan" label="Pan" text=${panText} />`}`}
-    ${!can("writer")
-      ? !can("mixer") && html`<span class="empty">This device cannot be written to.</span>`
-      : html`
-        ${algo && html`<${Vary} t=${t} algos=${algos} algo=${algo} armed=${armed} post=${post} />`}
-        <button class="ghost" disabled=${!t.undo} title="Undo the last write to this track"
-          onClick=${() => post("undo", {}, "Undo")}>${t.undo ? `Undo (${t.undo})` : "Undo"}</button>
-        <button class="ghost" disabled=${!!armed} title="Remove all notes of this track (Undo brings them back)"
-          onClick=${() => confirm(`Clear all notes of track ${t.track}?`) && post("clear", {}, "Clear")}>Clear</button>
-        <!-- generative mode -->
-        ${can("controls") && algo && html`<span class="sep"></span>
-          ${armed ? html`<${Armed} armed=${armed} post=${post} />`
-                  : html`<${Arm} t=${t} st=${st} algo=${algo} post=${post} />`}`}`}`;
+    ${t.solo != null && html`<button class="mute solo ${t.solo ? "on" : ""}" aria-pressed=${!!t.solo}
+      aria-label=${`${t.solo ? "Unsolo" : "Solo"} track ${t.track}`}
+      title=${t.solo ? "Take the solo back" : "Solo: only this track (and other soloed ones) sounds; unmutes it if muted"}
+      onClick=${() => act(`/api/ui/track/${t.track}/solo`, { solo: !t.solo }, t.solo ? "Unsolo" : "Solo")}>S</button>`}
+    <button class="mute ${t.muted ? "on" : ""}" aria-pressed=${!!t.muted}
+      aria-label=${`${t.muted ? "Unmute" : "Mute"} track ${t.track}`} title=${`${t.muted ? "Unmute" : "Mute"} this track`}
+      onClick=${() => post({ muted: !t.muted }, t.muted ? "Unmute" : "Mute")}>M</button>
+    ${t.level && html`<${MixSlider} t=${t} what="level" label="Level" text=${levelText} />`}
+    ${t.pan && html`<${MixSlider} t=${t} what="pan" label="Pan" text=${panText} />`}`;
 }
 
 // the algorithm chosen for a track (else the first for its kind)
@@ -452,42 +452,46 @@ function chosenAlgo(t, st) {
   return algos.find(a => a.name === algoChoice.value[t.track]) || algos[0];
 }
 
-// choose an algorithm and run it once; one that asks for options first opens them (and can run again with the last)
-function Vary({ t, algos, algo, armed, post }) {
-  const a = algos.find(x => x.name === algo) || {};
-  const initialize = !!a.initializes;
-  const asks = (a.asks || []).length > 0;
-  const open = optionsOpen.value[t.track] === algo;
-  const last = asks && (lastOptions.value[t.track] || {})[algo];
-  const label = initialize ? "Initialize" : "Vary";
+// The algorithm line: its triangle opens the one area below it, the list (those that create a sequence, those that
+// vary it) chooses what the area shows; then Undo and Clear. Choosing another algorithm opens the area too.
+function Algorithms({ t, st, data, armed }) {
+  const post = (what, body, label) => act(`/api/ui/track/${t.track}/${what}`, body, label);
+  const algos = st.algorithms.filter(a => a.kinds.includes(t.kind));
+  const algo = chosenAlgo(t, st);
+  const open = !!algo && !!optionsOpen.value[t.track];
+  const group = (label, list) => list.length > 0 && html`
+    <optgroup label=${label}>${list.map(x => html`<option key=${x.name} value=${x.name} title=${x.description}>
+      ${spaced(x.name)}</option>`)}</optgroup>`;
+  const edits = html`
+    <button class="ghost small" disabled=${!t.undo} title="Undo the last write to this track"
+      onClick=${() => post("undo", {}, "Undo")}>${t.undo ? `Undo (${t.undo})` : "Undo"}</button>
+    <button class="ghost small" disabled=${!!armed} title="Remove all notes of this track (Undo brings them back)"
+      onClick=${() => confirm(`Clear all notes of track ${t.track}?`) && post("clear", {}, "Clear")}>Clear</button>`;
+  if (!algo) return html`<div class="track-line"><span class="spacer"></span>${edits}</div>`;
   return html`
-    <div class="group">
-      <select aria-label="Algorithm" value=${algo} onChange=${e => setKey(algoChoice, t.track, e.target.value)}>
-        ${algos.map(x => html`<option key=${x.name} value=${x.name} title=${x.description}>${spaced(x.name)}</option>`)}
+    <div class="track-line algo-line">
+      <button class="fold" aria-expanded=${open} aria-controls=${`algo-area-${t.track}`}
+        title=${open ? "Hide the algorithm" : "Show the algorithm: its options, Generate"}
+        onClick=${() => setKey(optionsOpen, t.track, !open)}>
+        <svg class="tri" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+          <path d="M1.5 3.5 L10.5 3.5 L6 9.5 Z" fill="currentColor" /></svg></button>
+      <select class="algo" aria-label=${`Algorithm of track ${t.track}`} value=${algo.name}
+        onChange=${e => { setKey(algoChoice, t.track, e.target.value); setKey(optionsOpen, t.track, true); }}>
+        ${group("Create (replaces the notes)", algos.filter(a => a.initializes))}
+        ${group("Vary (changes the notes)", algos.filter(a => !a.initializes))}
       </select>
-      ${asks
-        ? html`
-          <button class=${open ? "primary" : "ghost"} disabled=${!!armed} aria-expanded=${open}
-            title=${open ? "Hide the options" : "Choose the options, then generate"}
-            onClick=${() => setKey(optionsOpen, t.track, open ? null : algo)}>${label}…</button>
-          ${last && html`<button class="ghost" disabled=${!!armed} aria-label="Again with the last options"
-            title=${`Again with the last options: ${optionsText(last)}`}
-            onClick=${() => post("generate", { algorithm: algo, options: last }, label)}>↻</button>`}`
-        : html`<button class="ghost" disabled=${!!armed}
-            title=${initialize ? "Replace the sequence with generated notes" : "Run the algorithm once"}
-            onClick=${() => post("generate", { algorithm: algo }, label)}>${label}</button>`}
-    </div>`;
+      <span class="algo-desc" title=${algo.description}>${algo.description}</span>
+      ${edits}
+    </div>
+    ${open && html`<${GenOptions} key=${algo.name} t=${t} st=${st} algo=${algo} data=${data} armed=${armed} post=${post} />`}`;
 }
 
-// {voicing: "triad", ...} -> "voicing triad · ..."
-const optionsText = o => Object.entries(o).map(([k, v]) =>
-  `${spaced(k)} ${v && typeof v === "object" ? optionsText(v) : v}`).join(" · ");
-
-// An algorithm's options before a run: the few it asks for (the rest are in the Settings tab), as it last ran on this
-// track, else as set in the Settings tab. Generate runs it (the panel stays: change, generate again); Save as default
+// The algorithm's area: the few options it asks for (the rest are in the Settings tab), as it last ran on this
+// track, else as set in the Settings tab. Generate runs it (the area stays: change, generate again); Save as default
 // puts them in the Settings tab. An algorithm with a plan says what a run would do as the options change, and when
-// the pattern's length does not suit it, offers the lengths that would (the length and the notes: one undo).
-function GenOptions({ t, algo, data }) {
+// the pattern's length does not suit it, offers the lengths that would (the length and the notes: one undo). Last,
+// generative mode where the device has controls: a control drives this algorithm (or what is armed, and its state).
+function GenOptions({ t, st, algo, data, armed, post }) {
   const box = useRef(null);
   const draft = useRef(null);
   const [setup, setSetup] = useState(null);
@@ -502,12 +506,13 @@ function GenOptions({ t, algo, data }) {
   }, [sid]);
   // the form, with the last options on this track over the setup's values
   useLayoutEffect(() => {
-    if (!setup || !box.current) return;
+    if (!setup) return;
     const d = clone(setup.values);
     const last = (lastOptions.value[t.track] || {})[algo.name] || {};
     for (const p of algo.asks) if (getPath(last, p) !== undefined) setPath(d, p, clone(getPath(last, p)));
     draft.current = d;
-    const ui = setup.schema._ui || {};
+    if (!algo.asks.length || !box.current) { setEdits(n => n + 1); return; }  // (no options: only the plan)
+    const ui = { ...(setup.schema._ui || {}), ownTrack: t.track };  // (its own track: not a choice of "#track")
     const el = box.current;
     el.replaceChildren(...fields(setup.schema, d, "", ui, { only: algo.asks, help: false }));
     showIf(el, d, ui);
@@ -537,11 +542,12 @@ function GenOptions({ t, algo, data }) {
     for (const p of algo.asks) setPath(o, p, clone(getPath(draft.current, p)));
     return o;
   };
+  const asks = algo.asks.length > 0;
   const generate = steps => {
     const o = chosen();
-    rememberOptions(t.track, algo.name, o);
+    if (asks) rememberOptions(t.track, algo.name, o);
     act(`/api/ui/track/${t.track}/generate`, { algorithm: algo.name, options: o, ...(steps ? { steps } : {}) },
-      algo.initializes ? "Initialize" : "Vary");
+      "Generate");
   };
   const save = async () => {
     try {
@@ -549,14 +555,13 @@ function GenOptions({ t, algo, data }) {
       toast(`${spaced(algo.name)}: saved as the default` + (r.notes.length ? ` (notes: ${r.notes.join("; ")})` : ""));
     } catch (e) { toast(`Not saved: ${e.message}`, true); }
   };
-  const where = [t.kind !== "drums" && (t.key ? `in ${t.key}` : "no key on this track"), steps && `${steps} steps`]
-    .filter(Boolean).join(" · ");
   const blocked = !!(plan && plan.error);
   const misfit = plan && plan.fits === false;
   return html`
-    <div class="gen-options" role="group" aria-label=${`Options of ${spaced(algo.name)}`}>
-      <div class="gen-head"><b>${spaced(algo.name)}</b>${where && html`<span class="hint">${where}</span>`}</div>
-      ${error ? html`<div class="notice">${error}</div>` : html`<div class="gen-fields" ref=${box}>${!setup && "loading…"}</div>`}
+    <div class="gen-options" id=${`algo-area-${t.track}`} role="group" aria-label=${`Options of ${spaced(algo.name)}`}>
+      ${error ? html`<div class="notice">${error}</div>`
+        : asks ? html`<div class="gen-fields" ref=${box}>${!setup && "loading…"}</div>`
+        : html`<div class="gen-none hint">No options before a run.</div>`}
       ${plan && (plan.error ? html`<div class="gen-plan error" role="alert">${plan.error}</div>`
         : plan.text && html`<div class="gen-plan ${misfit ? "misfit" : ""}">${plan.text}</div>`)}
       ${misfit && plan.lengths && plan.lengths.length > 0 && html`
@@ -565,13 +570,16 @@ function GenOptions({ t, algo, data }) {
             title=${`Make the pattern ${x.steps} steps long, then generate (one Undo reverts both)`}>${x.text}</button>`)}
         </div>`}
       <div class="gen-foot">
-        <button class="primary" disabled=${!setup || blocked} onClick=${() => generate()}
-          title=${algo.initializes ? "Replace the sequence with generated notes" : "Run the algorithm once"}>
+        <button class="primary" disabled=${!setup || blocked || !!armed} onClick=${() => generate()}
+          title=${armed ? "Disarm the generative mode first"
+            : algo.initializes ? "Replace the notes with generated ones" : "Run the algorithm once on the notes"}>
           ${misfit ? `Generate at ${steps} steps` : "Generate"}</button>
-        <button class="ghost" disabled=${!setup} onClick=${save}
-          title="Keep these choices in the Settings tab (also for generative mode)">Save as default</button>
-        <button class="ghost" onClick=${() => setKey(optionsOpen, t.track, null)}>Close</button>
+        ${asks && html`<button class="ghost" disabled=${!setup} onClick=${save}
+          title="Keep these choices in the Settings tab (also for generative mode)">Save as default</button>`}
         <span class="hint">more settings: Settings tab → Algorithms</span>
+        ${can("controls") && html`<span class="spacer"></span>
+          ${armed ? html`<${Armed} armed=${armed} post=${post} />`
+                  : html`<${Arm} t=${t} st=${st} algo=${algo.name} post=${post} />`}`}
       </div>
     </div>`;
 }
@@ -584,6 +592,7 @@ function Arm({ t, st, algo, post }) {
   const control = (preferred || {}).name;
   return html`
     <div class="group">
+      <span class="hint">Drive from</span>
       <select aria-label="Control" value=${control} onChange=${e => setKey(controlChoice, t.track, e.target.value)}>
         ${ctrls.map(c => html`<option key=${c.name} value=${c.name} title=${c.description}>${`${c.name} (${c.kind})`}</option>`)}
       </select>

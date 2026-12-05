@@ -36,7 +36,7 @@ sounds, mix, and keep every version on your computer.
 | **Key and scale** | one shared key, or a key per track, set in Ostinato | the same, kept in step with each track's key on the FM-1 |
 | **Time signatures** | per track | per track |
 | **Staffs, writing, algorithms, undo, mix, tempo** | yes | yes |
-| **Generative mode** (a knob drives an algorithm) | no: press **Vary** or **Initialize** | yes |
+| **Generative mode** (a knob drives an algorithm) | no: press **Generate** | yes |
 | **Your patterns are kept** | on your computer, by themselves | on the FM-1 when you save the project there |
 | **Saved states** | yes | yes, also as an exact copy |
 
@@ -61,6 +61,8 @@ on the page, in the tray menu, or ask Claude. It never switches away from it by 
 - Ask about keys and scales: which key a track is in, which notes fit, which ones step outside.
 
 ### 🎵 Any key, any time signature
+- **Chord names**: chords on a staff get their names above it (Am, G7, Ab/C) wherever the chord changes, so a
+  progression reads at a glance; exported MusicXML carries them as chord symbols.
 - **Key signatures**: staffs show the track's key and spell its notes accordingly (Db, not C#, where the key says so), and
   the algorithms stay in the scale. Choose among 12 roots and 15 scales, from major and the modes to blues and
   diminished: one **shared key** above the tracks, which every track follows unless you give it **its own**. It starts
@@ -79,19 +81,20 @@ on the page, in the tray menu, or ask Claude. It never switches away from it by 
 - **Undo** any of this, step by step (up to 30 steps per track).
 
 ### 🎲 Generate
-- **Start** from a random pattern in the track's key, a known chord progression (ii-V7-I, I-V-vi-IV, a 12-bar
-  blues... as triads, sevenths or shells, with smooth voice leading), or a four on the floor on the drums.
-- **Vary** what is there: swap notes within the scale, mutate a phrase, add spice (gate lengths, ratchets, rests).
+- **Start** from a known chord progression (ii-V7-I, I-V-vi-IV, a 12-bar blues... as triads, sevenths or shells,
+  with smooth voice leading), a melody over the chords of another track, or a four on the floor on the drums.
+- **Repeat** a part of a melody you like elsewhere in the track, adapted to the chords there.
+- **Vary** what is there: transpose it, swap notes within the scale, mutate a phrase, add spice (gate lengths, ratchets, rests).
 - **Generative mode** (FM-1) puts it on the device: turn a knob and the pattern evolves as it plays, turn it back to undo.
 
-Some algorithms ask for a few options first (**Initialize…** opens them in the track: choose, **Generate**, change,
-generate again). For a chord progression it can be your own (custom), and when the pattern's length does not suit the
-progression, it offers the lengths that would. All seven algorithms and their settings are in [ALGORITHMS.md](ALGORITHMS.md).
+Choose an algorithm in a track and its area opens: the options it asks for, if any, what a run would do, and
+**Generate** (change something, generate again). For a chord progression it can be your own (custom), and when the pattern's length does not suit the
+progression, it offers the lengths that would. All eight algorithms and their settings are in [ALGORITHMS.md](ALGORITHMS.md).
 
 ### 🎛️ Sound and mix
 - **Choose a sound** for each track: General MIDI standalone, every factory preset on the FM-1 (153 on SLOOP 2.8, across
   12 synth engines), or a drum kit.
-- Set **level** and **pan**, **mute** tracks, set the **tempo**, and **start / stop** playback. You hear changes as it plays.
+- Set **level** and **pan**, **mute** or **solo** tracks (solo: on the virtual device), set the **tempo**, and **start / stop** playback. You hear changes as it plays.
 
 ### 💾 Keep your work
 Ostinato saves the **whole state** (every note, sound, mix and setting) to a file on your computer, as often as you like.
@@ -102,8 +105,8 @@ Ostinato saves the **whole state** (every note, sound, mix and setting) to a fil
 - Before every apply, the device as it was is saved as *"before apply"*, so nothing is ever lost.
 
 ### 🖥️ A page in your browser
-Tracks with live step rolls and staffs; menus for sound, pattern length and time signature; level and pan; Initialize / Vary /
-Undo / Clear; the keys; play and tempo; saved states; settings for every algorithm and the sound output; and a log of everything
+Tracks with live step rolls and staffs, folded to their sound and mix (**S**olo, **M**ute, level, pan) or open to the key, the
+pattern and the algorithms (**Generate** / Undo / Clear); the keys; play and tempo; saved states; settings for every algorithm and the sound output; and a log of everything
 that happened. You can use the page without Claude. Writing particular notes is Claude's part.
 
 ---
@@ -135,7 +138,7 @@ the project on the FM-1, or save a state in Ostinato.
 2. Leave **"Connect Ostinato to Claude Desktop"** ticked if you use Claude Desktop, and choose whether Ostinato
    should start when you sign in to Windows.
 3. Start **Ostinato** from the Start menu. It waits in the **tray, next to the clock**, and opens its page in your browser.
-   - **Standalone**: without an FM-1 the virtual device is used by itself: **Initialize** a track and **Play**.
+   - **Standalone**: without an FM-1 the virtual device is used by itself: **Generate** on a track and **Play**.
    - **With an FM-1**: plug it in. The tray icon has a green dot when it is connected.
 4. If you connected Claude Desktop, restart it once.
 

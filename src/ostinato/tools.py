@@ -1084,7 +1084,7 @@ def register(mcp, session) -> list[str]:
                                options: dict | None = None, steps: int | None = None, preview: bool = False) -> str:
             """Run a generative algorithm on a track now (times: 1-16 runs in a row) and write the result; ostinato_undo
             reverts one run at a time. options: values that override the setup for this call, e.g.
-            {"notes_per_trigger": {"2": 1}, "scale_source": 2}.
+            {"changes": {"mean": 2}, "scale_source": 2}.
             preview=true: write nothing; say what a run would do and whether the pattern's length suits it (e.g.
             chord_progression: how many steps one pass of the progression takes) and which lengths would.
             steps: make the pattern that long first (same step length; one undo reverts both)."""

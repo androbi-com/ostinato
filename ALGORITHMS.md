@@ -1,24 +1,27 @@
 # Generative Algorithms
 
-Ostinato currently provides seven registered generative algorithms. Algorithm setups are JSON files in
+Ostinato currently provides eight registered generative algorithms. Algorithm setups are JSON files in
 `%APPDATA%\ostinato\generators\` on Windows (or `~/.config/ostinato/generators/` on other platforms). Set
 `OSTINATO_CONFIG_DIR` to use a different setup folder.
 
 Missing or invalid setup files use the shipped defaults. Values with the wrong JSON type or out of range fall back
-to a default or are clamped; the UI and `ostinato_generators` report validation notes. Keys beginning with `_` are
+to a default or are clamped; the UI and `ostinato_generators` report validation notes. A setting that can name a
+track (`scale_source`, `harmony`) takes its number as an integer. Keys beginning with `_` are
 documentation fields, not parameters.
 
-They work on every device, the virtual one included. Run an algorithm with **Vary** / **Initialize** on the page or with
+They work on every device, the virtual one included. Run an algorithm with **Generate** on the page (in the track's algorithm area) or with
 `ostinato_generate`, or, on a device with controls (the FM-1), arm it on a track with `ostinato_generative_mode`. The list
-starts with the three that replace the pattern. Direct runs and
+starts with the three that replace the pattern (`chord_progression`, `chord_melody`,
+`initialize_fotf`). Direct runs and
 knob/button runs write a result back to the track and remain undoable. The optional `seed` parameter makes a
 randomized result repeatable; `null` makes the run vary.
 
 Some algorithms ask for a few options before each run (`chord_progression`: the progression, chord length, voicing,
-voice leading, register and rhythm). On the page their button reads **Initialize…** / **Vary…** and opens a panel
-in the track card with those options, as they last ran on the track (else as set in the Settings tab): **Generate**
-runs it (the panel stays open to change something and generate again), **Save as default** keeps the choices in the
-Settings tab (which generative mode also uses), and **↻** next to the button runs again with the last options.
+voice leading, register and rhythm; `chord_melody`: where the chords come from, the rhythm, style, register,
+ending and method). On the page, choosing an algorithm in a track opens its area with those options, as they last
+ran on the track (else as set in the Settings tab), and what a run would do: **Generate** runs it (the area stays open
+to change something and generate again), and **Save as default** keeps the choices in the Settings tab (which generative
+mode also uses).
 Through Claude they are `ostinato_generate` `options`; `ostinato_generators` lists them with their choices.
 
 As the options change, an algorithm with a plan says what a run would do (`chord_progression`: the chords, their
@@ -29,69 +32,6 @@ pattern as it is. An options error (an unknown chord in a custom progression) sh
 A new length keeps the time signature the run counted in: an "auto" one that the new length would change (24 beats
 are guessed as 3/4) is fixed to it. Through Claude: `ostinato_generate` with `preview: true` (nothing written) and
 `steps`.
-
-## `melodic_swapper`
-
-**Track kinds:** melodic and chord tracks.
-
-Swaps selected notes in a melodic line for scale-based alternatives while keeping event timing, length,
-articulation, velocity, levels, ratchets, and backend-specific data. Chord events can change the highest note or be
-skipped, depending on `chords`.
-
-| Parameter | Default | Description / accepted values |
-|---|---:|---|
-| `notes_per_trigger` | `{"1": 0.6, "2": 0.3, "3": 0.1}` | Open table of note counts to probabilities. Each key is a count and is normalised with the other weights; the result is capped at the eligible notes. |
-| `intensity_gain` | `0.5` | Range `0..4`. Multiplies the drawn note count by `1 + intensity_gain * (intensity - 1)`. Direct runs use intensity 1. |
-| `scale_source` | `"auto"` | `"own"` uses the track's own scale, `"auto"` uses it or borrows the first usable scale from another track, and an integer uses that track number. |
-| `fallback_scale` | `"pattern"` | When no usable scale exists, `"pattern"` infers a scale from at least three pitch classes in the pattern, or `"chromatic"` is used. |
-| `keep_first_note` | `true` | Never changes the pattern's first sounding event. |
-| `chords` | `"top"` | `"top"` changes the highest note of a chord; `"skip"` leaves chord events unchanged. |
-| `avoid_repeat` | `true` | Prevents a selected note from being replaced with the same pitch. |
-| `range.below` | `2` | Range `0..24`: semitones below the pattern's lowest pitch at which new notes may be chosen. |
-| `range.above` | `3` | Range `0..24`: semitones above the pattern's highest pitch at which new notes may be chosen. |
-| `max_leap` | `7` | Range `1..24`: maximum interval in semitones from the preceding note. |
-| `motion.step` | `0.55` | Weight for intervals of 1-2 semitones from the preceding note. |
-| `motion.skip` | `0.3` | Weight for intervals of 3-4 semitones. |
-| `motion.leap` | `0.15` | Weight for intervals of 5 or more semitones. |
-| `tone_weights.root` | `1.5` | Relative weight for root notes. |
-| `tone_weights.third` | `1.3` | Relative weight for scale thirds. |
-| `tone_weights.fifth` | `1.2` | Relative weight for scale fifths. |
-| `tone_weights.other` | `1.0` | Relative weight for other scale tones. |
-| `transition.probability` | `0.25` | Range `0..1`: chance to turn a selected note into a chromatic approach. |
-| `transition.targets` | `["root", "third"]` | Targets are `root`, `third`, and/or `fifth`; the note is approaching the following line note. |
-| `transition.approach.below` | `0.6` | Relative weight for placing the approach one semitone below the target. |
-| `transition.approach.above` | `0.4` | Relative weight for placing it one semitone above the target. |
-| `seed` | `null` | `null` for a fresh random sequence; otherwise a number for repeatable results. |
-
-## `random_initializer`
-
-**Track kinds:** melodic and chord tracks.
-
-Replaces the sequence's events with random notes on the existing step grid. The generated pitches stay within the
-configured MIDI range and in the selected track or borrowed scale.
-
-| Parameter | Default | Description / accepted values |
-|---|---:|---|
-| `density` | `0.5` | Range `0..1`: share of sequence steps that receive a note. `0` creates an empty pattern. |
-| `intensity_gain` | `0.1` | Range `0..1`: density added for each intensity level after the first in generative mode. |
-| `scale_source` | `"auto"` | `"own"`, `"auto"`, or an integer track number for a borrowed scale. |
-| `fallback_scale` | `"chromatic"` | `"pattern"` infers a scale from existing notes when possible; `"chromatic"` allows all notes when no scale is available. |
-| `note_range.low` | `60` | Range `0..127`: lowest generated MIDI pitch (inclusive). |
-| `note_range.high` | `78` | Range `0..127`: highest generated MIDI pitch (inclusive). |
-| `max_leap` | `12` | Range `1..127`: preferred largest interval from the preceding note, when the scale and range allow it. |
-| `avoid_repeat` | `true` | Avoids immediately repeating a pitch when another nearby in-scale pitch is available. |
-| `length_steps.min` | `1` | Range `1..32`: shortest generated note length in grid steps. |
-| `length_steps.max` | `2` | Range `1..32`: longest generated note length in grid steps. Notes are shortened before the next occupied step. |
-| `polyphony` | `0` | Range `0..1`: chance for a chord track event to add an in-scale third or fifth. |
-| `seed` | `null` | `null` for a fresh random sequence; otherwise a number for repeatable results. |
-
-## `initialize_fotf`
-
-**Track kinds:** drum tracks.
-
-Replaces the pattern with a simple four on the floor: the bass drum on every beat of the track's time signature
-(quarters; dotted quarters in 6/8, 9/8 and 12/8; a 3/8 bar is one beat), nothing else. The pattern's length and grid
-stay. Every bar starts with a kick. It has no parameters.
 
 ## `chord_progression`
 
@@ -115,7 +55,10 @@ whole notes; 3/4 and 6/8 count their own bars and beats. The progression then re
 - `:2` makes a chord last two chord lengths (`ii7 V7 Imaj7:2`: the I is held as long as the other two together).
 - The degrees count in the major scale, or in the natural minor when the progression has `i` and no `I` (VI in C
   minor: Ab). `minor:` or `major:` in front says it. A minor progression on a major-key track (or the other way
-  round) takes its chords from the same tonic in its own mode, and the result says so.
+  round) follows `other_mode`. With `"relative"` (the default) it is played in the relative key, so it keeps to the
+  key's notes: `i-VI-III-VII` in C major is Am-F-C-G (A minor), `I-IV-V-I` in A minor is C-F-G-C. With `"parallel"`
+  it keeps the tonic: Cm-Ab-Eb-Bb, with notes outside the key, and the result suggests setting the key to C minor.
+  Modes other than major and minor (dorian, mixolydian...) always keep the tonic.
 
 The chords are spelled by their degree (`Bb`, not `A#`), and the result lists each chord as it is voiced
 (`Dm7/C: C4 D4 F4 A4`).
@@ -133,14 +76,167 @@ The chords are spelled by their degree (`Bb`, not `A#`), and the result lists ea
 | `bass_octave` | `false` | Add the lowest note again an octave lower. |
 | `legato` | `1.0` | Range `0.05..1`: how much of its length a chord sounds (at least one step). |
 | `velocity` | `90` | Range `1..127`. |
+| `other_mode` | `"relative"` | A minor progression on a major key, or the reverse: `"relative"` plays it in the relative key (the key's notes), `"parallel"` on the same tonic. |
 | `tonic` | `"key"` | `"key"`: the root of the track's key; or a note name (`C`, `C#` ... `B`). A track with no scale uses the root of its key. |
 | `scale_source` | `"auto"` | `"own"`, `"auto"`, or an integer track number for a borrowed key. |
 | `note_range.low` | `52` | With register `"custom"`: the lowest note (MIDI, 60 is C4). |
 | `note_range.high` | `76` | With register `"custom"`: the highest note. A chord that cannot fit goes an octave beyond. |
-| `progressions` | 15 progressions | Open table of names to roman numerals; the Settings tab edits, renames, adds and removes them, and the options panel lists them. Shipped: ii-V7-I, I-IV-V-I, I-V-vi-IV, vi-IV-I-V, I-vi-IV-V, I-vi-ii-V7, I-bVII-IV-I, i-VI-III-VII, i-iv-V-i, i-VI-VII-i, iiø7-V7-i, Andalusian (i-VII-VI-V), circle of fifths, Pachelbel, 12-bar blues. |
+| `progressions` | 15 progressions | Open table of names to roman numerals; the Settings tab edits, renames, adds and removes them, and the algorithm area lists them. Shipped: ii-V7-I, I-IV-V-I, I-V-vi-IV, vi-IV-I-V, I-vi-IV-V, I-vi-ii-V7, I-bVII-IV-I, i-VI-III-VII, i-iv-V-i, i-VI-VII-i, iiø7-V7-i, Andalusian (i-VII-VI-V), circle of fifths, Pachelbel, 12-bar blues. |
 
 A chord never has more notes than the device can start together (4 on the FM-1): the fifth goes first, then the
 root, the seventh, the third, never the bass. The result is always the same for the same options (no `seed`).
+
+## `chord_melody`
+
+**Track kinds:** melodic and chord tracks. **Asks before a run:** `mode`, `harmony`, `progression` (shown when the
+harmony is "progression"); for a new melody `rhythm`, `style`, `register`, `ending`; to repeat a part `repeat_from`,
+`repeat_to`, `repeat_at`, `fidelity`; and `method`.
+
+Replaces the sequence with a melody that fits the chords of another track, in the track's key: chord tones on the
+beats, scale tones between them, in a line that moves by steps and small leaps. Put chords on one track (e.g. with
+`chord_progression`), then run it on another. The pattern keeps its length and grid.
+
+The chords are those sounding on the harmony track at each note's start (two or more notes together; between chords,
+over rests and single notes, the last one goes on). Its pattern loops under the melody: when the two lengths do not
+match (a melody of 16 steps over chords of 64 hears only the first chord), the plan says so and offers the lengths
+that hold the harmony whole. With harmony `"progression"` there is no chord track: the chords are those
+`chord_progression` would write for that progression over the melody's length.
+
+How it chooses: every note of the key in the register (and a chord's own notes outside the key, e.g. the leading tone
+of V7 in minor) can be at each place, weighted by how it fits there (`weights`: a chord tone, a scale tone on a beat
+or between beats, a note outside the key, near the middle of the register); how the melody moves from note to note is
+the `style`. A constrained Markov chain combines the two: the first note is always a chord tone and the last one as
+`ending` says, and a run draws a melody from exactly that distribution (`sample`), or takes the most likely one
+(`best`). When no melody can meet those (a register too narrow), the plan says so and nothing is written.
+
+| Parameter | Default | Description / accepted values |
+|---|---:|---|
+| `harmony` | `"auto"` | Where the chords come from: `"auto"` (the first other track with chords, not a drum track), a track number, or `"progression"`. No chords there: the run says why and writes nothing. |
+| `progression` | `"ii-V7-I"` | With harmony `"progression"`: a name in `chord_progression`'s table, or roman numerals (`"I vi IV V7"`). |
+| `rhythm` | `"eighths"` | Which steps start a note: `"keep"` (the track's own notes: only their pitches change), `"quarters"` (every beat), `"eighths"` (every half beat), `"mixed"` (every beat, and half beats by `density`). |
+| `density` | `0.5` | Range `0..1`: with rhythm `"mixed"`, the share of half beats that start a note. |
+| `style` | `"singable"` | `"smooth"` (mostly steps), `"singable"` (steps and thirds, a leap now and then), `"wide"` (leaps welcome). Never more than an octave. |
+| `register` | `"middle"` | `"low"` (A2-A4), `"middle"` (A3-A5), `"high"` (E4-E6), or `"custom"` (`note_range`). |
+| `ending` | `"tonic"` | The last note: `"tonic"` (the key's root), `"chord tone"` (of the last chord), `"free"`. |
+| `method` | `"sample"` | `"sample"`: a new melody every run (`seed`: repeatable); `"best"`: the most likely one, the same every run. |
+| `variety` | `1.0` | Range `0.25..4`: below 1 the likely moves become likelier (calmer), above 1 less so (bolder). |
+| `weights.chord_tone` | `1.0` | How welcome a chord tone is. |
+| `weights.scale_tone_strong` | `0.08` | A scale tone that is not a chord tone, on a beat. |
+| `weights.scale_tone_weak` | `0.4` | The same between beats (passing and neighbour notes). |
+| `weights.outside` | `0.01` | A note outside the key and the chord. |
+| `weights.center_pull` | `0.5` | Range `0..4`: how much the middle of the register is preferred (0: not at all). |
+| `note_range.low` / `.high` | `57` / `81` | With register `"custom"`: the lowest and highest note (MIDI, 60 is C4). |
+| `legato` | `0.9` | Range `0.1..1`: how much of the time to the next note a note sounds (at least one step). |
+| `velocity` | `96` | Range `1..127`. |
+| `scale_source` | `"auto"` | `"own"`, `"auto"`, or a track number for a borrowed key. A track with no scale: every note, its root the tonic. |
+| `seed` | `null` | `null`: a different melody every run; an integer: repeatable. |
+
+The result names the chords, how many notes landed on chord tones, the range, the last note and the melody itself.
+
+**Repeat a part** (mode `"repeat part"`): plays a part of the track's own melody again elsewhere, adapted to the chords
+there: bars 1-4 that you like, again in bars 5-8 over other chords. The part's rhythm, lengths, velocities and extras
+are copied. Each of its notes has a role on the chord under it: a chord tone (root, third, fifth, seventh), or so many
+scale steps from the nearest one (a passing or neighbour note). The repeat aims each note at the note with the same
+role on the new chord, nearest to where it was: at `fidelity` 1 exactly that (C5 B4 over Cmaj7, root and seventh,
+becomes D5 C5 over Dm7). Lower, the same chain as a new melody lets notes move to fit the chord and sing better, with
+each move pulled towards the original's interval, so the shape stays. The notes already at the target are replaced
+(one held into it is cut where it starts); the rest of the track stays. When the target runs past the pattern's end,
+the plan offers the length that holds it.
+
+| Parameter | Default | Description / accepted values |
+|---|---:|---|
+| `mode` | `"new"` | `"new"`: a new melody; `"repeat part"`: the part below, again at `repeat_at`. |
+| `repeat_from` / `repeat_to` | `1` / `16` | The part: its first and last step (1 is the first). |
+| `repeat_at` | `0` | Where it plays again: its first step there; `0` right after the part. It may not overlap the part. |
+| `fidelity` | `0.8` | Range `0..1`: 1 plays every note's role exactly on the new chord; lower lets it vary. |
+
+The style, register and ending are not used in this mode; `method` and `variety` are.
+
+## `initialize_fotf`
+
+**Track kinds:** drum tracks.
+
+Replaces the pattern with a simple four on the floor: the bass drum on every beat of the track's time signature
+(quarters; dotted quarters in 6/8, 9/8 and 12/8; a 3/8 bar is one beat), nothing else. The pattern's length and grid
+stay. Every bar starts with a kick. It has no parameters.
+
+## `melodic_swapper`
+
+**Track kinds:** melodic and chord tracks. **Asks before a run:** `variance`, `closeness`, `vary_from`,
+`harmony`.
+
+Makes a variation of the melodic line: a few notes change, the rhythm stays. Event timing, length, articulation,
+velocity, levels, ratchets and backend-specific data are kept.
+
+1. **How many notes:** a Gaussian draw around `changes.mean` with standard deviation `variance`, cut off below
+   `changes.min` (drawn again from the part at or above it: with the minimum at the mean, only the upper half), rounded. At
+   least `changes.min`, at most `changes.max_fraction` of the notes (at least 1), and no more than the notes that may change.
+2. **Which notes:** drawn one after the other. Each note's weight is its place in its group (`positions`: the first
+   note, the last, the ones between; the group is the pattern, each bar or each phrase) times where it starts
+   (`metric`). With `clustering`, notes next to those already drawn are more likely.
+3. **Into what:** a constrained Markov chain over the whole line. The notes that stay are fixed, so each new note
+   leads from the note before it and into the one after it (the pattern loops). A new note is never the old one. It
+   is weighted by how it fits the chord at its place (another track's, `harmony`, or the key's tonic triad), how near
+   the old note it is (`closeness`), the interval to its neighbours (`style` mixed with the melody's own intervals by
+   `self_similarity`, `max_leap`), and whether it keeps the melody's direction (`keep_contour`). A note outside the
+   key is likely only as a chromatic approach to a root or third (`approach`).
+4. **Nothing fits** (for example a tight `max_leap` between two distant notes): `max_leap` and `keep_contour` are
+   loosened, then a note that still cannot change is kept. The result says so.
+
+With `vary_from` `"original"`, every run of a series varies the melody as it was before the series started, so
+variations do not drift away from it. A series ends when the track is edited or another algorithm runs; an undo stays
+in it. Because of this, several runs in a row (`ostinato_generate times`) give one variation; for more changes raise
+`changes.mean`, or use `"current"`.
+
+| Parameter | Default | Description / accepted values |
+|---|---:|---|
+| `changes.mean` | `1.0` | Range `0..64`: the average number of notes that change. |
+| `changes.min` | `1` | Range `1..64`: the fewest notes that change. The Gaussian is cut off below it rather than clamped, so the draws that would fall short are drawn again from above (mean 1, minimum 1: only the upper half, about a quarter of the runs change 1 note at ± 1 note instead of about two thirds). The cap (`max_fraction`, the notes that may change) still wins. |
+| `changes.max_fraction` | `0.3` | Range `0..1`: at most this share of the notes changes (at least 1 note). |
+| `variance` | `1.5` | Range `0..16`: the Gaussian's standard deviation. The page offers `0.5` (*steady: the mean*), `1.5` (*± 1 note*), `2.5` (*± 2 notes*), `3.5` (*± 3 notes*): in 68% of the runs (one standard deviation) the count is that close to the mean, after rounding. `0` always gives the mean. |
+| `intensity_gain` | `0.5` | Range `0..4`. Multiplies the mean by `1 + intensity_gain * (intensity - 1)`. Direct runs use intensity 1. |
+| `vary_from` | `"original"` | `"original"`: the melody before this series of runs; `"current"`: the last result. |
+| `positions.start` | `0.0` | Weight of the first note of each group to change; `0` never changes it. |
+| `positions.middle` | `1.0` | Weight of the notes between the first and the last. |
+| `positions.end` | `0.0` | Weight of the last note of each group. |
+| `positions.per` | `"pattern"` | The group: `"pattern"`, `"bar"`, or `"phrase"` (notes up to a rest of a beat or more). |
+| `metric.downbeat` | `0.5` | Times the weight of a note on a bar's first beat. |
+| `metric.beat` | `0.8` | Times the weight of a note on another beat. |
+| `metric.offbeat` | `1.0` | Times the weight of a note between beats. |
+| `clustering` | `0.0` | Range `0..1`: `0` draws positions independently; towards `1` next to the ones already drawn. |
+| `closeness` | `0.5` | Range `0..1`: how near the old note the new one stays (a Gaussian over the distance, its width `1 + 11 x (1 - closeness)` semitones). The page offers `1` (*very close, a step*), `0.75` (*a third*), `0.5` (*a fifth*), `0.25` (*an octave*), `0` (*anywhere* in the range). |
+| `keep_contour` | `0.5` | Range `0..1`: how strongly a new note keeps the direction from and to its neighbours; `1` always. |
+| `style` | `"singable"` | Preferred intervals: `"smooth"` (steps), `"singable"` (steps and some leaps), `"wide"` (leaps welcome). |
+| `self_similarity` | `0.5` | Range `0..1`: `0` the style's intervals; `1` the melody's own intervals; between: a mix. |
+| `harmony` | `"auto"` | `"auto"`: the first other track with chords, else the key's tonic triad; `"none"`: the tonic triad; or a track number. |
+| `weights.chord_tone` | `1.6` | Weight of a tone of the chord at the note's place. |
+| `weights.scale_tone` | `1.0` | Weight of another scale tone between beats. |
+| `weights.scale_tone_on_beat` | `0.6` | Weight of another scale tone on a beat. |
+| `weights.outside` | `0.05` | Weight of a note outside the key that is not an approach note. |
+| `approach.weight` | `0.4` | Weight of a chromatic approach note: outside the key, a semitone from a target of the next note's chord. |
+| `approach.targets` | `["root", "third"]` | Targets: `root`, `third` and/or `fifth` of the next note's chord. |
+| `approach.below` | `0.6` | Times the weight of an approach from below. |
+| `approach.above` | `0.4` | Times the weight of an approach from above. |
+| `scale_source` | `"auto"` | `"own"` uses the track's own scale, `"auto"` uses it or borrows the first usable scale from another track, and an integer uses that track number. |
+| `fallback_scale` | `"pattern"` | When no usable scale exists, `"pattern"` infers a scale from at least three pitch classes in the pattern, or `"chromatic"` is used. |
+| `chords` | `"top"` | `"top"` changes the highest note of a chord; `"parallel"` moves the other notes by as many scale steps; `"skip"` leaves chord events unchanged. |
+| `range.below` | `2` | Range `0..24`: semitones below the pattern's lowest pitch at which new notes may be chosen. |
+| `range.above` | `3` | Range `0..24`: semitones above the pattern's highest pitch at which new notes may be chosen. |
+| `max_leap` | `7` | Range `1..24`: the largest interval in semitones from or to a changed note (loosened when nothing fits). |
+| `seed` | `null` | `null` for a fresh random sequence; otherwise a number for repeatable results. |
+
+## `transpose`
+
+**Track kinds:** melodic and chord tracks. **Asks before a run:** `semitones`.
+
+Moves every note of the track up or down by the same number of semitones. Start, length, velocity, level, ratchets
+and the device's extras stay. A note that would leave the MIDI range (0..127) moves by octaves back into it, and the
+result says how many did. The track's key stays as it is: unless it is an octave, the result says that the notes may
+now be outside it (change the key in the track card to follow them).
+
+| Parameter | Default | Description / accepted values |
+|---|---:|---|
+| `semitones` | `1` | Range `-12..12`: how far; negative is down, `12` an octave. `0` changes nothing. |
 
 ## `art_mutate`
 

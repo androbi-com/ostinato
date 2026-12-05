@@ -1,7 +1,8 @@
 """Initialize a sequence with a known chord progression (ii-V7-I, I-IV-V-I, i-VI-III-VII...) in the track's key.
 
 Progressions are roman numerals (see `parse`), relative to the tonic of the track's key; a progression with i (and no
-I) counts in the natural minor scale, else in the major. The pattern keeps its length and grid: "auto" gives every chord
+I) counts in the natural minor scale, else in the major. A minor progression on a major key (or the reverse) goes on
+its relative key (`other_mode` "relative": A minor in C major, the key's notes) or on the same tonic ("parallel"). The pattern keeps its length and grid: "auto" gives every chord
 the longest note value that fits the whole progression, and the progression repeats until the pattern is full.
 
 Voicing chooses the chord tones (triads, sevenths, shells 1-3-7, no fifth, fifth in the bass, power chords); voice
@@ -275,7 +276,7 @@ class ChordProgression(Generator):
                    "track's key: triads, sevenths or shells, with smooth voice leading, one chord per beat, half or "
                    "whole note as the pattern's length allows.")
     kinds = ("melodic", "chords")
-    order = 2
+    order = 0
     initializes = True
     asks = ("progression", "custom", "chord_length", "voicing", "voice_leading", "register", "rhythm")
 
@@ -298,6 +299,9 @@ class ChordProgression(Generator):
         if cfg["tonic"] != "key" and cfg["tonic"] not in SC.NOTE_NAMES:
             notes.append(f"tonic: {cfg['tonic']!r} is not key or a note name (C, C#... B); using key")
             cfg["tonic"] = "key"
+        if cfg["other_mode"] not in ("relative", "parallel"):
+            notes.append(f"other_mode: {cfg['other_mode']!r} is not relative / parallel, using relative")
+            cfg["other_mode"] = "relative"
         src = cfg["scale_source"]
         if not (src in ("own", "auto") or (isinstance(src, int) and not isinstance(src, bool) and src >= 1)):
             notes.append(f"scale_source: {src!r} is not own / auto / a track number, using auto")
@@ -387,7 +391,13 @@ class ChordProgression(Generator):
             km = SC.mode_of(key.scale)
             kminor = km in ("minor", "dorian", "phrygian", "locrian")
             if km and kminor != (mode == "minor"):
-                scale_note += f"; a {mode} progression: its chords are from {SC.NOTE_NAMES[tonic]} {mode}"
+                if cfg["other_mode"] == "relative" and km in ("major", "minor"):
+                    tonic = (tonic + (9 if mode == "minor" else 3)) % 12
+                    scale_note += (f"; a {mode} progression: on the relative {mode}, {SC.NOTE_NAMES[tonic]} {mode} "
+                                   "(the key's notes)")
+                else:
+                    scale_note += (f"; a {mode} progression: its chords are from {SC.NOTE_NAMES[tonic]} {mode} "
+                                   f"(notes outside the key: set the key to {SC.NOTE_NAMES[tonic]} {mode} to match)")
         return tonic, scale_note
 
     def apply(self, ctx: GenContext) -> GenResult:

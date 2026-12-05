@@ -261,7 +261,7 @@ class _Device:
     # ---- requests
     def _take(self, st: dict) -> None:
         self.state = {k: st.get(k) for k in ("project", "playing", "output", "output_error", "warning", "sound",
-                                              "mix_cc", "routes", "outputs", "clock")}
+                                              "mix_cc", "routes", "outputs", "clock", "solo")}
         self._seqs.clear()
 
     @property
@@ -512,6 +512,16 @@ class _Mixer(_Part):
 
     def set_muted(self, track: int, muted: bool) -> bool:
         return bool(self.dev.set_track(track, muted=bool(muted))["muted"])
+
+    def soloed(self) -> set[int]:
+        return set((self.dev.state or {}).get("solo") or [])
+
+    def set_soloed(self, tracks: set[int]) -> set[int]:
+        for t in tracks:
+            self.dev.track(t)
+        with self.dev.lock:
+            self.dev._take(self.dev.rq("solo", tracks=sorted(tracks)))
+        return self.soloed()
 
     def level(self, track: int) -> MixValue:
         return _level(self.dev.track(track)["level"], self.dev.mix_off)

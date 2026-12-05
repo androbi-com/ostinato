@@ -256,6 +256,7 @@ def register(mcp, manager) -> None:
                                        else {"root": k.root % 12, "scale": k.scale},
                                        "undo": s.undo_depth(t.track),
                                        "muted": s.track_muted(t.track) if s.backend.mixer else None,
+                                       "solo": s.track_soloed(t.track) if s.backend.mixer else None,
                                        "level": _mix_json(s.track_level(t.track)) if s.backend.mixer else None,
                                        "pan": _mix_json(s.track_pan(t.track)) if s.backend.mixer else None})
                     eng = s.engine
@@ -428,6 +429,20 @@ def register(mcp, manager) -> None:
             t = track_arg(request, s)
             muted = await run(s.set_track_muted, t, bool(d.get("muted", True)))
             return JSONResponse({"muted": muted, "text": f"track {t} {'muted' if muted else 'unmuted'}"})
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    @mcp.custom_route("/api/ui/track/{track}/solo", methods=["POST"])
+    async def solo(request: Request):
+        s, err = session_or_error()
+        if err:
+            return err
+        d = await body(request)
+        try:
+            needs(s, "mixer")
+            t = track_arg(request, s)
+            on = await run(s.set_track_solo, t, bool(d.get("solo", True)))
+            return JSONResponse({"solo": on, "text": f"track {t} {'soloed' if on else 'not soloed'}"})
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 

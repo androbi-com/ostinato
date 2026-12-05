@@ -135,6 +135,28 @@ def test_mute_and_next_beat():
     assert r.s.next_beat(3) == 3
     r.play(4)
     assert not r.sent
+    r.s.muted[0] = False
+    r.s.solo = {1}  # (another track soloed: silent too)
+    assert r.s.next_beat(3) == r.s.pos + 3
+    r.s.solo = {0}
+    assert r.s.next_beat(3) < r.s.pos + 3
+
+
+def test_solo(virtual):
+    s = Session(virtual)
+    assert s.track_soloed(1) is False
+    s.set_track_muted(2, True)
+    s.set_track_muted(3, True)
+    assert s.set_track_solo(3, True) is True  # (unmuted)
+    assert not s.track_muted(3) and s.track_muted(2) and not s.track_muted(1)  # (the others' mutes stay)
+    assert [s.track_soloed(t) for t in (1, 2, 3, 4)] == [False, False, True, False]
+    assert s.set_track_solo(1, True) and virtual.mixer.soloed() == {1, 3}
+    assert s.set_track_solo(3, False) is False and virtual.mixer.soloed() == {1}
+    s.set_track_solo(1, False)
+    assert virtual.mixer.soloed() == set()
+    with pytest.raises(ValueError):
+        s.set_track_solo(9, True)
+
 
 
 # ---------------------------------------------------------------------- the player
@@ -343,7 +365,7 @@ def test_write_read_undo(virtual):
     s.write(4, seq(ev(0, 36, 42, n=4), kind="drums"), "beat")
     assert s.read(4).kind == "drums" and s.read(4).events[0].length == F(1, 4)
     assert s.clear(4, note_only="HAT")[1] == 1 and s.read(4).events[0].pitches == [36]
-    g = s.engine.run_once(2, "random_initializer")
+    g = s.engine.run_once(2, "chord_progression")
     assert g["written"] and s.read(2).events
 
 
@@ -352,11 +374,11 @@ def test_keys_are_ostinatos(virtual, cfgdir):
     s = Session(virtual)
     assert virtual.keys is None and "keys" not in virtual.capabilities()
     assert (s.key(1).root, s.key(1).scale) == (0, "major") and s.key(4) is None
-    assert "major" in s.engine.run_once(1, "random_initializer")["scale"]
+    assert "major" in s.engine.run_once(1, "chord_progression")["scale"]
     assert all(p % 12 in (0, 2, 4, 5, 7, 9, 11) for e in s.read(1).events for p in e.pitches)
     s.set_key(None, "Bb", "dorian")
     assert (s.key(2).root, s.key(2).scale) == (10, "dorian") and s.follows_shared(2)
-    assert "dorian" in s.engine.run_once(3, "random_initializer")["scale"]
+    assert "dorian" in s.engine.run_once(3, "chord_progression")["scale"]
     s.set_key(3, scale="lydian")  # (its own: the root stays)
     assert (s.key(3).root, s.key(3).scale) == (10, "lydian") and not s.follows_shared(3)
     s.set_key(None, "D")  # (the shared key's root: track 3 keeps its own)

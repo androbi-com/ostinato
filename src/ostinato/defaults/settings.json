@@ -4,6 +4,8 @@
   "_projects_folder": "Where the projects are kept (a folder per project, its sequences inside); empty: Ostinato in your Documents folder. (OSTINATO_PROJECTS_DIR)",
   "staff_names": false,
   "_staff_names": "Write each staff's name (the track and its instrument) at its start. Used at once. (OSTINATO_STAFF_NAMES)",
+  "chord_symbols": true,
+  "_chord_symbols": "Write the chords' names (Am, G7, Ab/C) over the staves where chords are written. Used at once. (OSTINATO_CHORD_SYMBOLS)",
   "http_port": 5317,
   "_http_port": "The device server's HTTP port, on this computer only. From the next start of the device server. (OSTINATO_HTTP_PORT, --port)",
   "midi_port": "",

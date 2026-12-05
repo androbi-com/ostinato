@@ -37,6 +37,9 @@ class GenContext:
     max_notes: int = 16  # notes the track can start together (the device's limit)
     max_steps: int | None = None  # steps a pattern can have (the device's limit; None: any number)
     tracks: Mapping[int, Sequence] = field(default_factory=dict)  # the other tracks' patterns (copies, read when asked)
+    # the track before the first of this series of runs of the algorithm (a series ends when the track changes
+    # otherwise: an edit, another algorithm; an undo stays in it): to vary the original, not the last variation
+    origin: Sequence | None = None
 
 
 @dataclass

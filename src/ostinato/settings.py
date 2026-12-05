@@ -17,6 +17,7 @@ from .setup import Setup
 ENV = {
     "projects_folder": "OSTINATO_PROJECTS_DIR",
     "staff_names": "OSTINATO_STAFF_NAMES",
+    "chord_symbols": "OSTINATO_CHORD_SYMBOLS",
     "http_port": "OSTINATO_HTTP_PORT",
     "midi_port": "OSTINATO_MIDI_PORT",
     "start_virtual": "OSTINATO_VIRTUAL",

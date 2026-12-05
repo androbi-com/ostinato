@@ -94,10 +94,10 @@ def test_state_tracks_staff(ui):
     assert st == 200 and s["backend"].startswith("FM-1 with SLOOP") and len(s["tracks"]) == 4
     assert {"writer", "mixer"} <= set(s["capabilities"]) and {x["name"] for x in s["controls"]} == {"knob", "keys"}
     assert all(t["muted"] is False for t in s["tracks"])
-    assert [a["name"] for a in s["algorithms"]][:4] == ["random_initializer", "initialize_fotf", "chord_progression",
-                                                    "melodic_swapper"]
-    assert [a["name"] for a in s["algorithms"] if a["initializes"]] == ["random_initializer", "initialize_fotf",
-                                                                              "chord_progression"]
+    assert [a["name"] for a in s["algorithms"]][:5] == ["chord_progression", "chord_melody", "initialize_fotf",
+                                                    "melodic_swapper", "transpose"]
+    assert [a["name"] for a in s["algorithms"] if a["initializes"]] == ["chord_progression", "chord_melody",
+                                                                              "initialize_fotf"]
     assert [a["name"] for a in s["algorithms"] if "drums" in a["kinds"]][0] == "initialize_fotf"
     st, t = c.json("GET", "/api/ui/track/1")
     assert st == 200 and t["grid"]["steps"] == 16 and t["events"][0]["notes"][0]["name"] == "A2"
@@ -112,7 +112,7 @@ def test_generate_undo_arm(ui):
     c, _, _ = ui
     _, before = c.json("GET", "/api/ui/track/1")
     st, r = c.json("POST", "/api/ui/track/1/generate", {"algorithm": "melodic_swapper",
-                                                         "options": {"notes_per_trigger": {"2": 1}}})
+                                                         "options": {"changes": {"mean": 2}, "variance": 0}})
     assert st == 200 and "melodic_swapper" in r["text"]
     _, after = c.json("GET", "/api/ui/track/1")
     assert [e["notes"] for e in after["events"]] != [e["notes"] for e in before["events"]]
@@ -308,11 +308,11 @@ def test_settings(ui, tmp_path):
     ids = {s["id"] for s in r["setups"]}
     assert {"generators:melodic_swapper", "generators:gesture", "fm1_sloop:knob"} <= ids
     ms = next(s for s in r["setups"] if s["id"] == "generators:melodic_swapper")
-    assert ms["schema"]["_ui"]["choices"]["chords"] == ["top", "skip"] and not ms["exists"]
-    vals = dict(ms["values"], max_leap="far", intensity_gain=1.5, notes_per_trigger={"1": 0.5, "4": 0.5})
+    assert ms["schema"]["_ui"]["choices"]["chords"] == ["top", "parallel", "skip"] and not ms["exists"]
+    vals = dict(ms["values"], max_leap="far", intensity_gain=1.5, changes={"mean": 2.5, "max_fraction": 0.4}, variance=0.5)
     st, r = c.json("PUT", "/api/ui/setups/generators:melodic_swapper", {"values": vals})
     assert st == 200 and r["exists"] and r["values"]["intensity_gain"] == 1.5 and r["values"]["max_leap"] == 7
-    assert r["values"]["notes_per_trigger"] == {"1": 0.5, "4": 0.5} and any("max_leap" in n for n in r["notes"])
+    assert r["values"]["changes"] == {"mean": 2.5, "min": 1, "max_fraction": 0.4} and r["values"]["variance"] == 0.5 and any("max_leap" in n for n in r["notes"])
     saved = json.loads((tmp_path / "generators" / "melodic_swapper.json").read_text())
     assert saved["intensity_gain"] == 1.5 and "_intensity_gain" in saved  # (the defaults' comments kept)
     st, r = c.json("DELETE", "/api/ui/setups/generators:melodic_swapper")
@@ -324,7 +324,8 @@ def test_algorithm_options_before_a_run(ui):
     _, s = c.json("GET", "/api/ui/state")
     cp = next(a for a in s["algorithms"] if a["name"] == "chord_progression")
     assert cp["asks"][:4] == ["progression", "custom", "chord_length", "voicing"]
-    assert next(a for a in s["algorithms"] if a["name"] == "melodic_swapper")["asks"] == []
+    assert next(a for a in s["algorithms"] if a["name"] == "melodic_swapper")["asks"] == ["variance", "closeness", "vary_from",
+                                                                                      "harmony"]
     # one setup, for the options form: its schema (the choices of progression: the names in its table) and values
     st, su = c.json("GET", "/api/ui/setups/generators:chord_progression")
     assert st == 200 and su["id"] == "generators:chord_progression" and su["values"]["progression"] == "ii-V7-I"

@@ -255,6 +255,11 @@ class Sequencer:
         self.hits = (getattr(self, "hits", []) + [[] for _ in range(n)])[:n]
         self.loop = (getattr(self, "loop", []) + [4.0] * n)[:n]
         self.muted = (getattr(self, "muted", []) + [False] * n)[:n]
+        self.solo = {t for t in getattr(self, "solo", set()) if t < n}  # (soloed tracks: only they sound)
+
+    def silent(self, t: int) -> bool:
+        """Muted, or another track is soloed."""
+        return self.muted[t] or (bool(self.solo) and t not in self.solo)
 
     def set_pattern(self, t: int, seq: Sequence) -> None:
         hits = compile_hits(seq)
@@ -286,7 +291,7 @@ class Sequencer:
         if beat <= self.pos:
             return []
         for t in range(len(self.hits)):
-            if self.muted[t]:
+            if self.silent(t):
                 continue
             for b, dur, pitch, vel in self._between(t, self.pos, beat):
                 heapq.heappush(self._due, (b, 1, next(self._n), self.routes[t], pitch, vel, dur))
@@ -314,7 +319,7 @@ class Sequencer:
         if self._due:
             end = min(end, self._due[0][0])
         for t in range(len(self.hits)):
-            if not self.muted[t]:
+            if not self.silent(t):
                 for b, *_ in self._between(t, self.pos, end):
                     end = min(end, b)
         return end
@@ -792,6 +797,7 @@ class Player:
         return {"project": self.project, "playing": self.playing, "output": name, "output_error": self.out_error,
                 "warning": self.warning, "sound": self.cfg["sound"], "mix_cc": self.cfg["mix_cc"],
                 "routes": [list(r) for r in self.seq.routes], "outputs": dict(self.more_names),
+                "solo": sorted(t + 1 for t in self.seq.solo),
                 "clock": {"mode": self.cfg["clock"], "input": self.clock_name, "error": self.clock_error,
                           "tempo": self.clock_tempo()}}
 
@@ -890,6 +896,20 @@ class Player:
                 self.seq.silence(t)
         self._changed()
         return {"track": x}
+
+    def cmd_solo(self, d):
+        """The soloed tracks (numbered from 1; none: all sound as their mutes say); their mutes stay as they are."""
+        n = len(self.project["tracks"])
+        tracks = d.get("tracks") or []
+        if not isinstance(tracks, list) or any(isinstance(t, bool) or not isinstance(t, int) or not 1 <= t <= n
+                                               for t in tracks):
+            raise ValueError(f"tracks must be a list of 1..{n}")
+        self.seq.solo = {t - 1 for t in tracks}
+        for t in range(n):
+            if self.seq.silent(t):
+                self.seq.silence(t)
+        self._changed()
+        return self.state()
 
     def cmd_tempo(self, d):
         if self.follows:

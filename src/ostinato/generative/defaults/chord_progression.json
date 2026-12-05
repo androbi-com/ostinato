@@ -24,6 +24,8 @@
   "_velocity": "How hard the chords are played (1-127).",
   "tonic": "key",
   "_tonic": "\"key\": the root of the track's key (or a borrowed one, see scale_source); or a note name (C, C#, D... B).",
+  "other_mode": "relative",
+  "_other_mode": "A minor progression on a major key, or a major one on a minor key: \"relative\" plays it in the relative key (i-VI-III-VII in C major: Am-F-C-G, the key's notes), \"parallel\" on the same tonic (Cm-Ab-Eb-Bb: notes outside the key).",
   "scale_source": "auto",
   "_scale_source": "Where the key comes from: \"own\" (the track's), \"auto\" (its own, or borrowed from the first other track with a scale), or a track number.",
   "note_range": {
@@ -102,6 +104,10 @@
         "A",
         "A#",
         "B"
+      ],
+      "other_mode": [
+        "relative",
+        "parallel"
       ],
       "scale_source": [
         "auto",

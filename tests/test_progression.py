@@ -70,8 +70,15 @@ def test_roots_in_major_and_minor(cfgdir):
 
 
 def test_minor_progression_on_a_major_key_and_tonic(cfgdir):
-    res, _ = run({"progression": "i-VI-III-VII"})
-    assert "minor progression" in res.scale_note and [0, 3, 7] == chords_of(res)[0][2]
+    res, _ = run({"progression": "i-VI-III-VII"})  # (relative: A minor, the notes of C major)
+    assert "relative minor, A minor" in res.scale_note and "Am-F-C-G in A natural minor" in res.summary[0]
+    assert all(set(c[2]) <= {0, 2, 4, 5, 7, 9, 11} for c in chords_of(res))
+    res, _ = run({"progression": "i-VI-III-VII", "other_mode": "parallel"})
+    assert "set the key to C minor" in res.scale_note and [0, 3, 7] == chords_of(res)[0][2]
+    res, _ = run({"progression": "I-IV-V-I"}, key=Key(9, "natural minor"))  # (relative major of A minor: C)
+    assert [c[2] for c in chords_of(res)][:3] == [[0, 4, 7], [0, 5, 9], [2, 7, 11]]
+    res, _ = run({"progression": "i-VI-III-VII"}, key=Key(7, "mixolydian"))  # (a mode: parallel, said so)
+    assert [2, 7, 10] == chords_of(res)[0][2] and "set the key to G minor" in res.scale_note
     res, _ = run({"progression": "I-IV-V-I", "tonic": "D"})
     assert chords_of(res)[0][2] == [2, 6, 9] and "asked for" in res.scale_note
     res, _ = run({"progression": "I-IV-V-I"}, key=Key(5, "chromatic"), keys={})

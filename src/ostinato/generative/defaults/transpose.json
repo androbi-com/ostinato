@@ -1,0 +1,10 @@
+{
+  "_doc": "transpose: moves every note of the track up or down by a number of semitones; the rhythm, velocities and extras stay. Copy this file to your setup folder and change any value; keys starting with _ are comments.",
+  "semitones": 1,
+  "_semitones": "How far: -12..12 semitones (negative: down; 12: an octave). A note that would leave the MIDI range moves by octaves back into it.",
+  "_ui": {
+    "ranges": {
+      "semitones": [-12, 12, 1]
+    }
+  }
+}

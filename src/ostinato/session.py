@@ -1770,6 +1770,27 @@ class Session:
         self.log("mute", track, f"track {'muted' if t.muted else 'unmuted'}")
         return t.muted
 
+    def can_solo(self) -> bool:
+        return self.link == "on" and hasattr(self.backend.mixer, "set_soloed")
+
+    def track_soloed(self, track: int) -> bool | None:
+        """None: the device has no solo."""
+        return track in self.backend.mixer.soloed() if self.can_solo() else None
+
+    def set_track_solo(self, track: int, on: bool) -> bool:
+        """Solo a track (unmuted, if it was muted) or take its solo back; the other tracks' mutes stay."""
+        if not self.can_solo():
+            raise ValueError("this device has no solo")
+        self.project.track(track)
+        if on and self.track_muted(track):
+            self.set_track_muted(track, False)
+        m = self.backend.mixer
+        with self._lock:
+            now = m.set_soloed((m.soloed() | {track}) if on else (m.soloed() - {track}))
+        self.log("solo", track, f"track {'soloed' if track in now else 'not soloed'}"
+                 + (f" (soloed: {', '.join(map(str, sorted(now)))})" if now else ""))
+        return track in now
+
     def track_level(self, track: int) -> MixValue:
         """On the linked device's scale (it may say the level is not used now), else on Ostinato's."""
         m = self._linked_mixer(track)

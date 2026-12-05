@@ -15,6 +15,8 @@
   --ok: #2f9e55;
   --warn: #c98a12;
   --off: #a7a5a0;
+  --mute: #f08a24;
+  --solo: #e8c547;
   --shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 4px 16px rgba(0, 0, 0, .04);
   --radius: 12px;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
@@ -91,19 +93,44 @@ input[type="range"] { accent-color: var(--accent); width: 160px; vertical-align:
 
 /* ---- track cards */
 .track {
+  --lead: 92px;  /* (the head's padding, the triangle, the number and their gaps: where the sound starts) */
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
   margin-bottom: 16px; overflow: hidden;
 }
-.track-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; flex-wrap: wrap; }
+/* the head: a grid, so that the sound (line 1) and the mix (line 2) start in the same column */
+.track-head { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; column-gap: 10px;
+  row-gap: 8px; padding: 12px 16px; }
+.track-head .fold, .algo-line .fold { margin-right: 0; }
+.head-line, .head-mix { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.head-mix { grid-column: 3; gap: 14px; }
+.track-head .spacer, .track-line .spacer, .gen-foot .spacer { flex: 1; }
+/* the mute button: M, orange while muted */
+button.mute { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0;
+  border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink); font-weight: 700;
+  font-size: 13px; line-height: 1; cursor: pointer; flex: none; }
+button.mute:hover { border-color: var(--muted); }
+button.mute.on { background: var(--mute); border-color: var(--mute); color: #1d1d1f; }
+button.mute.solo.on { background: var(--solo); border-color: var(--solo); }
+.head-mix button.solo + button.mute { margin-left: -8px; }
+/* the body's lines (key and pattern; the algorithm) start under the sound too */
+.track-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 16px 8px var(--lead);
+  font-size: 13px; }
+.track-body { border-top: 1px solid var(--line); padding-top: 4px; }
+.track-pattern { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.vsep { width: 1px; height: 20px; background: var(--line); margin: 0 2px; }
+.algo-line { padding-left: calc(var(--lead) - 38px); }
+select.algo { width: auto; min-width: 0; padding: 3px 6px; font-size: 13px; }
+.algo-desc { flex: 1 1 160px; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.armed-chip.small { padding: 1px 8px; font-size: 12px; }
 /* fold / unfold (accordion): the triangle points down when open, right when folded */
 .fold { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted);
   display: grid; place-items: center; cursor: pointer; flex: none; margin-right: -4px; }
 .fold:hover { background: var(--grid); color: var(--ink); }
 .fold:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .fold .tri { display: block; transition: transform .15s ease; }
-.track.collapsed .fold .tri { transform: rotate(-90deg); }
+.fold[aria-expanded="false"] .tri { transform: rotate(-90deg); }
 .track.collapsed .track-body { display: none; }
-.track.collapsed .track-head .seg { display: none; }
 @media (prefers-reduced-motion: reduce) { .fold .tri { transition: none; } }
 .track-num {
   width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; font-weight: 700;
@@ -139,12 +166,7 @@ select.track-title.sound { max-width: 260px; font: inherit; font-weight: 600; }
 .staff .loading { color: #777; padding: 24px; text-align: center; }
 .empty { color: var(--muted); padding: 10px 16px 14px; font-style: italic; }
 
-.track-actions {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 16px 14px;
-  border-bottom: 1px solid var(--line);
-}
-.track-actions .group { display: flex; align-items: center; gap: 6px; }
-.track-actions .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
+.gen-foot .group { display: flex; align-items: center; gap: 6px; }
 .armed-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px; font-size: 13px;
   background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-weight: 600;
@@ -374,10 +396,10 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
 .folder-offer span { flex: 1; min-width: 260px; }
 
 /* ---- an algorithm's options before a run (the Tracks view) */
-.gen-options { padding: 10px 16px 14px; border-bottom: 1px solid var(--line);
+.gen-options { margin: 0 16px 10px var(--lead); padding: 10px 14px 12px; border: 1px solid var(--line); border-radius: 10px;
   background: color-mix(in srgb, var(--accent) 5%, transparent); }
-.gen-head { display: flex; gap: 10px; align-items: baseline; margin-bottom: 6px; text-transform: none; }
-.gen-head b { text-transform: capitalize; }
+.gen-none { font-size: 13px; }
+.hint { color: var(--muted); font-size: 12px; }
 .gen-fields { display: flex; flex-wrap: wrap; gap: 8px 18px; }
 .gen-fields .field { display: flex; flex-direction: column; gap: 3px; padding: 0; border: 0; }
 .gen-fields .field > label { padding: 0; font-size: 12px; color: var(--muted); font-weight: 500; text-transform: capitalize; }

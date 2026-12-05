@@ -54,13 +54,14 @@ function selectOptions(kind) {
   return [];
 }
 
-// a setting's choices from the _ui hints ("#track": the device's tracks; "@name": the names in the table `name`)
+// a setting's choices from the _ui hints ("#track": the device's tracks, but `ui.ownTrack` (a run's options on that
+// track); "@name": the names in the table `name`)
 function choicesFor(ui, path, root) {
   const c = (ui.choices || {})[path];
   if (!c) return null;
   const out = [];
   for (const x of c) {
-    if (x === "#track") (state.value ? state.value.tracks : []).forEach(t => out.push(t.track));
+    if (x === "#track") (state.value ? state.value.tracks : []).forEach(t => t.track !== ui.ownTrack && out.push(t.track));
     else if (typeof x === "string" && x.startsWith("@")) Object.keys((root || {})[x.slice(1)] || {}).forEach(n => out.push(n));
     else out.push(x);
   }
@@ -117,9 +118,12 @@ export function control(dv, getter, setter, path, ui, root) {
   // one of several
   if (choices) {
     const shown = (ui.labels || {})[path] || {};  // (how a choice is shown, e.g. "General MIDI")
-    const sel = h("select", {}, ...choices.map(c => h("option", { value: String(c), selected: String(getter()) === String(c),
-      text: typeof c === "number" ? `track ${c}` : shown[c] || c })));
-    sel.onchange = () => { const c = choices.find(x => String(x) === sel.value); setter(c); };
+    // (a value that is not one of them, e.g. from a file: shown too)
+    const cur = getter();
+    const list = cur == null || choices.some(x => String(x) === String(cur)) ? choices : [cur, ...choices];
+    const sel = h("select", {}, ...list.map(c => h("option", { value: String(c), selected: String(cur) === String(c),
+      text: shown[c] ?? (typeof c === "number" && Number.isInteger(c) ? `track ${c}` : String(c)) })));
+    sel.onchange = () => { const c = list.find(x => String(x) === sel.value); setter(c); };
     return [sel];
   }
   if (typeof dv === "number") return numberControl(getter, setter, rangeFor(ui, path), Number.isInteger(dv) && !rangeFor(ui, path));

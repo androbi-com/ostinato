@@ -29,14 +29,14 @@ def line():
 def test_setup_files(cfgdir):
     cls = G.get("melodic_swapper")
     c = cls.load_config()
-    assert c.source == "defaults" and c.values["notes_per_trigger"] == {"1": 0.6, "2": 0.3, "3": 0.1}
+    assert c.source == "defaults" and c.values["changes"] == {"mean": 1.0, "min": 1, "max_fraction": 0.3}
     p = cls.write_user_config()
     assert p == cfgdir / "generators" / "melodic_swapper.json"
-    p.write_text(json.dumps({"max_leap": "big", "transition": {"probability": 0.9}, "nonsense": 1}))
+    p.write_text(json.dumps({"max_leap": "big", "approach": {"weight": 0.9}, "nonsense": 1}))
     c = cls.load_config()
-    assert c.values["max_leap"] == 7 and c.values["transition"]["probability"] == 0.9
+    assert c.values["max_leap"] == 7 and c.values["approach"]["weight"] == 0.9
     assert any("max_leap" in n for n in c.notes) and any("nonsense" in n for n in c.notes)
-    assert cls.load_config({"notes_per_trigger": {"1": 1}}).values["notes_per_trigger"] == {"1": 1.0}  # (replaced)
+    assert cls.load_config({"changes": {"mean": 2}}).values["changes"] == {"mean": 2.0, "min": 1, "max_fraction": 0.3}
     p.write_text("{ broken")
     assert cls.load_config().source.startswith("defaults (user file invalid)")
 
@@ -45,7 +45,8 @@ def test_setup_files(cfgdir):
 
 def test_swapper_keeps_rhythm_scale_and_extras(cfgdir):
     cls = G.get("melodic_swapper")
-    cfg = cls.load_config({"notes_per_trigger": {"3": 1}, "transition": {"probability": 0.0}}).values
+    cfg = cls.load_config({"changes": {"mean": 3, "max_fraction": 0.5}, "approach": {"weight": 0},
+                           "weights": {"outside": 0}}).values
     key = Key(9, "natural minor")
     for seed in range(20):
         seq = line()
@@ -53,7 +54,8 @@ def test_swapper_keeps_rhythm_scale_and_extras(cfgdir):
         before, after = line().events, res.seq.events
         assert [(e.start, e.length, e.extras) for e in after] == [(e.start, e.length, e.extras) for e in before]
         changed = [a for a, b in zip(after, before) if a.pitches != b.pitches]
-        assert 1 <= len(changed) <= 3 and after[0].pitches == before[0].pitches  # (the first note stays)
+        assert 1 <= len(changed) <= 4 and after[0].pitches == before[0].pitches  # (the first note stays)
+        assert after[-1].pitches == before[-1].pitches  # (and the last)
         assert all(SC_in(key, a.notes[0].pitch) for a in changed)
 
 
@@ -65,51 +67,49 @@ def SC_in(key, p):
 
 def test_swapper_borrows_and_falls_back(cfgdir):
     cls = G.get("melodic_swapper")
-    cfg = cls.load_config({"transition": {"probability": 0.0}}).values
+    cfg = cls.load_config({"approach": {"weight": 0}}).values
     res = cls(cfg).apply(G.GenContext(1, line(), Key(0, "chromatic"), {2: Key(0, "natural minor", "CHORD mode")},
                                       random.Random(1)))
     assert "borrowed from track 2" in res.scale_note and not any("#" in s for s in res.summary)
     res = cls(cfg).apply(G.GenContext(1, line(), None, {}, random.Random(1)))  # (a device without keys)
     assert "pattern" in res.scale_note
-    k = cls(cls.load_config({"notes_per_trigger": {"1": 1}, "intensity_gain": 1.0}).values)
+    k = cls(cls.load_config({"changes": {"mean": 1, "max_fraction": 0.5}, "variance": 0, "intensity_gain": 1.0}).values)
     res = k.apply(G.GenContext(1, line(), Key(9, "natural minor"), {}, random.Random(3), intensity=4))
-    assert len([s for s in res.summary if "->" in s]) >= 3  # (intensity 4, gain 1: 4 notes)
+    assert len([s for s in res.summary if "->" in s]) == 4  # (intensity 4, gain 1: 4 notes)
 
 
-def test_random_initializer_replaces_sequence_with_scale_notes(cfgdir):
-    cls = G.get("random_initializer")
-    cfg = cls.load_config({
-        "density": 0.5,
-        "note_range": {"low": 57, "high": 72},
-        "length_steps": {"min": 1, "max": 3},
-    }).values
-    key = Key(0, "major")
-    base = line()
-    before = base.copy()
-    first = cls(cfg).apply(G.GenContext(1, base.copy(), key, {1: key}, random.Random(7)))
-    second = cls(cfg).apply(G.GenContext(1, base.copy(), key, {1: key}, random.Random(7)))
-    assert first.seq.events == second.seq.events  # (the supplied RNG seed makes the result repeatable)
-    assert first.seq.length == before.length and first.seq.grid == before.grid
-    assert len(first.seq.events) == 8
-    assert all(57 <= n.pitch <= 72 and SC_in(key, n.pitch) for e in first.seq.events for n in e.notes)
-    assert all(Fraction(1, 4) <= e.length <= Fraction(3, 4) for e in first.seq.events)
-    assert first.seq.events != before.events and "initialized 8 of 16" in first.summary[0]
+def transpose(n, seq=None, key=Key(0, "major")):
+    cls = G.get("transpose")
+    cfg = cls.load_config({"semitones": n})
+    g = cls(cfg.values)
+    ctx = G.GenContext(1, seq if seq is not None else line(), key, {1: key}, random.Random(0))
+    return g.apply(ctx), g.plan(ctx), cfg
 
 
-def test_random_initializer_borrows_scale_and_handles_empty_density(cfgdir):
-    cls = G.get("random_initializer")
-    cfg = cls.load_config({
-        "density": 0.75,
-        "note_range": {"low": 48, "high": 60},
-        "scale_source": 2,
-    }).values
-    key = Key(9, "natural minor")
-    result = cls(cfg).apply(G.GenContext(1, line(), Key(0, "chromatic"), {2: key}, random.Random(2)))
-    assert "borrowed from track 2" in result.scale_note
-    assert all(SC_in(key, n.pitch) for e in result.seq.events for n in e.notes)
-    empty = cls(cls.load_config({"density": 0}).values).apply(
-        G.GenContext(1, line(), key, {1: key}, random.Random(2)))
-    assert empty.seq.events == [] and empty.summary == ["initialized 0 of 16 steps (density 0.00)"]
+@pytest.mark.parametrize("n", [1, -1, 7, -12, 12])
+def test_transpose_moves_every_note(cfgdir, n):
+    before = line()
+    res, plan, _ = transpose(n)
+    assert [x.pitch for e in res.seq.events for x in e.notes] == [x.pitch + n for e in before.events for x in e.notes]
+    assert [(e.start, e.length, e.extras) for e in res.seq.events] == [(e.start, e.length, e.extras)
+                                                                       for e in before.events]
+    assert plan["fits"] and plan["text"].startswith("8 notes " + ("up" if n > 0 else "down"))
+    assert ("stays: the notes may now be outside it" in " ".join(res.summary)) == (abs(n) != 12)
+
+
+def test_transpose_edges(cfgdir):
+    high = Sequence("chords", Fraction(1), [Event(Fraction(0), Fraction(1), [Note(120, 90, "hard", 2), Note(124)])],
+                    Grid(Fraction(1, 4), 4, "1/16"))
+    res, _, _ = transpose(5, high)
+    assert [x.pitch for x in res.seq.events[0].notes] == [125, 117]  # (129: an octave back)
+    assert res.seq.events[0].notes[0] == Note(125, 90, "hard", 2) and "1 beyond the MIDI range" in res.summary[1]
+    res, plan, _ = transpose(0)
+    assert res.seq.events == line().events and "nothing would change" in plan["error"]
+    empty = Sequence("melodic", Fraction(4), [], Grid(Fraction(1, 4), 16, "1/16"))
+    res, plan, _ = transpose(3, empty)
+    assert res.seq.events == [] and "no notes" in plan["error"]
+    _, _, cfg = transpose(30)
+    assert cfg.values["semitones"] == 12 and cfg.notes
 
 
 # ---------------------------------------------------------------- session + engine on SLOOP
@@ -118,7 +118,7 @@ def test_run_and_undo(sloop):
     b, sim = sloop
     s = Session(b)
     before = [list(x.active_notes) for x in sim.tracks[0]["steps"][:16]]
-    r = s.engine.run_once(1, "melodic_swapper", {"notes_per_trigger": {"2": 1}})
+    r = s.engine.run_once(1, "melodic_swapper", {"changes": {"mean": 2}, "variance": 0})
     after = [list(x.active_notes) for x in sim.tracks[0]["steps"][:16]]
     assert r["written"] and after != before and [bool(x) for x in after] == [bool(x) for x in before]
     assert s.undo(1) == "melodic_swapper"
@@ -201,7 +201,7 @@ def test_generative_mode_knob(sloop):
     phs = b.dev.state.param_id("PHS")
     before = [list(x.active_notes) for x in sim.tracks[0]["steps"][:16]]
     orig_phs = sim.tracks[0]["p"][phs]
-    a = s.engine.arm(1, "melodic_swapper", "knob", {"notes_per_trigger": {"1": 1}})
+    a = s.engine.arm(1, "melodic_swapper", "knob", {"changes": {"mean": 1}, "variance": 0})
     assert a.kind == "encoder" and sim.tracks[0]["p"][phs] == 64
     time.sleep(0.2)
     sim.user_turn_knob(phs, 66)  # a small turn: one run
@@ -301,7 +301,7 @@ def test_tools_follow_the_capabilities(cfgdir):
     assert "Wrote track 1" in out.content[0].text and b.mem.seqs[1].events[0].pitches == [67]
     out = asyncio.run(call("ostinato_undo", track=1))
     assert "Undid" in out.content[0].text and b.mem.seqs[1].events[0].pitches == [57]
-    out = asyncio.run(call("ostinato_generate", track=1, options={"notes_per_trigger": {"1": 1}}))
+    out = asyncio.run(call("ostinato_generate", track=1, options={"changes": {"mean": 1}, "variance": 0}))
     assert "melodic_swapper on track 1" in out.content[0].text  # (scale from the pattern: no keys capability)
     out = asyncio.run(call("ostinato_write_notes", track=2, notes=[{"lane": "KICK", "start": 1}]))
     assert b.mem.seqs[2].events[0].pitches == [36]

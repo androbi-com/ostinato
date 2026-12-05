@@ -11,6 +11,7 @@ controller. The gestures (generative/defaults/gesture.json):
 """
 from __future__ import annotations
 
+import copy
 import logging
 import math
 import queue
@@ -92,6 +93,8 @@ class GenerativeEngine:
     def __init__(self, session):
         self.session = session
         self.armed: dict[int, Armed] = {}
+        # track -> (algorithm, the track before its first run, the track after each run): a series of runs
+        self._series: dict[int, tuple[str, Sequence, list]] = {}
         self._q: queue.Queue = queue.Queue()
         self._lock = threading.RLock()
         self.errors: list[str] = []
@@ -125,11 +128,27 @@ class GenerativeEngine:
                          lim.max_notes, lim.max_steps, OtherTracks(s, track))
         return seq, ctx
 
+    @staticmethod
+    def _mark(seq: Sequence) -> tuple:
+        return copy.deepcopy((seq.length, seq.events))
+
+    def _origin(self, track: int, algorithm: str, seq: Sequence, start: bool = True) -> tuple[Sequence, list]:
+        """-> (the track before the first run of this series, the list to add the track after this run to). The
+        series goes on while the track is as one of its runs (or its start) left it, and the algorithm the same;
+        else a new one starts here (start=False: only says so)."""
+        ser = self._series.get(track)
+        if ser is None or ser[0] != algorithm or self._mark(seq) not in ser[2]:
+            ser = (algorithm, seq.copy(), [self._mark(seq)])
+            if start:
+                self._series[track] = ser
+        return ser[1].copy(), ser[2]
+
     def preview(self, track: int, algorithm: str, override: dict | None = None) -> dict:
         """What a run would do, for the options form (the algorithm's plan); nothing is written."""
         cls = get(algorithm)
         conf = cls.load_config(override)
-        _, ctx = self._context(track, cls, conf)
+        seq, ctx = self._context(track, cls, conf)
+        ctx.origin, _ = self._origin(track, algorithm, seq, start=False)
         plan = cls(conf.values).plan(ctx) or {}
         return {"track": track, "algorithm": algorithm, **plan, "config_notes": conf.notes}
 
@@ -142,6 +161,7 @@ class GenerativeEngine:
         with self._lock:
             conf = cls.load_config(override)
             seq, ctx = self._context(track, cls, conf, intensity, steps, refresh)
+            ctx.origin, after = self._origin(track, algorithm, seq)
             res = cls(conf.values).apply(ctx)
             resized = res.seq.grid != seq.grid
             changed = res.seq.events != seq.events or resized
@@ -152,6 +172,8 @@ class GenerativeEngine:
                 res.summary.append(f"time signature kept at {seq.meter}")
             if resized and report is not None:
                 res.summary.insert(0, f"length {res.seq.grid.steps} steps (was {seq.grid.steps})")
+            if report is not None:
+                after.append(self._mark(s.read(track)))
         s.log("generate", track, f"{algorithm}" + (f" (intensity {intensity})" if intensity > 1 else "") + ": "
               + "; ".join(res.summary), {"scale": res.scale_note})
         return {"track": track, "algorithm": algorithm, "scale": res.scale_note, "changes": res.summary,

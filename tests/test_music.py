@@ -162,8 +162,43 @@ def test_a_piano_playing_more_than_a_line_gets_a_grand_staff():
     sc, _ = N.build_score([piano], 72)
     upper, lower = sc.parts
     assert type(upper).__name__ == "PartStaff" and len(sc.getElementsByClass("StaffGroup")) == 1
-    up = {p.midi for n in upper.recurse().notes for p in n.pitches}
-    low = {p.midi for n in lower.recurse().notes for p in n.pitches}
+    up = {p.midi for n in upper.recurse().notes if n.duration.quarterLength for p in n.pitches}
+    low = {p.midi for n in lower.recurse().notes if n.duration.quarterLength for p in n.pitches}
     assert up == {62, 65, 69} and low == {38, 45}
     xml = N.to_musicxml(sc)
     assert xml.count("<part ") == 1 and "<staves>2</staves>" in xml and "<clef number=\"2\">" in xml
+
+
+def test_chord_names_over_the_staff(monkeypatch):
+    """Chords as written get their names as MusicXML <harmony> (spelled as in the summaries: Ab, not G#), where the
+    chord changes and at each pass; their notes outside the key spelled the same; the PNG writes ♭ as text."""
+    import re
+    from fractions import Fraction as F
+
+    from ostinato.model import Event, Grid, Key, Note, Sequence
+    from ostinato.music import harmony as H
+    from ostinato.music import notation as N
+
+    chords = [(57, 60, 64), (57, 60, 64), (56, 60, 63), (55, 58, 63), (55, 59, 62, 65)]  # Am Am Ab Eb/G G7
+    seq = Sequence("chords", F(10), [Event(F(2 * i), F(2), [Note(p) for p in c]) for i, c in enumerate(chords)],
+                   Grid(F(1, 4), 40, "1/16"))
+    assert [(s, c.name(Key(0, "major"))) for s, c in H.event_chords(seq)] == [
+        (0, "Am"), (4, "Ab"), (6, "Eb/G"), (8, "G7")]
+    p = N.Part("T1", seq, Key(0, "major"))
+    assert [(o, n) for o, n, _ in N.chord_symbols(p, F(20))] == [
+        (0, "Am"), (4, "Ab"), (6, "Eb/G"), (8, "G7"), (10, "Am"), (14, "Ab"), (16, "Eb/G"), (18, "G7")]
+    sc, _ = N.build_score([p], chords=True)
+    xml = N.to_musicxml(sc)
+    assert xml.count("<harmony") == 4 and "<root-alter>-1</root-alter>" in xml and "<bass-step>G</bass-step>" in xml
+    assert '<kind text="7">dominant</kind>' in xml or '<kind text="7">dominant-seventh</kind>' in xml
+    steps = re.findall(r"<step>(\w)</step>\s*<alter>(-?\d)</alter>", xml)
+    assert ("A", "-1") in steps and ("E", "-1") in steps and ("G", "1") not in steps and ("D", "1") not in steps
+    assert "<harmony" not in N.to_musicxml(N.build_score([p], chords=False)[0])
+    monkeypatch.setenv("OSTINATO_CHORD_SYMBOLS", "0")
+    assert "<harmony" not in N.to_musicxml(N.build_score([p])[0])
+    # a single line, and drums: none
+    line = Sequence("melodic", F(4), [Event(F(i), F(1), [Note(60 + i)]) for i in range(4)], Grid(F(1, 4), 16, "1/16"))
+    assert N.chord_symbols(N.Part("T1", line, Key(0, "major")), F(4)) == []
+    # the PNG renderer has no music font for text: plain ♭
+    assert N._plain_accidentals('<tspan font-family="Leipzig" font-size="720px"></tspan>') == \
+        '<tspan font-size="405px">♭</tspan>'

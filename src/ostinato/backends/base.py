@@ -97,6 +97,9 @@ class TrackMixer(Protocol):
     def set_level(self, track: int, value: int) -> MixValue: ...  # value on level()'s scale; -> as the device took it
     def pan(self, track: int) -> MixValue | None: ...  # None: the track has no pan
     def set_pan(self, track: int, value: int) -> MixValue: ...
+    # optional: solo (only the soloed tracks sound; the mutes stay as they are)
+    # def soloed(self) -> set[int]: ...
+    # def set_soloed(self, tracks: set[int]) -> set[int]: ...  # -> the soloed tracks now
 
 
 class SoundSelector(Protocol):
