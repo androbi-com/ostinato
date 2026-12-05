@@ -309,9 +309,10 @@ beat `1 - 0.7 s`, the "and" `0.6`, the "e" `0.3 + 0.7 s`, the "a" (the push) `0.
 
 ## `transpose`
 
-**Track kinds:** melodic and chord tracks. **Asks before a run:** `semitones`.
+**Track kinds:** melodic and chord tracks. **Asks before a run:** `semitones`, `part`, `from_bar`, `to_bar`.
 
-Moves every note of the track up or down by the same number of semitones. Start, length, velocity, level, ratchets
+Moves the notes of the track up or down by the same number of semitones: all of them, or only those of a part of the
+pattern (the first or the second half, or some bars; a note belongs to the part it starts in). Start, length, velocity, level, ratchets
 and the device's extras stay. A note that would leave the MIDI range (0..127) moves by octaves back into it, and the
 result says how many did. The track's key stays as it is: unless it is an octave, the result says that the notes may
 now be outside it (change the key in the track card to follow them).
@@ -319,6 +320,9 @@ now be outside it (change the key in the track card to follow them).
 | Parameter | Default | Description / accepted values |
 |---|---:|---|
 | `semitones` | `1` | Range `-12..12`: how far; negative is down, `12` an octave. `0` changes nothing. |
+| `part` | `all` | `all`, `first half`, `second half` (of the pattern's length), `bars` (`from_bar` to `to_bar`). |
+| `from_bar` | `1` | With `part` `bars`: the first bar whose notes move (bars of the track's time signature). |
+| `to_bar` | empty | With `part` `bars`: the last bar whose notes move; empty: to the end. Past the end counts as the end. |
 
 ## `art_mutate`
 

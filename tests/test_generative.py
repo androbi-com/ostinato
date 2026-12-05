@@ -78,9 +78,9 @@ def test_swapper_borrows_and_falls_back(cfgdir):
     assert len([s for s in res.summary if "->" in s]) == 4  # (intensity 4, gain 1: 4 notes)
 
 
-def transpose(n, seq=None, key=Key(0, "major")):
+def transpose(n, seq=None, key=Key(0, "major"), **more):
     cls = G.get("transpose")
-    cfg = cls.load_config({"semitones": n})
+    cfg = cls.load_config({"semitones": n, **more})
     g = cls(cfg.values)
     ctx = G.GenContext(1, seq if seq is not None else line(), key, {1: key}, random.Random(0))
     return g.apply(ctx), g.plan(ctx), cfg
@@ -110,6 +110,27 @@ def test_transpose_edges(cfgdir):
     assert res.seq.events == [] and "no notes" in plan["error"]
     _, _, cfg = transpose(30)
     assert cfg.values["semitones"] == 12 and cfg.notes
+
+
+def test_transpose_a_part(cfgdir):
+    before = [x.pitch for e in line().events for x in e.notes]  # (8 notes, half a beat apart, 4 beats)
+    res, plan, _ = transpose(2, part="first half")
+    assert [x.pitch for e in res.seq.events for x in e.notes] == [p + 2 for p in before[:4]] + before[4:]
+    assert plan["text"] == "4 notes in the first half up 2 semitones"
+    res, _, _ = transpose(-1, part="second half")
+    assert [x.pitch for e in res.seq.events for x in e.notes] == before[:4] + [p - 1 for p in before[4:]]
+    def bars4():  # (4 bars of 4/4, a note a beat)
+        return Sequence("melodic", Fraction(16), [Event(Fraction(b), Fraction(1), [Note(60)]) for b in range(16)],
+                        Grid(Fraction(1, 4), 64, "1/16"))
+    res, plan, _ = transpose(12, bars4(), part="bars", from_bar=2, to_bar=None)
+    assert [e.notes[0].pitch for e in res.seq.events] == [60] * 4 + [72] * 12 and "in bars 2-4 of 4" in plan["text"]
+    res, plan, _ = transpose(12, bars4(), part="bars", from_bar=4, to_bar=9)  # (past the end: to it)
+    assert [e.notes[0].pitch for e in res.seq.events] == [60] * 12 + [72] * 4 and "in bar 4 of 4" in plan["text"]
+    empty_half = Sequence("melodic", Fraction(4), [Event(Fraction(0), Fraction(1), [Note(60)])], Grid(Fraction(1, 4), 16))
+    res, plan, _ = transpose(3, empty_half, part="second half")
+    assert "no notes in the second half" in plan["error"] and res.seq.events[0].notes[0].pitch == 60
+    _, _, cfg = transpose(1, part="middle")
+    assert cfg.values["part"] == "all" and cfg.notes
 
 
 # ---------------------------------------------------------------- session + engine on SLOOP
