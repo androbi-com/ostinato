@@ -38,7 +38,7 @@ function controllersPanel() {
         const det = h("details", { class: "ctl-bind" },
           h("summary", { text: `Bindings (${Object.values(c.bound).filter(Boolean).length} of ${c.learn.length})` }),
           h("div", { class: "ctl-actions" }, ...c.learn.map(a => h("div", { class: `ctl-action ${learning === a ? "learning" : ""}` },
-            h("span", { class: "a", text: a }),
+            h("span", { class: "a", text: (a === "generate" ? "apply" : a).replace(/_/g, " ") }),  // (the action's name as the page says it)
             h("span", { class: "b", text: learning === a ? "touch the control…" : c.bound[a] || "—" }),
             learning === a ? h("button", { class: "ghost small", onclick: () => learn(null, null) }, "Cancel")
               : h("button", { class: "ghost small", onclick: () => learn(c.name, a) }, "Learn"),

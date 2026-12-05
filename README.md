@@ -36,7 +36,7 @@ sounds, mix, and keep every version on your computer.
 | **Key and scale** | one shared key, or a key per track, set in Ostinato | the same, kept in step with each track's key on the FM-1 |
 | **Time signatures** | per track | per track |
 | **Staffs, writing, algorithms, undo, mix, tempo** | yes | yes |
-| **Generative mode** (a knob drives an algorithm) | no: press **Generate** | yes |
+| **Generative mode** (a knob drives an algorithm) | no: press **Apply** | yes |
 | **Your patterns are kept** | on your computer, by themselves | on the FM-1 when you save the project there |
 | **Saved states** | yes | yes, also as an exact copy |
 
@@ -80,7 +80,7 @@ on the page, in the tray menu, or ask Claude. It never switches away from it by 
 - **Clear** a whole track, every A3, or just one drum lane such as the hi-hats.
 - **Undo** any of this, step by step (up to 30 steps per track).
 
-### 🎲 Generate
+### 🎲 Apply an algorithm
 - **Start** from a known chord progression (ii-V7-I, I-V-vi-IV, a 12-bar blues... as triads, sevenths or shells,
   with smooth voice leading), a melody over the chords of another track, or a four on the floor on the drums.
 - **Repeat** a part of a melody you like elsewhere in the track, adapted to the chords there.
@@ -88,7 +88,7 @@ on the page, in the tray menu, or ask Claude. It never switches away from it by 
 - **Generative mode** (FM-1) puts it on the device: turn a knob and the pattern evolves as it plays, turn it back to undo.
 
 Choose an algorithm in a track and its area opens: the options it asks for, if any, what a run would do, and
-**Generate** (change something, generate again). For a chord progression it can be your own (custom), and when the pattern's length does not suit the
+**Apply** (change something, apply again). For a chord progression it can be your own (custom), and when the pattern's length does not suit the
 progression, it offers the lengths that would. All ten algorithms and their settings are in [ALGORITHMS.md](ALGORITHMS.md).
 
 ### 🎛️ Sound and mix
@@ -102,7 +102,7 @@ it into its DAW mode):
 - **DAW Mixer mode**: the upper row of encoders pans eight tracks, the lower row sets their levels, the buttons mute
   them (or solo them, or pick the **active track**: one at a time, Shift + a button). The screen names the tracks.
 - **DAW Control mode**: the first encoder chooses the active track's algorithm, the others set its options (the same
-  ones as on the page); the buttons **Generate**, **Undo**, **Clear** (with Shift), and start **sequences** 1-5 (with
+  ones as on the page); the buttons **Apply**, **Undo**, **Clear** (with Shift), and start **sequences** 1-5 (with
   Shift 6-8). With Shift: save the options as the default, the previous / next track.
   The screen shows each option's name and value as you turn it.
 
@@ -126,7 +126,7 @@ Ostinato saves the **whole state** (every note, sound, mix and setting) to a fil
 
 ### 🖥️ A page in your browser
 Tracks with live step rolls and staffs, folded to their sound and mix (**S**olo, **M**ute, level, pan) or open to the key, the
-pattern and the algorithms (**Generate** / Undo / Clear); the active track for a MIDI controller (click its number); the keys; play and tempo; saved states; settings for every algorithm and the sound output; and a log of everything
+pattern and the algorithms (**Apply** / Undo / Clear); the active track for a MIDI controller (click its number); the keys; play and tempo; saved states; settings for every algorithm and the sound output; and a log of everything
 that happened. You can use the page without Claude. Writing particular notes is Claude's part.
 
 ---
@@ -158,7 +158,7 @@ the project on the FM-1, or save a state in Ostinato.
 2. Leave **"Connect Ostinato to Claude Desktop"** ticked if you use Claude Desktop, and choose whether Ostinato
    should start when you sign in to Windows.
 3. Start **Ostinato** from the Start menu. It waits in the **tray, next to the clock**, and opens its page in your browser.
-   - **Standalone**: without an FM-1 the virtual device is used by itself: **Generate** on a track and **Play**.
+   - **Standalone**: without an FM-1 the virtual device is used by itself: **Apply** an algorithm on a track and **Play**.
    - **With an FM-1**: plug it in. The tray icon has a green dot when it is connected.
 4. If you connected Claude Desktop, restart it once.
 

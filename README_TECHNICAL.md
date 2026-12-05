@@ -224,7 +224,7 @@ canonicalize script path"): `uv sync --reinstall`, or `uv run python -m pytest` 
   line; then one algorithm menu, grouped into *Create* (replaces the notes) and *Vary* (changes them), with
   the algorithm's description, **Undo** and **Clear** (asks first); then the roll or staff. Choosing an algorithm opens
   its area (▸ folds it): the options it `asks` for (as they last ran on the track, kept by the browser per track and
-  algorithm; else the Settings tab's), the plan of a run, **Generate**, **Save as default** (when it has options) and,
+  algorithm; else the Settings tab's), the plan of a run, **Apply**, **Save as default** (when it has options) and,
   where the device has `controls`, generative mode (**Drive from** a control such as the knob, **Arm**; armed,
   **Disarm** keeps the notes and **Restore** goes back).
 - **States**: save the device now (name, note, with or without the exact copy); the saved states (Load, Delete); the
@@ -437,7 +437,7 @@ Control surfaces for the page's knobs and buttons; independent of the device's o
   shows the same notch on its slider, named by the placeholder).
 - `hub.py`: `Choices` keeps per track the algorithm chosen and, per algorithm, the options set for it, and the active
   track (one at a time), in `<setup folder>/choices.json`. The page reads them from `/api/ui/state` (`tracks[].selection`,
-  `active_track`) and writes them with `POST /api/ui/track/{t}/selection` and `/active`; Generate from the page keeps
+  `active_track`) and writes them with `POST /api/ui/track/{t}/selection` and `/active`; Apply from the page keeps
   its options there too. `Hub` opens the enabled controllers' ports when they appear (every 2 s), runs what they send
   one after the other on its own thread (mix turns, mute / solo / active, option turns, actions: generate, undo,
   clear, algorithm_next/prev, save_default, play, active_next/prev, bank_next/prev) and shows its `View` on them

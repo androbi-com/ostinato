@@ -4,7 +4,7 @@ a screen) where it can.
 
 The hub (hub.py) knows what is there to control: the tracks' mix (pan, level, mute, solo), the active track (one at a
 time: the controller's record / arm button), the active track's algorithm and its options before a run (params.py),
-and the actions (Generate, Undo, Clear...). A driver only maps; a new controller is a new driver (or a mapping for the
+and the actions (Apply, Undo, Clear...). A driver only maps; a new controller is a new driver (or a mapping for the
 generic one, mapped.py)."""
 from __future__ import annotations
 

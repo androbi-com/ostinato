@@ -9,7 +9,7 @@ to a default or are clamped; the UI and `ostinato_generators` report validation 
 track (`scale_source`, `harmony`) takes its number as an integer. Keys beginning with `_` are
 documentation fields, not parameters.
 
-They work on every device, the virtual one included. Run an algorithm with **Generate** on the page (in the track's algorithm area) or with
+They work on every device, the virtual one included. Run an algorithm with **Apply** on the page (in the track's algorithm area) or with
 `ostinato_generate`, or, on a device with controls (the FM-1), arm it on a track with `ostinato_generative_mode`. The list
 starts with the three that replace the pattern (`chord_progression`, `chord_melody`,
 `initialize_fotf`). Direct runs and
@@ -19,16 +19,16 @@ randomized result repeatable; `null` makes the run vary.
 Some algorithms ask for a few options before each run (`chord_progression`: the progression, chord length, voicing,
 voice leading, register and rhythm; `chord_melody`: where the chords come from, the rhythm, style, register,
 ending and method). On the page, choosing an algorithm in a track opens its area with those options, as they last
-ran on the track (else as set in the Settings tab), and what a run would do: **Generate** runs it (the area stays open
-to change something and generate again), and **Save as default** keeps the choices in the Settings tab (which generative
+ran on the track (else as set in the Settings tab), and what a run would do: **Apply** runs it (the area stays open
+to change something and apply again), and **Save as default** keeps the choices in the Settings tab (which generative
 mode also uses).
 Through Claude they are `ostinato_generate` `options`; `ostinato_generators` lists them with their choices.
 
 As the options change, an algorithm with a plan says what a run would do (`chord_progression`: the chords, their
 length, how many steps one pass of the progression takes) and whether the pattern's length suits it. When it does
 not, the panel offers the nearest lengths that would, as buttons (**48 steps (6 bars of 4/4)**: the pattern gets
-that many steps of the same length, then the run; one **Undo** reverts both); **Generate at 64 steps** runs on the
-pattern as it is. An options error (an unknown chord in a custom progression) shows there and holds Generate back.
+that many steps of the same length, then the run; one **Undo** reverts both); **Apply at 64 steps** runs on the
+pattern as it is. An options error (an unknown chord in a custom progression) shows there and holds Apply back.
 A new length keeps the time signature the run counted in: an "auto" one that the new length would change (24 beats
 are guessed as 3/4) is fixed to it. Through Claude: `ostinato_generate` with `preview: true` (nothing written) and
 `steps`.

@@ -1,5 +1,5 @@
 {
-  "_": "Novation Launch Control 3, in its DAW mode (Ostinato switches it there and back). DAW Mixer mode: the upper row of encoders pans the 8 tracks of the bank, the lower row sets their levels, the buttons mute them (Solo/Arm: they solo; Record: they choose the active track, one at a time; Shift + a button: that track active). DAW Control mode: the first encoder chooses the active track's algorithm, the others set its options before a run (upper row the first 7, lower row the next 8), the buttons run the actions below (Generate, Undo, Clear with Shift; sequences 1-5, with Shift 6-8).",
+  "_": "Novation Launch Control 3, in its DAW mode (Ostinato switches it there and back). DAW Mixer mode: the upper row of encoders pans the 8 tracks of the bank, the lower row sets their levels, the buttons mute them (Solo/Arm: they solo; Record: they choose the active track, one at a time; Shift + a button: that track active). DAW Control mode: the first encoder chooses the active track's algorithm, the others set its options before a run (upper row the first 7, lower row the next 8), the buttons run the actions below (Apply, Undo, Clear with Shift; sequences 1-5, with Shift 6-8).",
   "enabled": true,
   "input": "MIDIIN2 (Launch Control 3|Launch Control 3 DAW|LC3 DAW",
   "_input": "the DAW port (its second MIDI interface): parts of the name, | between alternatives",
@@ -398,7 +398,7 @@
     "labels": {
       "control_buttons.1": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -420,7 +420,7 @@
       },
       "control_buttons.2": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -442,7 +442,7 @@
       },
       "control_buttons.3": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -464,7 +464,7 @@
       },
       "control_buttons.4": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -486,7 +486,7 @@
       },
       "control_buttons.5": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -508,7 +508,7 @@
       },
       "control_buttons.6": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -530,7 +530,7 @@
       },
       "control_buttons.7": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -552,7 +552,7 @@
       },
       "control_buttons.8": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -574,7 +574,7 @@
       },
       "shift_buttons.1": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -596,7 +596,7 @@
       },
       "shift_buttons.2": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -618,7 +618,7 @@
       },
       "shift_buttons.3": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -640,7 +640,7 @@
       },
       "shift_buttons.4": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -662,7 +662,7 @@
       },
       "shift_buttons.5": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -684,7 +684,7 @@
       },
       "shift_buttons.6": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -706,7 +706,7 @@
       },
       "shift_buttons.7": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",
@@ -728,7 +728,7 @@
       },
       "shift_buttons.8": {
         "none": "nothing",
-        "generate": "Generate",
+        "generate": "Apply",
         "undo": "Undo",
         "clear": "Clear (with Shift)",
         "algorithm_prev": "previous algorithm",

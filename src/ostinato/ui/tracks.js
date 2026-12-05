@@ -216,7 +216,7 @@ function TrackKey({ t, keys }) {
 }
 
 // One track, in levels: its head (always: sound and view; below, its mix), and when unfolded its body: the key and
-// the pattern, the algorithm with its area (options, Generate, generative mode), and the notes.
+// the pattern, the algorithm with its area (options, Apply, generative mode), and the notes.
 function TrackCard({ t, st }) {
   const folded = !!collapsed.value[t.track];
   const view = views.value[t.track] || "roll";
@@ -492,7 +492,7 @@ function Algorithms({ t, st, data, armed }) {
   return html`
     <div class="track-line algo-line">
       <button class="fold" aria-expanded=${open} aria-controls=${`algo-area-${t.track}`}
-        title=${open ? "Hide the algorithm" : "Show the algorithm: its options, Generate"}
+        title=${open ? "Hide the algorithm" : "Show the algorithm: its options, Apply"}
         onClick=${() => setKey(optionsOpen, t.track, !open)}>
         <svg class="tri" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
           <path d="M1.5 3.5 L10.5 3.5 L6 9.5 Z" fill="currentColor" /></svg></button>
@@ -508,7 +508,7 @@ function Algorithms({ t, st, data, armed }) {
 }
 
 // The algorithm's area: the few options it asks for (the rest are in the Settings tab), as it last ran on this
-// track, else as set in the Settings tab. Generate runs it (the area stays: change, generate again); Save as default
+// track, else as set in the Settings tab. Apply runs it (the area stays: change, apply again); Save as default
 // puts them in the Settings tab. An algorithm with a plan says what a run would do as the options change, and when
 // the pattern's length does not suit it, offers the lengths that would (the length and the notes: one undo). Last,
 // generative mode where the device has controls: a control drives this algorithm (or what is armed, and its state).
@@ -583,7 +583,7 @@ function GenOptions({ t, st, algo, data, armed, post }) {
     const o = chosen();
     if (asks) rememberOptions(t.track, algo.name, o);
     act(`/api/ui/track/${t.track}/generate`, { algorithm: algo.name, options: o, ...(steps ? { steps } : {}) },
-      "Generate");
+      "Apply");
   };
   const save = async () => {
     try {
@@ -601,15 +601,15 @@ function GenOptions({ t, st, algo, data, armed, post }) {
       ${plan && (plan.error ? html`<div class="gen-plan error" role="alert">${plan.error}</div>`
         : plan.text && html`<div class="gen-plan ${misfit ? "misfit" : ""}">${plan.text}</div>`)}
       ${misfit && plan.lengths && plan.lengths.length > 0 && html`
-        <div class="gen-lengths"><span class="hint">Change the length and generate:</span>
+        <div class="gen-lengths"><span class="hint">Change the length and apply:</span>
           ${plan.lengths.map(x => html`<button key=${x.steps} class="ghost" onClick=${() => generate(x.steps)}
-            title=${`Make the pattern ${x.steps} steps long, then generate (one Undo reverts both)`}>${x.text}</button>`)}
+            title=${`Make the pattern ${x.steps} steps long, then apply (one Undo reverts both)`}>${x.text}</button>`)}
         </div>`}
       <div class="gen-foot">
         <button class="primary" disabled=${!setup || blocked || !!armed} onClick=${() => generate()}
           title=${armed ? "Disarm the generative mode first"
             : algo.initializes ? "Replace the notes with generated ones" : "Run the algorithm once on the notes"}>
-          ${misfit ? `Generate at ${steps} steps` : "Generate"}</button>
+          ${misfit ? `Apply at ${steps} steps` : "Apply"}</button>
         ${asks && html`<button class="ghost" disabled=${!setup} onClick=${save}
           title="Keep these choices in the Settings tab (also for generative mode)">Save as default</button>`}
         <span class="hint">more settings: Settings tab → Algorithms</span>
