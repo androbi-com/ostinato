@@ -113,19 +113,19 @@ def drum_grid(seq: Sequence, steps: int | None = None, names: dict[int, str] | N
 
 
 def _extras_text(e: Event, seq: Sequence) -> str:
+    from ..model import device_data
+
     bits = []
     if e.offset:
-        bits.append(f"nudge {float(e.offset / _step(seq)) * 64:+.0f}/64")
-    for k, v in e.extras.items():
-        if k == "step":
-            continue
-        bits.append(f"{k} {', '.join(v) if isinstance(v, list) else v}")
+        bits.append(f"timing {float(e.offset / _step(seq)) * 100:+.1f}% of a step")
+    for dev, d in device_data(e).items():
+        bits.append(f"{dev}: " + ", ".join(f"{k} {', '.join(v) if isinstance(v, list) else v}" for k, v in d.items()))
     return ("   " + "; ".join(bits)) if bits else ""
 
 
 def list_view(seq: Sequence, key: Key | None = None, steps: int | None = None, names: dict[int, str] | None = None) -> str:
-    """One line per event: notes, length, muted, accent / slide, velocity, per-note level and ratchet, nudge, and the
-    device's own extras (e.g. SLOOP's fill conditions and parameter locks)."""
+    """One line per event: notes, length, muted, accent / slide, velocity, per-note level and ratchet, its timing
+    offset, and a device's own data about the step (by device)."""
     nm = SC.namer(key)
     L = steps or _nsteps(seq)
     out = []

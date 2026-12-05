@@ -2,15 +2,12 @@
   "_doc": "The virtual device (no hardware: General MIDI sounds of this computer, or an external instrument such as a DAW, a sampler or a synth). Keys starting with _ are comments.",
   "output": "auto",
   "_output": "The MIDI output it plays on. auto: a General MIDI synth of this computer (on Windows the Microsoft GS Wavetable Synth); none: silent; or a port (e.g. loopMIDI to a DAW). Used from the next start of the playback.",
+  "more_outputs": [],
+  "_more_outputs": "More MIDI outputs, for more tracks than one port's 16 channels hold: the melodic tracks take the channels other than the drum channel, the drum tracks the drum channel, port after port. Past the last port, tracks share channels.",
   "sound": "general midi",
-  "_sound": "general midi: sounds chosen here, sent as program changes, the drums on channel 10. external: notes only, on the channels below; the sounds are chosen on the instrument (a DAW's tracks, an MPC's programs...).",
-  "channels": {
-    "track_1": 1,
-    "track_2": 2,
-    "track_3": 3,
-    "track_4": 10
-  },
-  "_channels": "External sound: each track's MIDI channel (1-16).",
+  "_sound": "general midi: sounds chosen here, sent as program changes, the drums on channel 10. external: notes only, the melodic tracks on channels 1, 2, 3... (skipping the drum channel), the drum tracks on the drum channel; the sounds are chosen on the instrument (a DAW's tracks, an MPC's programs...).",
+  "drum_channel": 10,
+  "_drum_channel": "External sound: the drum tracks' MIDI channel (1-16); the melodic tracks take the others in order.",
   "mix_cc": false,
   "_mix_cc": "External sound: send the tracks' level and pan as MIDI volume (CC 7) and pan (CC 10). Off: the instrument's own mixer sets them (levels made for General MIDI would make it quieter).",
   "drum_preset": "General MIDI",
@@ -66,7 +63,7 @@
     "80": "MUTE TRIANGLE",
     "81": "OPEN TRIANGLE"
   },
-  "_drum_keys": "External sound: the drum voice each key (MIDI note) of track 4 plays, e.g. a drum rack's or an MPC's pads; a voice on no key is not played. Choose a preset, or a voice per key. Notes are named with 60 = C4 (Ableton Live and the MPC call 36 C1).",
+  "_drum_keys": "External sound: the drum voice each key (MIDI note) of a drum track plays, e.g. a drum rack's or an MPC's pads; a voice on no key is not played. Choose a preset, or a voice per key. Notes are named with 60 = C4 (Ableton Live and the MPC call 36 C1).",
   "clock": "internal",
   "_clock": "internal: its own tempo and Play button. external: follows the MIDI clock of the clock input (start, stop, continue, song position, tempo); the playback is started and stopped there.",
   "clock_input": "",
@@ -84,10 +81,7 @@
       "latency_ms": [0, 500, 1]
     },
     "selects": {
-      "channels.*": "channel"
-    },
-    "layout": {
-      "channels": "row"
+      "drum_channel": "channel"
     },
     "labels": {
       "sound": {"general midi": "General MIDI"}

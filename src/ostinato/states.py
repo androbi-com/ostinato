@@ -1,18 +1,19 @@
-"""Saved states: the device's whole state in a file on this computer, and back onto the device.
+"""Saved sequences: Ostinato's sequence in a file on this computer, and back into Ostinato.
 
-A state file is JSON, in <config>/states/<name>.json (or any path):
+A file is JSON, in the current project's folder (ostinato.projects: <config>/projects/<project>/sequences/<name>.json),
+or any path:
 
-    ostinato_state   1 (this format)
-    name, note, saved_at, device {backend, title, firmware}, tempo
-    groove           Ostinato's groove {groove, use (which tracks play it), rendered (per track, the groove written into
-                     the backend's data and the exact copy)}; the tracks' sequences are without it
-    tracks           the generic part, any device: per track its kind, sound (instrument), key, time signature (the
-                     setting, "auto" or e.g. "6/8", and the one in force), level / pan / mute (as the device shows them) and the notes (a Sequence: events with start / length in beats)
-    backend          the backend's own data (its `states` capability): on SLOOP every parameter, step, lock, nudge,
-                     fill condition and global, which apply() writes back exactly
-    exact            optional: the device's own copy of its project (base64), put back byte for byte
+    ostinato_state   2 (this format; 1: older files, read as well)
+    name, note, saved_at
+    made_with        {backend, title, firmware}: the device it was made with (information only)
+    sequence         Ostinato's sequence (ostinato.project.Project): per track its pattern, sound by name, level, pan
+                     and mute; the tempo; the time signatures; the grooves (both modes, the pool, the tracks' push /
+                     lay back)
+    keys             Ostinato's keys (ostinato.keys)
+    exact            optional: the device's own copy of its project (base64), byte for byte
 
-Loading a file only reads it (Session.loaded): it is shown, compared with the device, then applied, whole or in part.
+A sequence does not depend on a device: loading one makes it Ostinato's sequence (the session then plays it on the
+device as far as it fits). Format 1 files (the device's state, saved before) are read as the sequence they hold.
 """
 from __future__ import annotations
 
@@ -25,11 +26,10 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from .config import config_dir
 from .model import Event, Grid, Key, Note, Sequence
 from .music import meter as MT
 
-FORMAT = 1
+FORMAT = 2
 
 
 class StateError(ValueError):
@@ -37,14 +37,17 @@ class StateError(ValueError):
 
 
 def states_dir() -> Path:
-    return config_dir() / "states"
+    """The current project's sequences."""
+    from . import projects as PJ
+
+    return PJ.sequences_dir()
 
 
 def path_for(name: str) -> Path:
     """A name ("before gig") -> <config>/states/before gig.json; a path (with a folder or .json) as it is."""
     name = (name or "").strip()
     if not name:
-        raise StateError("give the state a name")
+        raise StateError("give the sequence a name")
     if "/" in name or "\\" in name or name.lower().endswith(".json"):
         p = Path(name).expanduser()
         return p if p.suffix.lower() == ".json" else p.with_suffix(".json")
@@ -93,17 +96,31 @@ def same_notes(a: Sequence, b: Sequence) -> bool:
 class SavedState:
     path: Path
     data: dict[str, Any]
-    sequences: dict[int, Sequence] = field(default_factory=dict)
+    project: Any = None  # ostinato.project.Project: the sequence (its time signatures and grooves too)
 
     @property
     def name(self) -> str:
         return self.data.get("name") or self.path.stem
 
-    def track(self, track: int) -> dict:
-        for t in self.data.get("tracks", []):
-            if t["track"] == track:
-                return t
-        raise StateError(f"the state {self.name!r} has no track {track}")
+    @property
+    def sequences(self) -> dict[int, Sequence]:
+        return {t.track: t.seq for t in self.project.tracks}
+
+    @property
+    def keys(self) -> dict | None:
+        return self.data.get("keys")
+
+    @property
+    def groove(self) -> dict | None:
+        return self.project.grooves
+
+    @property
+    def signatures(self) -> dict[int, str]:
+        return dict(self.project.signatures or {})
+
+    @property
+    def made_with(self) -> dict:
+        return self.data.get("made_with") or self.data.get("device") or {}
 
     @property
     def exact(self) -> bytes | None:
@@ -111,62 +128,61 @@ class SavedState:
         return base64.b64decode(x["base64"]) if x and x.get("base64") else None
 
     def summary(self) -> str:
-        d = self.data
-        lines = [f"Sequence {self.name!r}: saved {d.get('saved_at', '?')} from {d['device'].get('title') or '?'} "
-                 f"({d['device'].get('firmware') or '?'})" + (f", tempo {d['tempo']:g}" if d.get("tempo") else "")
-                 + (" [exact copy included]" if d.get("exact") else ""),
+        d, m = self.data, self.made_with
+        p = self.project
+        lines = [f"Sequence {self.name!r}: saved {d.get('saved_at', '?')}, made with {m.get('title') or '?'} "
+                 f"({m.get('firmware') or '?'}), tempo {p.tempo:g}" + (" [the device's exact copy included]" if d.get("exact") else ""),
                  f"File: {self.path}"]
         if d.get("note"):
             lines.append(f"Note: {d['note']}")
-        for t in d.get("tracks", []):
-            seq = self.sequences.get(t["track"])
-            lines.append(f"  track {t['track']} ({t['kind']}): {t.get('instrument') or '?'}; level {t.get('level')}"
-                         + (f", pan {t['pan']}" if t.get("pan") else "") + (" (muted)" if t.get("muted") else "")
-                         + (f"; {len(seq.sounding())} notes/hits over {seq.grid.steps if seq.grid else '?'} steps"
-                            if seq else ""))
-        if d.get("groove"):
+        from .project import db_text
+
+        for t in p.tracks:
+            lines.append(f"  track {t.track} ({t.kind}): {t.sound or 'the device sound'}; level "
+                         + db_text(t.level_db) + (f", pan {'L' if t.pan < 0 else 'R'}{abs(t.pan)}" if t.pan else "")
+                         + (" (muted)" if t.muted else "") + f"; {len(t.seq.sounding())} notes/hits over "
+                         + f"{t.seq.grid.steps if t.seq.grid else '?'} steps"
+                         + (f" of {t.seq.grid.name}" if t.seq.grid and t.seq.grid.name else ""))
+        if self.groove:
             from .session import Session
 
-            lines.append("  grooves: " + Session.groove_summary_of(d["groove"], feels=True))
+            lines.append("  grooves: " + Session.groove_summary_of(self.groove, feels=True))
         return "\n".join(lines)
 
 
 def build(session, name: str, note: str | None, exact: bool) -> tuple[dict, list[str]]:
-    """Read everything from the device into a state's data. -> (data, warnings)."""
+    """Ostinato's sequence into a file's data (exact: the device's own copy too, where it can give one).
+    -> (data, warnings)."""
     b = session.backend
     warnings = []
-    backend_data = b.states.capture() if b.states else None  # (re-reads the device first)
-    if backend_data is None and b.reader is not None:
-        for t in session.tracks():
-            session.read(t.track, refresh=True)
-    tracks = []
-    for t in session.tracks():
-        seq = session.read(t.track) if b.reader else None
-        sig = session.signature_setting(t.track)
-        k = session.key(t.track) if t.kind != "drums" else None
-        lv = session.track_level(t.track) if b.mixer else None
-        pn = session.track_pan(t.track) if b.mixer else None
-        tracks.append({"track": t.track, "name": t.name, "kind": t.kind, "instrument": session.instrument(t.track),
-                       "key": asdict(k) if k else None,
-                       "signature": sig, "meter": str(seq.meter) if seq is not None and seq.meter else None,
-                       "level": lv.text if lv else None, "pan": pn.text if pn else None,
-                       "muted": session.track_muted(t.track) if b.mixer else None,
-                       "sequence": seq_to_dict(seq) if seq else None})
     ex = None
     if exact and b.states and b.states.exact_supported():
         try:
             blob = b.states.capture_exact()
             ex = {"format": b.name + "-project", "length": len(blob), "base64": base64.b64encode(blob).decode()}
-        except Exception as e:  # (the rest is still a complete state)
+        except Exception as e:  # (the rest is still a complete sequence)
             warnings.append(f"no exact copy: {e}")
     st = b.connection.status()
     data = {"ostinato_state": FORMAT, "name": name, "note": note or "",
             "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "device": {"backend": b.name, "title": b.title, "firmware": st.get("firmware")},
-            "tempo": session.tempo(), "tracks": tracks, "backend": backend_data, "exact": ex,
-            "groove": session.groove_state() if session.groove_supported() else None,
-            "keys": session.keys.to_dict()}
+            "made_with": {"backend": b.name, "title": b.title, "firmware": st.get("firmware")},
+            "sequence": {**session.project.to_dict(), "grooves": session._groove_data()},  # (not "straight for now")
+            "keys": session.keys.to_dict(), "exact": ex}
     return data, warnings
+
+
+def empty_data(name: str, tempo: float = 120.0, sounds: dict[int, tuple[str | None, str]] | None = None) -> dict:
+    """A sequence with as little in it as can be: empty patterns, the default mix, no key (chromatic), no grooves;
+    sounds: track -> (group, name) to set (a piano, the standard kit), the others as the device has them."""
+    from .project import Project
+
+    p = Project.default()
+    p.tempo = float(tempo)
+    for t, (group, sound) in (sounds or {}).items():
+        p.track(t).sound, p.track(t).sound_group = sound, group
+    return {"ostinato_state": FORMAT, "name": name, "note": "", "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "made_with": {}, "sequence": p.to_dict(), "keys": {"shared": [0, "chromatic"], "tracks": {}},
+            "exact": None}
 
 
 def write(path: Path, data: dict, overwrite: bool = True) -> None:
@@ -181,47 +197,104 @@ def write(path: Path, data: dict, overwrite: bool = True) -> None:
 def read(name: str) -> SavedState:
     path = path_for(name)
     if not path.exists():
-        raise StateError(f"no saved state {name!r} ({path})")
+        raise StateError(f"no saved sequence {name!r} ({path})")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise StateError(f"cannot read {path}: {e}") from e
-    if not isinstance(data, dict) or data.get("ostinato_state") != FORMAT:
-        raise StateError(f"{path} is not an ostinato state file (format {FORMAT})")
-    s = SavedState(path, data)
-    for t in data.get("tracks", []):
-        if t.get("sequence"):
-            seq = s.sequences[t["track"]] = seq_from_dict(t["sequence"])
-            try:  # (how it was counted; older states do not say)
-                seq.meter = MT.parse(t["meter"]) if t.get("meter") else None
-            except ValueError:
-                pass
-    return s
+    if not isinstance(data, dict) or data.get("ostinato_state") not in (1, FORMAT):
+        raise StateError(f"{path} is not an Ostinato sequence file")
+    from .project import Project
+
+    try:
+        if data["ostinato_state"] == FORMAT:
+            project = Project.from_dict(data["sequence"])
+        else:
+            project, sigs = _from_format1(data)
+            project.signatures = sigs
+        if project.signatures is None:  # (kept beside the sequence by the first files of this format)
+            project.signatures = {int(t): str(v) for t, v in (data.get("signatures") or {}).items()}
+        if project.grooves is None:
+            project.grooves = data.get("groove")
+    except (KeyError, TypeError, ValueError) as e:
+        raise StateError(f"{path}: the sequence cannot be read ({e})") from e
+    return SavedState(path, data, project)
+
+
+def _from_format1(data: dict):
+    """A format 1 file (a device's state): the sequence it holds. Its sound names, its mix as the device showed it
+    (-4.0dB, L20); the virtual device's own data where it was saved from that."""
+    from .model import old_level_db
+    from .project import DRUMS, NTRK, Project, clamp_db, empty_seq
+
+    p = Project.legacy()
+    p.tempo = float(data.get("tempo") or 120.0)
+    sigs = {}
+    vproj = (data.get("backend") or {}).get("project") if (data.get("device") or {}).get("backend") == "virtual_gm" else None
+    for x in data.get("tracks") or []:
+        n = int(x["track"])
+        if not 1 <= n <= NTRK:
+            continue
+        t = p.track(n)
+        t.kind = "drums" if x.get("kind") == "drums" or n == DRUMS and x.get("kind") is None else "melodic"
+        t.seq = seq_from_dict(x["sequence"]) if x.get("sequence") else empty_seq(t.kind == "drums")
+        t.seq.meter = None
+        t.sound = x.get("instrument") or None
+        lv = str(x.get("level") or "")
+        m = re.fullmatch(r"\s*([+-]?\d+(?:\.\d+)?)\s*dB\s*", lv, re.I)
+        if m:
+            t.level_db = clamp_db(float(m.group(1)))
+        elif lv.strip().upper() == "OFF":
+            t.level_db = None
+        pn = str(x.get("pan") or "C").strip().upper()
+        m = re.fullmatch(r"([LR])\s*(\d+)", pn)
+        t.pan = (-1 if m.group(1) == "L" else 1) * min(100, int(m.group(2))) if m else 0
+        t.muted = bool(x.get("muted"))
+        if vproj:  # (the virtual device's own numbers: exact)
+            v = vproj["tracks"][n - 1]
+            t.level_db, t.pan, t.muted = old_level_db(v["level"]), int(v["pan"]), bool(v["muted"])
+        if x.get("signature"):
+            sigs[n] = str(x["signature"])
+    return p, sigs
 
 
 def list_states() -> list[dict]:
+    """The current project's sequences, in its order (format 1 files too)."""
+    from . import projects as PJ
+
     out = []
     d = states_dir()
-    for p in sorted(d.glob("*.json")) if d.exists() else []:
+    for p in [d / f"{n}.json" for n in PJ.sequences()]:
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(data, dict) or data.get("ostinato_state") != FORMAT:
+        if not isinstance(data, dict) or data.get("ostinato_state") not in (1, FORMAT):
             continue
+        made = data.get("made_with") or data.get("device") or {}
+        if data["ostinato_state"] == FORMAT:
+            tracks = [f"{t['track']}: {t.get('sound') or t.get('kind')}" for t in (data.get("sequence") or {}).get("tracks", [])]
+        else:
+            tracks = [f"{t['track']}: {t.get('instrument') or t['kind']}" for t in data.get("tracks", [])]
         out.append({"name": p.stem, "saved_at": data.get("saved_at"), "note": data.get("note") or "",
-                    "device": (data.get("device") or {}).get("title"),
-                    "firmware": (data.get("device") or {}).get("firmware"),
-                    "exact": bool(data.get("exact")), "size": p.stat().st_size,
-                    "tracks": [f"{t['track']}: {t.get('instrument') or t['kind']}" for t in data.get("tracks", [])]})
-    return sorted(out, key=lambda x: x.get("saved_at") or "", reverse=True)
+                    "device": made.get("title"), "firmware": made.get("firmware"), "backend": made.get("backend"),
+                    "exact": bool(data.get("exact")), "size": p.stat().st_size, "tracks": tracks})
+    return out
 
 
 def delete(name: str) -> Path:
+    """A sequence of the current project (not its current one), or a file."""
+    from . import projects as PJ
+
     path = path_for(name)
     if not path.exists():
-        raise StateError(f"no saved state {name!r}")
+        raise StateError(f"no saved sequence {name!r}")
+    inside = path.parent == states_dir()
+    if inside and path.stem == PJ.current_sequence():
+        raise StateError(f"{path.stem!r} is the current sequence: open another one first")
     path.unlink()
+    if inside:
+        PJ.forget_sequence(path.stem)
     return path
 
 

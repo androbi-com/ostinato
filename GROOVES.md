@@ -22,9 +22,11 @@ Two ways of describing the same thing appear in the literature:
   Jazz and West African research mostly works this way, and some authors argue it describes the music better:
   the uneven subdivision *is* the metre, not a deviation from it ([Polak 2010](#ref-polak2010)).
 
-Ostinato stores a groove the first way: per step, an offset in 1/64 of a step (about 1.6 %), repeated over the
-pattern. It writes it into each step's own timing offset, which is what the FM-1 calls a step's *nudge* (also in
-1/64 of a step), so every device plays the same groove. Both kinds of finding convert to it:
+Ostinato stores a groove the first way: per step, an offset as an exact fraction of a step, repeated over the
+pattern. The presets keep the figures of their studies exactly. The groove is written into each step's own timing
+offset on the device, as finely as that device plays it: the virtual device exactly, the FM-1 rounded to its
+*nudges* of 1/64 of a step (about 1.6 %). The /64 figures below are those FM-1 values. Both kinds of finding
+convert to it:
 
 - a **swing ratio r** puts the off-beat at r / (1 + r) of the pair, so it moves by **(2r / (1 + r) − 1)** of a step;
 - **proportions** A : B : C … give onsets 0, A, A + B, …; their distance from the even positions, divided by the
@@ -141,8 +143,9 @@ this in early timing studies.
 Philharmonic above all, play the three beats **short–long–medium, about 1 : 1.4 : 1.3**. The orchestras from
 elsewhere play them nearly even. The style is regional, not a general property of waltzes.
 
-**Preset "Viennese waltz"** (1/4 steps): `0, −11, −3` /64: the second beat early by about 17 % of a beat, the third by
-5 %. On 1/8 steps the lag is sampled between the beats: `0, −12, −22, −14, −6, −4`.
+**Preset "Viennese waltz"** (1/4 steps): the proportions 1 : 1.4 : 1.3 exactly, the second beat early by 7/37 of a
+beat (18.9 %), the third by 2/37 (5.4 %); on the FM-1 `0, −12, −3` /64. On 1/8 steps the lag is sampled between the
+beats: `0, −12, −24, −16, −7, −3` /64.
 
 ## Jembe music from Mali: uneven beats as metre
 
@@ -247,24 +250,24 @@ stored as a fixed pattern rather than as humanising noise.
 
 ## The presets at a glance
 
-| Preset | Steps | Values (1/64 of a step) | Measured in |
+| Preset | Steps | Values (on the FM-1, 1/64 of a step; Ostinato keeps them exactly) | Measured in |
 |---|---|---|---|
 | Samba | 1/16 | 0, 0, −8, −6 | 106 samba recordings ([Naveda et al. 2011](#ref-naveda2011)) |
 | Samba: low / mid / high band, one track's groove (per-track grooves) | 1/16 | 0, 0, −7, −7 / 0, 0, −8, −5 / 0, 0, −8, −7 | the same, per frequency band ([Naveda et al. 2011](#ref-naveda2011)) |
 | Jazz swing (medium tempo) | 1/8 | 0, +21 | pianist, 130–140 BPM ([Datseris et al. 2019](#ref-datseris2019)) |
-| Jazz swing (fast tempo) | 1/8 | 0, +16 | pianist, 160–190 BPM ([Datseris et al. 2019](#ref-datseris2019)) |
+| Jazz swing (fast tempo) | 1/8 (or 1/16) | 0, +16 | pianist, 160–190 BPM ([Datseris et al. 2019](#ref-datseris2019)) |
 | Breakbeat sixteenth swing | 1/16 | 0, +6 | 30 drum breaks ([Frane 2017](#ref-frane2017)) |
 | Breakbeat sixteenth swing with delayed 2 | 1/16 | a bar: 0, +6 repeated, beat 2 (5th sixteenth) +2 | 30 drum breaks ([Frane 2017](#ref-frane2017)) |
 | Son/salsa bass (2:3 clave, HCD band), one track's groove (per-track grooves) | 1/16 | two bars: −5, −16, −14, +4, −8 at the 5th, 13th, 21st, 23rd, 29th sixteenth | HCD band vs bell ([Poole 2021](#ref-poole2021)) |
 | Son/salsa piano (2:3 clave, HCD band), one track's groove (per-track grooves) | 1/16 | two bars: −30, −17, −19, −9, +13, −5, +20, −19, +3 at the 1st, 5th, 9th, 13th, 15th, 21st, 23rd, 29th, 31st | HCD band vs bell ([Poole 2021](#ref-poole2021)) |
-| Viennese waltz | 1/4 (or 1/8) | 0, −11, −3 | 34 *Blue Danube* recordings ([Yang 2022](#ref-yang2022)) |
+| Viennese waltz | 1/4 (or 1/8) | 0, −12, −3 | 34 *Blue Danube* recordings ([Yang 2022](#ref-yang2022)) |
 | Jembe: Manjanin | 8T | 0, −12, −13 | jembe ensembles, Bamako ([Polak 2010](#ref-polak2010)) |
 | Jembe: Woloso | 1/8 | 0, +10 | jembe ensembles, Bamako ([Polak 2010](#ref-polak2010)) |
 
 **Finer grids.** A preset also goes onto a grid two, four or eight times finer: its lag is sampled at the extra
 steps. It never goes onto a grid of the other kind (triplet feels onto binary steps, or the reverse), and never onto
-a step length that would need more than half a step. Every value is rounded to 1/64 of a step: about 2 ms for a
-sixteenth at 120 BPM.
+a step length that would need more than half a step. The values stay exact; the FM-1 rounds them to 1/64 of a step,
+about 2 ms for a sixteenth at 120 BPM.
 
 **Swing control and your own presets.** The Groove tab also has a **Swing** slider, a drum machine's swing: every
 second step of the groove late by the same amount, the others on time. It works on a *pure swing* (straight is one:

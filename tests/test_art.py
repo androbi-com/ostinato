@@ -134,3 +134,26 @@ def test_on_the_simulated_fm1(sloop):
         s.engine.run_once(4, "art_mutate")
     s.engine.run_once(4, "art_spice", {"amount": 1.0})
     assert s.read(4).events != [] and before.kind == "melodic"
+
+
+def test_options_before_a_run_and_plans(cfgdir):
+    def plan(name, seq, override=None, track=1):
+        cls = G.get(name)
+        ctx = G.GenContext(track, seq.copy(), KEY, {track: KEY}, random.Random(0))
+        return cls(cls.load_config(override).values).plan(ctx)["text"]
+
+    assert G.get("art_mutate").asks == ("probability", "random", "polyphony", "density")
+    assert G.get("art_spice").asks == G.get("art_dice").asks == ("amount",)
+    assert plan("art_mutate", pattern(16)) == ("a segment of 8 of 16 steps of the pattern: 40% of its notes change; "
+                                               "10% of the changed notes get a third or fifth on top; the pattern's "
+                                               "own density; a new spice pattern")
+    assert plan("art_mutate", pattern(32), {"density": 0.5, "polyphony": 0}).startswith(
+        "a segment of 8 of 16 steps in phrase B: 40% of its notes change; notes added or removed towards 50%")
+    assert "in phrase B or C" in plan("art_mutate", pattern(64))
+    assert plan("art_spice", pattern(16), {"amount": 0}) == "amount 0: the pattern as it was before spice"
+    assert plan("art_spice", pattern(16)).startswith("spice 0.40 on the pattern before spice: about 3 new gate")
+    assert plan("art_dice", pattern(16)) == "a new spice pattern at 0.40 (art_spice's amount); the notes stay"
+    run("art_spice", pattern(16), 0, override={"amount": 0.7})
+    assert plan("art_dice", pattern(16)) == "a new spice pattern at 0.70 (the track's last amount); the notes stay"
+    assert plan("art_dice", pattern(16), {"amount": 0.2}) == "a new spice pattern at 0.20; the notes stay"
+    assert plan("art_spice", Sequence("melodic", Fraction(4), [], None)) == "the track has no notes to spice"

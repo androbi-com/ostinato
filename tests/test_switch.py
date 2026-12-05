@@ -76,7 +76,7 @@ def test_without_a_device(manager):
                      ("ostinato_write_notes", {"track": 1, "notes": [{"note": "C4", "start": 1}]})):
         assert "ostinato_use_virtual_device" in call(m, name, **kw)
     assert "ostinato_use_virtual_device" in call(m, "ostinato_status")
-    assert "No saved states" in call(m, "ostinato_list_states")
+    assert "Sequences of the project" in call(m, "ostinato_list_states")
 
 
 def test_use_write_close(manager):
@@ -114,7 +114,7 @@ def test_a_device_is_plugged_in(manager):
     assert m.session.version > 0 and any("Virtual device" in e.text for e in m.session.events_since(0))
     assert session.engine._closed.is_set()
     assert wait_for(lambda: m.session.not_ready() is None)
-    assert "drums" in call(m, "ostinato_show_track", track=4)
+    assert "melodic" in call(m, "ostinato_show_track", track=1)  # (the sequence went along: one track)
 
 
 def test_from_a_device_to_the_virtual_one(manager):

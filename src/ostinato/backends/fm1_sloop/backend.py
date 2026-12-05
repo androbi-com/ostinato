@@ -7,7 +7,8 @@ Everything here is about getting things out of the device and into it: the edito
   velocity (0: the device's default), accent / slide, per-note level and ratchet;
 - a REST step that keeps its notes is a muted event of one step;
 - a drum step is one event whose notes are the lanes' GM voices, with each hit's level and ratchet;
-- the step's nudge is the event's timing offset; its fill condition and parameter locks ride along in `extras`
+- the step's nudge is the event's timing offset; its fill condition and parameter locks ride along in `extras`,
+  under this backend's name ("fm1_sloop": shown, never written: the device keeps them itself)
   (they live outside the steps on the device: writing notes never touches them).
 """
 from __future__ import annotations
@@ -171,12 +172,13 @@ class _Reader(_Parts):
                 locks.setdefault(lk.step, []).append(f"{d.label if d else lk.param}={P.fmt_value(d, lk.value)}")
             events: list[Event] = []
             for i in range(L):
-                extras: dict[str, Any] = {"step": i + 1}
+                own: dict[str, Any] = {}
                 fc = st.fill_of(t, i)
                 if fc:
-                    extras["fill"] = P.FILL_NAMES[fc]
+                    own["fill"] = P.FILL_NAMES[fc]
                 if i in locks:
-                    extras["locks"] = locks[i]
+                    own["locks"] = locks[i]
+                extras = {SloopBackend.name: own} if own else {}
                 offset = Fraction(tr.micro[i], 64) * q if tr.micro and i < len(tr.micro) and tr.micro[i] else Fraction(0)
                 if tr.drum_steps is not None:
                     d = tr.drum_steps[i] if i < len(tr.drum_steps) else None
@@ -211,7 +213,8 @@ class _Writer(_Parts):
         drum = st.is_drum(t)
         return WriteLimits(grids=grids, max_steps=st.info.nstep, max_notes=16 if drum else 4, velocity=not drum,
                            levels=True, ratchet=True, accent=not drum, slide=not drum, muted=not drum,
-                           offset=bool(st.info and st.info.proto >= 7),  # (the steps' nudges, 1/64 of a step)
+                           offset=bool(st.info and st.info.proto >= 7),  # (the steps' nudges: 1/64 of a step,
+                           offset_unit=Fraction(1, 64), offset_max=Fraction(1, 2),  # -32..31)
                            drum_voices={gm: name for gm, name in P.DRUM_LANES} if drum else None)
 
     def write(self, track: int, seq: Sequence, label: str = "") -> WriteReport:
@@ -587,7 +590,12 @@ class SloopBackend(Backend):
 The FM-1 runs the SLOOP firmware: tracks 1-3 are synth parts, track 4 is the drums (16 lanes); every pattern is up to
 64 steps on a grid (DIV: 1/16 by default; 1/8 gives 8 bars of 4/4 in 64 steps), a step holds up to 4 notes started
 together. Writes go to the device's RAM (save the project on the FM-1 to keep them). The firmware pushes edits made
-on the device for the selected track only: ostinato_refresh re-reads another track."""
+on the device for the selected track only: ostinato_refresh re-reads another track.
+Its timing offsets are its steps' nudges: 1/64 of a step, -32..31 (a groove is rounded to them). A track's level is
+0..127 in half dB (0 dB at 112); the drum track's level has no dB scale: give a percentage or a number. Its tempo is
+whole BPM, 40..240. Changing a sound sets the sound, its sends and arp. Starting and stopping it needs protocol 12;
+its own exact copy of the project (ostinato_save_state exact=true), SLOOP 2.3 or later. A step's fill condition and
+parameter locks are shown as its own data; the device keeps them (Ostinato does not change them)."""
 
     def __init__(self):
         self.dev = None
@@ -634,12 +642,12 @@ on the device for the selected track only: ostinato_refresh re-reads another tra
         return SimFM1
 
     def start(self, port_hint: str | None, transport_factory: Callable[[], Transport] | None = None) -> None:
-        from ...config import env_flag
+        from ... import settings as S
         from .device import SloopDevice
         from .state import DeviceState
 
         self.dev = SloopDevice(DeviceState(), port_hint=port_hint, transport_factory=transport_factory,
-                               select_for_desc=env_flag("SLOOP_SELECT_FOR_DESC", True))
+                               select_for_desc=S.get("sloop_select_for_desc"))
         self.controls.attach()
 
         def boot():

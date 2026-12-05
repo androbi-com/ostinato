@@ -3,14 +3,15 @@ the tracks), returns (GenResult: the new Sequence), and how its setup is loaded 
 the user's JSON in <setup folder>/generators/<name>.json).
 
 Adding an algorithm: a module in ostinato/generative/ with a Generator subclass decorated @register, and its defaults in
-ostinato/generative/defaults/<name>.json (also the schema); optionally `check` to clamp values the JSON types cannot.
+ostinato/generative/defaults/<name>.json (also the schema); optionally `check` to clamp values the JSON types cannot,
+and `asks`: the few settings the Tracks view asks for before each run (the rest stay in the Settings tab).
 """
 from __future__ import annotations
 
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Mapping
 
 from ..model import Key, Sequence
 from ..music import scales as SC
@@ -33,6 +34,12 @@ class GenContext:
     keys: dict[int, Key] = field(default_factory=dict)  # every track's key (to borrow a scale)
     rng: random.Random = field(default_factory=random.Random)
     intensity: int = 1  # how hard the user asked (1 = one ordinary run; a longer knob turn gives more)
+    max_notes: int = 16  # notes the track can start together (the device's limit)
+    max_steps: int | None = None  # steps a pattern can have (the device's limit; None: any number)
+    tracks: Mapping[int, Sequence] = field(default_factory=dict)  # the other tracks' patterns (copies, read when asked)
+    # the track before the first of this series of runs of the algorithm (a series ends when the track changes
+    # otherwise: an edit, another algorithm; an undo stays in it): to vary the original, not the last variation
+    origin: Sequence | None = None
 
 
 @dataclass
@@ -50,12 +57,68 @@ class Generator(Setup):
     kinds: ClassVar[tuple[str, ...]] = ("melodic", "chords")  # the sequence kinds it works on
     initializes: ClassVar[bool] = False  # it makes a new pattern rather than varying the one there is
     order: ClassVar[int] = 100  # where lists show it (the first that fits a track is the UI's default)
+    asks: ClassVar[tuple[str, ...]] = ()  # the settings (paths) to choose before a run in the Tracks view: its dialog
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
 
     def apply(self, ctx: GenContext) -> GenResult:
         raise NotImplementedError
+
+    def plan(self, ctx: GenContext) -> dict | None:
+        """Before a run, for the options form: {"text": what a run would do, "fits": whether the pattern suits it,
+        "lengths": [{"steps", "text"}] the pattern lengths that would}, or {"error": why it cannot run}; None: nothing
+        to say. The sequence is not changed."""
+        return None
+
+
+def table_choice(cfg: dict, key: str, table: str, custom: str = "custom") -> tuple[str, str]:
+    """A setting that names an entry of a table, or "custom" for the text the user writes in the setting `custom`
+    (the form shows that one only then: _ui "show_if"). -> (the name, the text). A name not in the table is taken
+    as the text itself (e.g. written out in a call's options)."""
+    name = cfg[key]
+    if name == "custom":
+        return "custom", cfg[custom]
+    return name, cfg[table].get(name, name)
+
+
+def pattern_size(steps: int, step, meter) -> str:
+    """"48 steps (6 bars of 4/4)"; not whole bars: in beats."""
+    beats = steps * step
+    bars = beats / meter.bar
+    if bars.denominator == 1:
+        return f"{steps} steps ({bars} bar{'s' if bars != 1 else ''} of {meter})"
+    if beats.denominator == 1:
+        return f"{steps} steps ({beats} beat{'s' if beats != 1 else ''})"
+    return f"{steps} steps"
+
+
+def fit_lengths(steps: int, cycle: int, step, meter, max_steps: int | None, repeat: bool = True,
+                others: dict[int, str] | None = None, most: int = 4) -> dict:
+    """For a plan: does a pattern of `steps` hold a whole number of passes of `cycle` steps (with repeat; else exactly
+    one)? -> {"fits", "text" (about the pattern), "lengths": [{"steps", "text"}]: the nearest lengths below and above
+    that would (whole passes), and `others` (steps -> what they give, e.g. "quarter notes": lengths that suit another
+    way) after them, at most `most`, within the device's limit}."""
+    limit = max_steps or 10 ** 6
+    cycle = max(1, cycle)
+    others = {k: v for k, v in (others or {}).items() if 1 <= k <= limit}
+    fits = steps % cycle == 0 if repeat else steps == cycle
+    passes_at = sorted(k for k in ({cycle * j for j in range(1, limit // cycle + 1)} if repeat else {cycle})
+                       if k <= limit)
+    near = sorted(set(passes_at) | set(others))
+    pick = [k for k in near if k < steps][-1:] + [k for k in near if k > steps][:1]
+    pick += sorted((k for k in others if k != steps and k not in pick), key=lambda k: abs(k - steps))
+    pick = sorted(pick[:most])
+    passes = steps // cycle
+    if fits:
+        text = f"the pattern ({steps} steps) holds it " + (f"{passes} times" if passes > 1 else "once")
+    else:
+        text = f"the pattern has {steps} steps: " + ("it ends in the middle of a pass" if steps > cycle
+                                                     else "too short for one pass")
+    if cycle > limit:
+        text += f" (one pass is longer than this device's {limit} steps)"
+    return {"fits": fits, "text": text, "lengths": [
+        {"steps": k, "text": pattern_size(k, step, meter) + (f": {others[k]}" if k in others else "")} for k in pick]}
 
 
 def names() -> list[str]:

@@ -1,26 +1,29 @@
 """The virtual device as a backend (ostinato.backends.base.Backend): its capabilities, over the link to its process.
 
-The device's memory is in that process; here is a mirror of it, kept by the replies to our own requests (nobody else
-changes it). Tracks 1-3 are melodic, track 4 the drums; a pattern has up to 64 steps of the same step lengths as
-SLOOP's, a step up to 4 notes (16 drum hits): what is made here fits an FM-1.
+A player of Ostinato's sequence: the session writes the sequence to it over the live link (the patterns with the
+grooves applied, the sounds, the mix, the tempo), and it plays them. It keeps nothing of its own (no file, nothing to
+read back): it starts empty and is given the sequence when it connects. Here is a mirror of what it was given, kept by
+the replies to our own requests. It takes any number of tracks (flexible_tracks: the session gives it their kinds,
+set_track_kinds), each on a channel of an output port (player.routes); its limits are Ostinato's own
+(model.ostinato_limits: model.MAX_STEPS steps, the step lengths model.GRIDS).
 """
 from __future__ import annotations
 
-import copy
 import difflib
 import logging
-import math
 import re
 import threading
-from fractions import Fraction
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
 from ...config import backend_dir
 from ...midi import Transport
-from ...model import (DeviceEvent, Event, Grid, MixValue, Sequence, TrackInfo, WriteLimits, WriteReport)
+from ...model import DeviceEvent, MixValue, Sequence, TrackInfo, WriteLimits, WriteReport, ostinato_limits
+from ...music import fit as FIT
 from ...setup import Setup
-from ...states import same_notes, seq_from_dict, seq_to_dict
+from ...states import seq_from_dict, seq_to_dict
 from ..base import Backend
 from ...music import scales as SC
 from . import drummaps as DM
@@ -29,9 +32,6 @@ from .link import PlayerGone, PlayerLink
 
 log = logging.getLogger("ostinato.virtual")
 
-NTRK, DRUMS, MAX_STEPS = 4, 4, 64  # (the drum track, 1-based)
-GRIDS = {"1/4": Fraction(1), "1/8": Fraction(1, 2), "1/16": Fraction(1, 4), "1/32": Fraction(1, 8),
-         "8T": Fraction(1, 3), "16T": Fraction(1, 6), "1/2": Fraction(2), "1BAR": Fraction(4), "2BAR": Fraction(8)}
 NOT_OPEN = "No device connected. Plug one in by USB, or use the virtual device (ostinato_use_virtual_device)."
 
 
@@ -47,10 +47,10 @@ class DeviceSetup(Setup):
             if cfg[k] not in ok:
                 notes.append(f"{k}: one of {', '.join(ok)}; using {ok[0]}")
                 cfg[k] = ok[0]
-        for k, v in cfg["channels"].items():
-            if not isinstance(v, int) or not 1 <= v <= 16:
-                notes.append(f"channels.{k}: a channel is 1-16; using {cls.defaults()['channels'][k]}")
-                cfg["channels"][k] = cls.defaults()["channels"][k]
+        if not isinstance(cfg["drum_channel"], int) or not 1 <= cfg["drum_channel"] <= 16:
+            notes.append("drum_channel: a channel is 1-16; using 10")
+            cfg["drum_channel"] = 10
+        cfg["more_outputs"] = [x.strip() for x in cfg["more_outputs"] if isinstance(x, str) and x.strip()]
         keys = DM.check(cfg["drum_keys"], notes)
         cfg["drum_keys"] = DM.as_setting(keys)
         cfg["drum_preset"] = DM.which(keys, cfg["drum_preset"])  # (the preset they come from: its labels, pads)
@@ -72,7 +72,8 @@ class DeviceSetup(Setup):
 
     @classmethod
     def _migrate(cls) -> None:
-        """An older drum map (voice -> note) in the user's file becomes the drum keys (note -> voice)."""
+        """An older drum map (voice -> note) in the user's file becomes the drum keys (note -> voice); the channels of
+        the four tracks of before, the drum channel (track 4's)."""
         import json
 
         path = cls.user_path()
@@ -80,6 +81,17 @@ class DeviceSetup(Setup):
             d = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
+        if isinstance(d, dict) and isinstance(d.get("channels"), dict):
+            ch = d.pop("channels").get("track_4")
+            d.pop("_channels", None)
+            if "drum_channel" not in d and isinstance(ch, int):
+                d["drum_channel"] = ch
+            if "drum_map" not in d:
+                try:
+                    path.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+                except OSError as e:
+                    log.warning("%s: %s", path, e)
+                return
         if not isinstance(d, dict) or "drum_map" not in d:
             return
         old = d.pop("drum_map")
@@ -109,6 +121,7 @@ class DeviceSetup(Setup):
             ports, ins = [], []
         choices = d["schema"]["_ui"]["choices"]
         choices["output"] = list(dict.fromkeys(["auto", "none", *ports, d["values"]["output"]]))
+        choices["more_outputs"] = list(dict.fromkeys([*ports, *d["values"]["more_outputs"]]))
         choices["clock_input"] = list(dict.fromkeys(["", *ins, d["values"]["clock_input"]]))
         ui = d["schema"]["_ui"]
         ui["presets"] = {"drum_keys": {name: {"keys": DM.as_setting(p["keys"]),
@@ -166,22 +179,14 @@ def drum_map(preset: str | None = None, assign: dict | None = None) -> str:
 
 def player_config(c: dict) -> dict:
     """The settings, as the player takes them."""
-    return {"output": c["output"], "sound": c["sound"],
-            "channels": [c["channels"][f"track_{t}"] - 1 for t in range(1, NTRK + 1)], "mix_cc": c["mix_cc"],
+    return {"output": c["output"], "outputs": list(c["more_outputs"]), "sound": c["sound"],
+            "drum_channel": c["drum_channel"] - 1, "mix_cc": c["mix_cc"],
             "drum_map": DM.to_player({int(n): v for n, v in c["drum_keys"].items()}),
             "clock": c["clock"], "clock_input": c["clock_input"], "latency_ms": c["latency_ms"]}
 
 
 def _norm(s: str) -> str:
     return re.sub(r"[\s_\-/.()]", "", s.upper())
-
-
-def _changed(a: Sequence, b: Sequence) -> int:
-    """How many events differ."""
-    key = lambda e: (e.start, e.length, tuple((n.pitch, n.velocity, n.level, n.ratchet) for n in e.notes), e.accent,
-                     e.slide, e.muted, e.offset)
-    x, y = {key(e) for e in a.events}, {key(e) for e in b.events}
-    return len({k[0] for k in x ^ y})
 
 
 class _Device:
@@ -194,6 +199,7 @@ class _Device:
         self.listeners: list[Callable[[DeviceEvent], None]] = []
         self.wanted = False
         self._seqs: dict[int, Sequence] = {}
+        self.cue: dict | None = None  # a sequence switch on its way: {"at" (beat), "in_s", "since"}
 
     def emit(self, ev: DeviceEvent) -> None:
         for fn in list(self.listeners):
@@ -207,8 +213,7 @@ class _Device:
                 self.sync_output()
                 return
             conf = DeviceSetup.load_config().values
-            link = PlayerLink(backend_dir("virtual_gm") / "project.json", conf["output"],
-                              self._on_event, lambda: self._on_end(link))
+            link = PlayerLink(None, conf["output"], self._on_event, lambda: self._on_end(link))  # (no memory)
             try:
                 link.request("state", timeout=30)
                 st = link.request("config", **player_config(conf))
@@ -219,6 +224,7 @@ class _Device:
             self._take(st)
         if st.get("warning"):
             self.emit(DeviceEvent("connection", None, st["warning"]))
+        self.emit(DeviceEvent("connection", None, "ready"))  # (empty: the session gives it Ostinato's sequence)
 
     def close(self) -> None:
         with self.lock:
@@ -233,6 +239,12 @@ class _Device:
                 if self.state is not None:
                     self.state["playing"] = bool(d.get("playing"))
             self.emit(DeviceEvent("transport", None, d.get("text", ""), d))
+            return
+        if d["event"] in ("cued", "switched"):  # (a sequence switch: on its way, done; no lock: a request may wait)
+            self.cue = ({"at": d.get("at"), "in_s": d.get("in_s"), "since": time.monotonic()}
+                        if d["event"] == "cued" else None)
+            if d["event"] == "switched":
+                self.emit(DeviceEvent("switched", None, "the next sequence plays", d))
             return
         if d["event"] == "clock":  # (its tempo)
             with self.lock:
@@ -258,7 +270,7 @@ class _Device:
     # ---- requests
     def _take(self, st: dict) -> None:
         self.state = {k: st.get(k) for k in ("project", "playing", "output", "output_error", "warning", "sound",
-                                              "mix_cc", "channels", "clock")}
+                                              "mix_cc", "routes", "outputs", "clock", "solo")}
         self._seqs.clear()
 
     @property
@@ -283,11 +295,25 @@ class _Device:
         return link.request(cmd, **args)
 
     def track(self, track: int) -> dict:
-        if not 1 <= track <= NTRK:
-            raise ValueError(f"track must be 1..{NTRK}")
         if self.state is None:
             raise ValueError(NOT_OPEN)
+        n = len(self.state["project"]["tracks"])
+        if not 1 <= track <= n:
+            raise ValueError(f"track must be 1..{n}")
         return self.state["project"]["tracks"][track - 1]
+
+    def kinds(self) -> list[str]:
+        return [x["kind"] for x in self.state["project"]["tracks"]] if self.state else []
+
+    def is_drums(self, track: int) -> bool:
+        k = self.kinds()
+        return 1 <= track <= len(k) and k[track - 1] == "drums"
+
+    def set_kinds(self, kinds: list[str]) -> None:
+        with self.lock:
+            if kinds == self.kinds():
+                return
+            self._take(self.rq("tracks", kinds=list(kinds)))
 
     def set_track(self, track: int, **values) -> dict:
         self.track(track)
@@ -308,6 +334,19 @@ class _Device:
             x = self.rq("pattern", track=track - 1, seq=seq_to_dict(seq))["track"]
             self.state["project"]["tracks"][track - 1] = x
             self._seqs.pop(track, None)
+
+    @contextmanager
+    def held(self, at: str, bar: float):
+        """While playing: what is written inside (patterns, sounds, mix, tempo, tracks) is heard from the switch on
+        (at: "pattern" / "bar" / "beat" / "now"); the mirror has it at once. -> yields whether it is held."""
+        held = bool(self.rq("hold")["held"])  # (not under the lock: the player's events come meanwhile)
+        try:
+            yield held
+        finally:
+            if held:
+                r = self.rq("release", at=at, bar=bar)
+                if r.get("at") is not None:
+                    self.cue = {"at": r["at"], "in_s": r.get("in_s"), "since": time.monotonic()}
 
     def set_tempo(self, bpm: float) -> float:
         with self.lock:
@@ -387,7 +426,7 @@ class _Connection(_Part):
                 lines.append(f"Output: {d.state['output_error']}")
             if clock.get("error"):
                 lines.append(f"Clock: {clock['error']}")
-            for t in range(1, NTRK + 1):
+            for t in range(1, len(p["tracks"]) + 1):
                 x, seq = p["tracks"][t - 1], d.seq(t)
                 mix = "level and pan on the instrument" if d.mix_off else                     f"level {_level(x['level']).text}, pan {_pan(x['pan']).text}"
                 lines.append(f"Track {t} ({seq.kind}): {_instrument(x, t, d)}; {seq.grid.steps} steps of {seq.grid.name}, "
@@ -407,10 +446,12 @@ class _Connection(_Part):
 
 
 def _instrument(x: dict, track: int, dev: "_Device | None" = None) -> str:
+    drums = x.get("kind") == "drums"
     if dev is not None and dev.external:
-        chans = (dev.state or {}).get("channels") or [0, 1, 2, 9]  # (the player's, 0-based: not the file again)
-        return f"{'DRUMS ' if track == DRUMS else ''}external, channel {chans[track - 1] + 1}"
-    if track == DRUMS:
+        routes = (dev.state or {}).get("routes") or []  # (the player's, 0-based: not the file again)
+        port, ch = routes[track - 1] if track <= len(routes) else (0, 0)
+        return f"{'DRUMS ' if drums else ''}external, channel {ch + 1}" + (f", output {port + 1}" if port else "")
+    if drums:
         name = next((n for p, n in gm.KITS if p == x["program"]), f"{x['program']}")
         return f"DRUMS kit {name}"
     return gm.SOUNDS[x["program"]][1]
@@ -421,72 +462,23 @@ class _Tracks(_Part):
         d = self.dev
         if d.state is None:
             return []
-        # (the kind from the mirror as it is: no copy of the pattern; the page asks for this list often)
-        return [TrackInfo(t, f"Track {t}", d.track(t)["seq"]["kind"], _instrument(d.track(t), t, d))
-                for t in range(1, NTRK + 1)]
-
-
-class _Reader(_Part):
-    def read(self, track: int, refresh: bool = False) -> Sequence:
-        if refresh and self.dev.connected:
-            with self.dev.lock:
-                self.dev._take(self.dev.rq("state"))
-        return self.dev.seq(track)
+        return [TrackInfo(t, f"Track {t}", d.track(t)["kind"], _instrument(d.track(t), t, d))
+                for t in range(1, len(d.kinds()) + 1)]
 
 
 class _Writer(_Part):
     def limits(self, track: int) -> WriteLimits:
-        drum = track == DRUMS
-        return WriteLimits(grids=dict(GRIDS), max_steps=MAX_STEPS, max_notes=16 if drum else 4, velocity=True,
-                           levels=True, ratchet=True, accent=not drum, slide=not drum, muted=True, offset=True,
-                           drum_voices=dict(gm.DRUMS) if drum else None)
+        drum = self.dev.is_drums(track)
+        return ostinato_limits(drum, dict(gm.DRUMS) if drum else None)  # (Ostinato's own: it plays any sequence)
 
     def write(self, track: int, seq: Sequence, label: str = "") -> WriteReport:
         old = self.dev.seq(track)
-        drum = track == DRUMS
-        if seq.grid is None:
-            raise ValueError("the virtual device needs a step grid (fit the sequence to its limits first)")
-        q, L = seq.grid.step, seq.grid.steps
-        name = next((n for n, b in GRIDS.items() if b == q), None)
-        if name is None:
-            raise ValueError(f"the virtual device has no step length of {q} beats")
-        if not 1 <= L <= MAX_STEPS:
-            raise ValueError(f"a pattern has 1..{MAX_STEPS} steps, not {L}")
-        notes: list[str] = []
-        at: dict[Fraction, Event] = {}
-        for e in copy.deepcopy(seq.events):
-            pos = e.start / q
-            if pos.denominator != 1 or not 0 <= pos < L:
-                notes.append(f"an event at beat {float(e.start) + 1:g} is off the {name} grid or past the end: left out")
-            elif not e.notes:
-                continue
-            elif e.start in at:  # (two events on one step: one step holds one chord)
-                o = at[e.start]
-                o.notes += e.notes
-                o.length = max(o.length, e.length)
-                o.accent, o.slide, o.muted = o.accent or e.accent, o.slide or e.slide, o.muted and e.muted
-            else:
-                at[e.start] = e
-        order = [at[k] for k in sorted(at)]
-        most = 16 if drum else 4
-        for k, e in enumerate(order):
-            by_pitch = {}
-            for n in e.notes:
-                by_pitch.setdefault(n.pitch, n)
-            e.notes = list(by_pitch.values())
-            if len(e.notes) > most:
-                notes.append(f"step {int(e.start / q) + 1}: {len(e.notes)} notes, a step holds {most}: kept the first {most}")
-                e.notes = e.notes[:most]
-            end = order[k + 1].start if k + 1 < len(order) else L * q  # (a note lasts to the next one at most)
-            e.length = q if drum else min(max(q, math.ceil(e.length / q) * q), end - e.start)
-        kind = "drums" if drum else "chords" if any(len(e.notes) > 1 for e in order) else "melodic"
-        new = Sequence(kind, L * q, order, Grid(q, L, name))
-        rep = WriteReport(_changed(old, new), notes, length_changed=L != old.grid.steps,
-                          grid_changed=q != old.grid.step)
+        new, notes = FIT.fit(seq, self.limits(track), self.dev.is_drums(track))
+        rep = WriteReport(FIT.changed(old, new), notes, length_changed=new.grid.steps != old.grid.steps,
+                          grid_changed=new.grid.step != old.grid.step)
         if new != old:
             self.dev.set_seq(track, new)
         return rep
-
 
 
 class _Instruments(_Part):
@@ -500,13 +492,19 @@ class _Sounds(_Part):
         return "the sound is chosen on the external instrument" if self.dev.external else None
 
     def sounds(self, track: int) -> list[tuple[str, str]]:
-        return [("KIT", n) for _, n in gm.KITS] if track == DRUMS else list(gm.SOUNDS)
+        return self.sounds_of_kind("drums" if self.dev.is_drums(track) else "melodic")
+
+    @staticmethod
+    def sounds_of_kind(kind: str) -> list[tuple[str, str]]:
+        return [("KIT", n) for _, n in gm.KITS] if kind == "drums" else list(gm.SOUNDS)
 
     def set_sound(self, track: int, name: str, group: str | None = None) -> str:
         if self.dev.external:
             raise ValueError("the sound is external: it is chosen on the instrument (a DAW's track, an MPC's "
                              "program...), not here; the virtual device's settings switch to General MIDI")
         choices = self.sounds(track)
+        drums = self.dev.is_drums(track)
+        name = re.sub(r"^\s*DRUMS\s+kit\s+", "", name, flags=re.I) if drums else name
         key, g = _norm(name), _norm(group) if group else None
         hits = [i for i, (gr, n) in enumerate(choices)
                 if (g is None or _norm(gr) == g) and key in (_norm(n), _norm(gr + n))]
@@ -516,7 +514,7 @@ class _Sounds(_Part):
             raise ValueError(f"no sound {name!r}" + (f" in {group}" if group else "") + " on this track"
                              + (f"; did you mean: {', '.join(names[c] for c in close)}?" if close else
                                 " (ostinato_instruments lists them)"))
-        program = gm.KITS[hits[0]][0] if track == DRUMS else hits[0]
+        program = gm.KITS[hits[0]][0] if drums else hits[0]
         return _instrument(self.dev.set_track(track, program=program), track)
 
 
@@ -536,6 +534,16 @@ class _Mixer(_Part):
 
     def set_muted(self, track: int, muted: bool) -> bool:
         return bool(self.dev.set_track(track, muted=bool(muted))["muted"])
+
+    def soloed(self) -> set[int]:
+        return set((self.dev.state or {}).get("solo") or [])
+
+    def set_soloed(self, tracks: set[int]) -> set[int]:
+        for t in tracks:
+            self.dev.track(t)
+        with self.dev.lock:
+            self.dev._take(self.dev.rq("solo", tracks=sorted(tracks)))
+        return self.soloed()
 
     def level(self, track: int) -> MixValue:
         return _level(self.dev.track(track)["level"], self.dev.mix_off)
@@ -600,53 +608,6 @@ class _Changes(_Part):
         self.dev.listeners.append(fn)
 
 
-class _States(_Part):
-    parts = ("notes", "sound", "mix", "globals")
-
-    def capture(self) -> dict:
-        with self.dev.lock:
-            self.dev._take(self.dev.rq("state"))
-            return {"format": 1, "project": copy.deepcopy(self.dev.state["project"])}
-
-    def compatible(self, data: dict) -> str | None:
-        if data.get("format") != 1 or len((data.get("project") or {}).get("tracks") or []) != NTRK:
-            return "saved by another version of the virtual device"
-        return None
-
-    def apply(self, data: dict, tracks: list[int], parts: list[str]) -> list[str]:
-        p = data["project"]
-        out = []
-        for t in tracks:
-            x, cur = p["tracks"][t - 1], self.dev.track(t)
-            done = []
-            if "notes" in parts:
-                seq, now = seq_from_dict(x["seq"]), self.dev.seq(t)
-                if not same_notes(seq, now) or seq != now:
-                    self.dev.set_seq(t, seq)
-                    done.append(f"{_changed(now, seq)} step(s)")
-            values = {k: x[k] for k in (("program",) if "sound" in parts else ()) +
-                      (("level", "pan", "muted") if "mix" in parts else ()) if cur[k] != x[k]}
-            if values:
-                self.dev.set_track(t, **values)
-                done += [{"program": "sound"}.get(k, k) for k in values]
-            out.append(f"track {t}: " + (", ".join(done) if done else "already as saved"))
-        if "globals" in parts:
-            done = []
-            if p["tempo"] != self.dev.state["project"]["tempo"]:
-                done.append(f"tempo {self.dev.set_tempo(p['tempo']):g}")
-            out.append("globals: " + (", ".join(done) if done else "already as saved"))
-        return out
-
-    def exact_supported(self) -> bool:
-        return False
-
-    def capture_exact(self) -> bytes:
-        raise NotImplementedError
-
-    def apply_exact(self, blob: bytes) -> None:
-        raise NotImplementedError
-
-
 # ---------------------------------------------------------------------- the backend
 
 class VirtualBackend(Backend):
@@ -656,15 +617,15 @@ class VirtualBackend(Backend):
     virtual = True
     instructions = """\
 The virtual device is in use: no hardware, this computer plays it with General MIDI sounds (or, set to an external
-sound, sends the notes to an instrument of the user's: a DAW, a sampler, a synth). Tracks 1-3 are melodic,
-track 4 is the drums; every pattern is up to 64 steps on a grid (1/16 by default; 1/8 gives 8 bars of 4/4 in 64
-steps), a step holds up to 4 notes started together. Its patterns are kept on this computer."""
+sound, sends the notes to an instrument of the user's: a DAW, a sampler, a synth). It plays Ostinato's sequence
+as it is: any number of tracks (melodic or drums, as Ostinato's sequence has them), every pattern up to 1024 steps on
+a grid (1/16 by default), a step up to 4 notes started together (16 drum hits)."""
+    flexible_tracks = True  # (it takes the sequence's tracks: set_track_kinds)
 
     def __init__(self):
         d = self.dev = _Device()
         self.connection = _Connection(d)
         self.tracks = _Tracks(d)
-        self.reader = _Reader(d)
         self.writer = _Writer(d)
         self.instruments = _Instruments(d)
         self.sounds = _Sounds(d)
@@ -672,7 +633,6 @@ steps), a step holds up to 4 notes started together. Its patterns are kept on th
         self.tempo = self.tempo_control = _Tempo(d)
         self.transport = _Transport(d)
         self.changes = _Changes(d)
-        self.states = _States(d)
 
     def start(self, port_hint: str | None, transport_factory: Callable[[], Transport] | None = None) -> None:
         self.dev.open()
@@ -683,6 +643,26 @@ steps), a step holds up to 4 notes started together. Its patterns are kept on th
     def setups(self) -> list:
         return [DeviceSetup]
 
+    def held(self, at: str, bar: float):
+        """A sequence switch: what is written inside is heard from the switch on (see _Device.held)."""
+        return self.dev.held(at, bar)
+
+    def position(self) -> dict | None:
+        """Where it plays now (see the player's cmd_position), with "at": time.monotonic() of the answer; None:
+        not playing (or not running)."""
+        if not self.dev.connected:
+            return None
+        p = self.dev.rq("position")
+        return {**p, "at": time.monotonic()} if p.get("playing") else None
+
+    def cue(self) -> dict | None:
+        """A sequence switch on its way: {"at": beat, "in_s": seconds from "since"}, else None."""
+        return self.dev.cue
+
+    def set_track_kinds(self, kinds: list[str]) -> None:
+        """Its tracks: as many, and of the kinds, as Ostinato's sequence has (track 1 first)."""
+        self.dev.set_kinds(kinds)
+
     def audition(self, note: int, channel: int, velocity: int = 100) -> str | None:
         """A note to listen to, e.g. from the drum map in the settings."""
         return self.dev.audition(note, channel, velocity)
@@ -691,7 +671,7 @@ steps), a step holds up to 4 notes started together. Its patterns are kept on th
         """With an external sound, the drum track's sounds as the drum map has them: [{pitch (the voice's General
         MIDI note, as the patterns hold it), name, key (the note sent), label (the key's pad or slot name)}], in key
         order. None: no drum map in use (General MIDI sound, or not the drum track)."""
-        if track != DRUMS or not self.dev.external:
+        if not self.dev.is_drums(track) or not self.dev.external:
             return None
         c = DeviceSetup.load_config().values
         labels = DM.presets().get(c["drum_preset"], {}).get("labels", {})

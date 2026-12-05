@@ -6,12 +6,24 @@ from fractions import Fraction as F
 
 import pytest
 
-from conftest import wait_for
+from conftest import LEGACY, four_tracks, wait_for
 from ostinato import states as ST
 from ostinato.backends.virtual_gm import player as PL
 from ostinato.backends.virtual_gm.backend import DeviceSetup, VirtualBackend
 from ostinato.model import Event, Grid, GrooveUse, Note, Sequence
 from ostinato.session import Session
+
+
+def q64(values) -> list[int]:
+    """Groove values (exact fractions of a step) in whole 1/64 of a step, rounded: as an FM-1 plays them."""
+    return [round(v * 64) for v in values]
+
+
+def g64(*ks):
+    """A groove from whole 1/64 of a step."""
+    from ostinato.model import Groove
+
+    return Groove([F(k, 64) for k in ks])
 
 
 def seq(*events, steps=16, step=F(1, 4), kind="melodic"):
@@ -28,7 +40,8 @@ class Rig:
 
     def __init__(self):
         self.now, self.sent = 0.0, []
-        self.s = PL.Sequencer(lambda m: self.sent.append((round(self.now, 3), *m)))
+        self.s = PL.Sequencer(lambda port, m: self.sent.append((round(self.now, 3), *m)))
+        self.s.set_tracks(LEGACY, PL.routes(LEGACY))
 
     def play(self, until, d=1 / 64):
         while self.now < until:
@@ -122,6 +135,105 @@ def test_mute_and_next_beat():
     assert r.s.next_beat(3) == 3
     r.play(4)
     assert not r.sent
+    r.s.muted[0] = False
+    r.s.solo = {1}  # (another track soloed: silent too)
+    assert r.s.next_beat(3) == r.s.pos + 3
+    r.s.solo = {0}
+    assert r.s.next_beat(3) < r.s.pos + 3
+
+
+def test_origin_and_boundary():
+    r = Rig()
+    r.s.set_pattern(0, seq(ev(0, 60), ev(4, 62), steps=8))  # (2 beats)
+    r.s.set_pattern(1, seq(ev(0, 64), steps=24))  # (6 beats: the longest)
+    r.play(1.5)
+    assert r.s.boundary("pattern", 4) == 6 and r.s.boundary("bar", 4) == 4 and r.s.boundary("beat", 4) == 2
+    assert r.s.boundary("now", 4) == r.s.pos
+    r.play(6)
+    r.s.origin = 6.5  # (a switch at 6.5: the patterns start there)
+    r.s.set_pattern(0, seq(ev(0, 72), steps=8))
+    r.sent.clear()
+    r.play(9)
+    assert [b for b, k in r.ons(0)] == [6.516, 8.516]  # (from the switch on: 6.5 and 8.5, in 1/64 pieces)
+    assert r.s.boundary("pattern", 4) == 12.5
+
+
+def test_sequence_switch(rig):
+    p, outs, events = rig
+    pattern(p, 0, seq(*[ev(i, 60) for i in range(0, 16, 2)]))  # (a note every half beat, 4 beats)
+    p.handle("tempo", {"tempo": 240})
+    p.handle("play", {})
+    assert wait_for(lambda: outs and any(m[0] == 0x90 for m in outs[0].sent))
+    assert p.handle("hold", {}) == {"held": True}
+    pattern(p, 0, seq(ev(0, 72)))
+    p.handle("track", {"track": 0, "program": 5})
+    p.handle("track", {"track": 1, "muted": True})  # (a mute: at once)
+    p.handle("tempo", {"tempo": 200})
+    assert p.state()["project"]["tempo"] == 240 and p.seq.muted[1]  # (the tempo at the switch)
+    r = p.handle("release", {"at": "pattern"})
+    assert r["at"] % 4 == 0 and r["at"] > 0
+    assert p.handle("release", {"at": "now"})["at"] == r["at"]  # (on its way: its beat stays)
+    o = outs[0]
+    assert wait_for(lambda: any(e.get("event") == "switched" for e in events))
+    assert p.seq.origin == r["at"] and p.project["tempo"] == 200
+    assert wait_for(lambda: any(m[:2] == [0x90, 72] for m in o.sent))
+    i_prog, i_new = o.sent.index([0xC0, 5]), next(i for i, m in enumerate(o.sent) if m[:2] == [0x90, 72])
+    assert i_prog < i_new and not any(m[:2] == [0x90, 60] for m in o.sent[i_new:])  # (the old pattern: no more)
+    assert p.handle("hold", {}) == {"held": True}
+    pattern(p, 0, seq(ev(0, 74)))
+    p.handle("stop", {})  # (stopped before the switch: the next one at once)
+    assert p.pending is None and p.seq.hits[0][0][2] == 74
+    assert p.handle("hold", {}) == {"held": False}
+
+
+def test_position(rig):
+    p, outs, events = rig
+    assert p.handle("position", {}) == {"playing": False}
+    pattern(p, 0, seq(ev(0, 60)))
+    p.handle("tempo", {"tempo": 240})
+    p.handle("play", {})
+    time.sleep(0.3)
+    pos = p.handle("position", {})
+    assert pos["playing"] and pos["origin"] == 0 and pos["tempo"] == 240 and pos["switch_at"] is None
+    assert 0.8 < pos["beat"] < 3  # (0.3 s at 4 beats a second, and the start)
+    p.handle("hold", {})
+    pattern(p, 0, seq(ev(0, 62)))
+    at = p.handle("release", {"at": "pattern"})["at"]
+    assert p.handle("position", {})["switch_at"] == at  # (the origin from then on)
+    p.handle("stop", {})
+    assert p.handle("position", {}) == {"playing": False}
+
+
+def test_playhead(virtual):
+    s = Session(virtual)
+    assert s.playhead() is None  # (not playing)
+    s.set_playing("play")
+    try:
+        assert wait_for(lambda: s.playhead() is not None)
+        a = s.playhead()
+        time.sleep(0.2)
+        b = s.playhead()
+        assert set(a) == {"beat", "origin", "tempo", "switch_at"} and b["beat"] > a["beat"]
+    finally:
+        s.set_playing("stop")
+    assert wait_for(lambda: s.playhead() is None)
+
+
+def test_solo(virtual):
+    s = Session(virtual)
+    assert s.track_soloed(1) is False
+    s.set_track_muted(2, True)
+    s.set_track_muted(3, True)
+    assert s.set_track_solo(3, True) is True  # (unmuted)
+    assert not s.track_muted(3) and s.track_muted(2) and not s.track_muted(1)  # (the others' mutes stay)
+    assert [s.track_soloed(t) for t in (1, 2, 3, 4)] == [False, False, True, False]
+    assert s.set_track_solo(1, True) and virtual.mixer.soloed() == {1, 3}
+    assert s.set_track_solo(3, False) is False and virtual.mixer.soloed() == {1}
+    s.set_track_solo(1, False)
+    assert virtual.mixer.soloed() == set()
+    with pytest.raises(ValueError):
+        s.set_track_solo(9, True)
+
 
 
 # ---------------------------------------------------------------------- the player
@@ -149,6 +261,7 @@ def rig(tmp_path):
         return outs[-1]
     p = PL.Player(tmp_path / "project.json", "auto", events.append,
                   names=lambda: ["loopMIDI Port 4", "Microsoft GS Wavetable Synth 0"], opener=opener)
+    p.handle("tracks", {"kinds": LEGACY})
     p.start()
     yield p, outs, events
     p.close()
@@ -227,7 +340,7 @@ def test_project_is_kept(rig, tmp_path):
 
 def test_broken_project_file(tmp_path):
     path = tmp_path / "project.json"
-    d = PL.new_project()
+    d = PL.new_project(LEGACY)
     d["tracks"][1]["seq"]["grid"]["steps"] = 999
     d["tracks"][0]["program"] = 5
     path.write_text(json.dumps(d))
@@ -278,6 +391,7 @@ def test_levels():
 def virtual(cfgdir):
     (cfgdir / "virtual_gm").mkdir()
     (cfgdir / "virtual_gm" / "device.json").write_text('{"output": "none"}')
+    four_tracks()
     b = VirtualBackend()
     b.start(None)
     yield b
@@ -309,18 +423,26 @@ def test_backend_basics(virtual, cfgdir):
 def test_write_read_undo(virtual):
     s = Session(virtual)
     rep = s.write(1, seq(ev(0, 60, 64, 67, 71, 74, n=8), ev(4, 62), steps=32), "test")
-    assert rep.changed == 2 and rep.length_changed and "kept the first 4" in rep.notes[0]
+    assert rep.changed == 2 and rep.length_changed and rep.notes == []  # (Ostinato's chords: up to 16 notes)
+    assert len(s.read(1).events[0].notes) == 5
+    big = s.write(3, seq(ev(0, *range(40, 57))), "seventeen")
+    assert "kept the first 16" in big.notes[0] and len(s.read(3).events[0].notes) == 16
+    s.undo(3)
     got = s.read(1, refresh=True)
     assert got.kind == "chords" and got.grid.steps == 32 and got.events[0].length == 1  # (cut at the next note)
     assert s.write(1, got, "same").changed == 0
     s.undo(1)
     assert s.read(1).events == [] and s.read(1).grid.steps == 16
-    with pytest.raises(ValueError, match="64 steps"):
-        s.write(1, seq(steps=65), "too long")
+    from ostinato.model import MAX_STEPS
+
+    assert s.write(1, seq(steps=MAX_STEPS), "the longest").length_changed  # (Ostinato's own limit: the virtual device's)
+    with pytest.raises(ValueError, match=f"{MAX_STEPS} steps"):
+        s.write(1, seq(steps=MAX_STEPS + 1), "too long")
+    s.undo(1)
     s.write(4, seq(ev(0, 36, 42, n=4), kind="drums"), "beat")
     assert s.read(4).kind == "drums" and s.read(4).events[0].length == F(1, 4)
     assert s.clear(4, note_only="HAT")[1] == 1 and s.read(4).events[0].pitches == [36]
-    g = s.engine.run_once(2, "random_initializer")
+    g = s.engine.run_once(2, "chord_progression")
     assert g["written"] and s.read(2).events
 
 
@@ -329,11 +451,11 @@ def test_keys_are_ostinatos(virtual, cfgdir):
     s = Session(virtual)
     assert virtual.keys is None and "keys" not in virtual.capabilities()
     assert (s.key(1).root, s.key(1).scale) == (0, "major") and s.key(4) is None
-    assert "major" in s.engine.run_once(1, "random_initializer")["scale"]
+    assert "major" in s.engine.run_once(1, "chord_progression")["scale"]
     assert all(p % 12 in (0, 2, 4, 5, 7, 9, 11) for e in s.read(1).events for p in e.pitches)
     s.set_key(None, "Bb", "dorian")
     assert (s.key(2).root, s.key(2).scale) == (10, "dorian") and s.follows_shared(2)
-    assert "dorian" in s.engine.run_once(3, "random_initializer")["scale"]
+    assert "dorian" in s.engine.run_once(3, "chord_progression")["scale"]
     s.set_key(3, scale="lydian")  # (its own: the root stays)
     assert (s.key(3).root, s.key(3).scale) == (10, "lydian") and not s.follows_shared(3)
     s.set_key(None, "D")  # (the shared key's root: track 3 keeps its own)
@@ -360,7 +482,9 @@ def test_key_of_older_settings(cfgdir):
     assert not DeviceSetup.load_config().notes
 
 
-def test_states(virtual):
+def test_saved_sequences(virtual):
+    """A saved sequence is Ostinato's sequence in a file: loading it makes it Ostinato's again (notes, sounds,
+    tempo, keys), and the device plays it."""
     s = Session(virtual)
     s.write(1, seq(ev(0, 60, accent=True), ev(3, Note(62, 90, "ghost", 2))), "a")
     s.set_sound(1, "Flute")
@@ -371,43 +495,47 @@ def test_states(virtual):
     s.set_sound(1, "Oboe")
     s.set_tempo(150)
     s.set_key(2, shared=True)
-    s.load_state("sketch")
-    assert "notes differ" in "\n".join(s.compare_state())
-    s.apply_state()
+    assert "notes differ" in "\n".join(s.compare_state("sketch"))
+    out = s.load_state("sketch")
+    assert out[-1] == "playing on the device (linked)"
     assert [x for x in s.compare_state() if not x.endswith("as saved")] == []
     assert s.instrument(1) == "Flute" and s.tempo() == 99 and s.read(1).events[0].accent
-    assert (s.key(2).root, s.key(2).scale) == (4, "phrygian")  # (the keys go with the globals)
+    assert virtual.dev.seq(1).events[0].accent and virtual.dev.state["project"]["tempo"] == 99  # (played)
+    assert (s.key(2).root, s.key(2).scale) == (4, "phrygian")
+    assert s.undo(1) == "load sketch" and s.read(1).events == []  # (the notes before it)
     with pytest.raises(ValueError):
-        s.apply_state(exact=True)
+        s.restore_exact("sketch")
 
 
 def test_a_sketch_goes_to_the_fm1_and_back(virtual, sloop):
-    """A state of one kind of device on another: the notes (fitted), the mix and the tempo."""
+    """A sequence made with one kind of device, loaded while another is connected: it is Ostinato's, and that device
+    plays it (the notes, the mix, the tempo; a sound it does not have is left as it is)."""
     s, (b, sim) = Session(virtual), sloop
     s.write(1, seq(ev(0, 60), ev(4, 62, 65, n=2)), "a")
     s.write(4, seq(ev(0, 36), ev(4, 38), kind="drums"), "b")
+    s.set_sound(1, "Vibraphone")  # (a General MIDI sound: the FM-1 has none of that name)
     s.set_track_level(2, "-20dB")
     s.set_tempo(99)
     s.save_state("from virtual", exact=False)
-    f = Session(b, previous=s)  # (as after a switch)
-    f.load_state("from virtual")
-    with pytest.raises(ST.StateError, match="another kind of device"):
-        f.apply_state(exact=True)
-    out = "\n".join(f.apply_state(backup=False))
-    assert "sound not set" in out  # (no grand piano on it: the rest goes on)
-    assert [e.pitches for e in f.read(1).sounding()] == [[60], [62, 65]]
+    f = Session(b, previous=s)  # (as after a switch: Ostinato's sequence stays)
+    assert f.link == "waits" and "something else" in f.link_why  # (the FM-1 holds its own)
+    with pytest.raises(ST.StateError, match="no exact copy"):
+        f.restore_exact("from virtual")
+    out = "\n".join(f.load_state("from virtual", backup=False))
+    assert "linked" in out and f.link == "on"
+    assert [e.pitches for e in b.reader.read(1).sounding()] == [[60], [62, 65]]  # (on the FM-1)
     assert [e.pitches for e in f.read(4).sounding()] == [[36], [38]]
-    assert f.track_level(2).text == "-20.0dB" and f.tempo() == 99
-    assert f.undo(1) == "state from virtual"
+    assert f.track_level(2).text == "-20.0dB" and f.tempo() == 99 and b.tempo.tempo() == 99
+    assert any("not on the device" in e.text for e in f.log_entries if e.kind == "link")  # (no grand piano there)
+    assert f.undo(1) == "load from virtual"
     f.save_state("from fm1")
-    s.load_state("from fm1")
-    s.apply_state(tracks=[2, 4], parts=["notes"], backup=False)
+    s.load_state("from fm1", backup=False)
     assert [e.pitches for e in s.read(2).sounding()] == [e.pitches for e in f.read(2).sounding()]
 
 
 def test_groove_is_kept_by_ostinato(virtual, cfgdir):
-    """The groove is Ostinato's (grooves.json, per kind of device), not the device's: a new session has it, and
-    knows what is written into the tracks."""
+    """The groove is Ostinato's (in its sequence, project.json), not the device's: a new session has it, and knows
+    what is written into the device's tracks (that device's rendered.json)."""
     from ostinato.session import Session
 
     s = Session(virtual)
@@ -415,7 +543,9 @@ def test_groove_is_kept_by_ostinato(virtual, cfgdir):
         s.write(t, seq(*[ev(i, 60) for i in range(16)]), "sixteenths")
     s.write(4, seq(*[ev(i, 42) for i in range(16)], kind="drums"), "hats")
     s.set_groove_preset("samba")
-    assert "virtual_gm" in json.loads((cfgdir / "grooves.json").read_text())
+    assert json.loads((cfgdir / "project.json").read_text())["grooves"]["groove"]["name"] == "samba"
+    assert json.loads((cfgdir / "virtual_gm" / "rendered.json").read_text())["1"]["name"] == "samba"
+    assert not (cfgdir / "grooves.json").exists()
     t = Session(virtual)
     assert t.groove().name == "samba" and t.groove_tracks() == [1, 2, 3, 4]
     assert all(e.offset == 0 for e in t.read(1).events)
@@ -423,7 +553,7 @@ def test_groove_is_kept_by_ostinato(virtual, cfgdir):
 
 
 def test_groove_goes_to_the_fm1_and_back(virtual, sloop):
-    """A state with a groove, from the virtual device to the FM-1 (its nudges) and back."""
+    """A sequence with a groove, from the virtual device to the FM-1 (its nudges) and back."""
     s, (b, sim) = Session(virtual), sloop
     for t in (1, 2, 3):
         s.write(t, seq(*[ev(i, 60 + t) for i in range(16)]), "sixteenths")
@@ -432,20 +562,17 @@ def test_groove_goes_to_the_fm1_and_back(virtual, sloop):
     s.save_state("samba sketch", exact=False)
     f = Session(b, previous=s)
     assert f.groove_supported()  # (SLOOP's nudges)
-    f.load_state("samba sketch")
-    assert any(x.startswith("groove:") for x in f.compare_state())
-    f.apply_state(backup=False)
+    f.load_state("samba sketch", backup=False)
     assert f.groove().name == "samba" and f.groove_tracks() == [1, 2, 3, 4]
     with b.dev.state.lock:
         micro = list(b.dev.state.tracks[0].micro[:4])
     assert micro == [0, 0, -8, -6]  # (written into the FM-1's nudges)
     assert all(e.offset == 0 for e in f.read(1).events)
-    # and back: the FM-1's state onto the virtual device
+    # and back: the sequence saved with the FM-1, onto the virtual device
     f.save_state("from fm1", exact=False)
     s.set_groove(None)
-    s.load_state("from fm1")
-    s.apply_state(backup=False)
-    assert s.groove().name == "samba" and [round(e.offset * 4 * 64) for e in virtual.reader.read(1).events[:4]] \
+    s.load_state("from fm1", backup=False)
+    assert s.groove().name == "samba" and [round(e.offset * 4 * 64) for e in virtual.dev.seq(1).events[:4]] \
         == [0, 0, -8, -6]
     assert all(e.offset == 0 for e in s.read(1).events)
 
@@ -460,9 +587,8 @@ def test_fm1_nudges_come_over_as_offsets(virtual, sloop):
     f.write(1, n, "nudge")
     assert f.read(1).events[1].offset == F(5, 256)
     f.save_state("nudged", exact=False)
-    s.load_state("nudged")
-    s.apply_state(tracks=[1], parts=["notes"], backup=False)
-    assert s.read(1).events[1].offset == F(5, 256)
+    s.load_state("nudged", backup=False)
+    assert s.read(1).events[1].offset == F(5, 256) and virtual.dev.seq(1).events[1].offset == F(5, 256)
 
 
 def test_the_process_ends(virtual):
@@ -490,26 +616,27 @@ def test_never_started():
 # ---------------------------------------------------------------------- grooves
 
 def test_groove_model():
+    """A groove holds its values exactly, as fractions of a step; old data in 1/res of a step reads as it was."""
     from ostinato.model import Groove
 
     g = Groove.from_percents([0, 10, -10, 0])
-    assert g.values == [0, 6, -6, 0]  # (10% of 64 = 6.4 -> 6)
-    assert g.lag(F(1, 4)) == F(6, 64) / 4 and g.lag(F(1, 4) + 1) == g.lag(F(1, 4))  # (repeats every 4 steps)
-    assert g.lag(F(3, 8)) == 0  # (halfway from +6 to -6)
-    assert g.resample(F(1, 4), 8).values == [0, 6, -6, 0] * 2
-    assert g.resample(F(1, 8), 4).values == [0, 6, 12, 0]  # (on 1/32: the same lag, in 1/64 of the shorter step)
-    assert Groove.from_percents([10, 0], res=8).values == [1, 0] and Groove.from_percents([90, 0]).values == [31, 0]
-    for bad in ([32, 0], [-33, 0], [1.5, 0], [], [0]):  # (one step: no groove)
+    assert g.values == [0, F(1, 10), -F(1, 10), 0]  # (exactly: no 1/64 grid)
+    assert g.lag(F(1, 4)) == F(1, 40) and g.lag(F(1, 4) + 1) == g.lag(F(1, 4))  # (repeats every 4 steps)
+    assert g.lag(F(3, 8)) == 0  # (halfway from +10% to -10%)
+    assert g.resample(F(1, 4), 8).values == [0, F(1, 10), -F(1, 10), 0] * 2
+    assert g.resample(F(1, 8), 4).values == [0, F(1, 10), F(1, 5), 0]  # (on 1/32: the same lag, in the shorter step)
+    assert Groove.from_percents([10.4, 0]).values == [F(13, 125), 0]  # (a decimal stays exact)
+    assert Groove.from_percents([90, 0]).values[0] < F(1, 2)  # (kept within the range)
+    for bad in ([F(1, 2), 0], [F(-33, 64), 0], ["x", 0], [], [0]):  # (one step: no groove)
         with pytest.raises(ValueError):
             Groove(bad)
-    with pytest.raises(ValueError):
-        Groove([0, 0], res=10)
-    assert Groove.from_dict(g.to_dict()) == g
+    assert Groove.from_dict(g.to_dict()) == g and g.to_dict()["values"] == ["0", "1/10", "-1/10", "0"]
+    assert Groove.from_dict({"values": [0, 6], "step": "1/4", "res": 64}).values == [0, F(6, 64)]  # (as kept before)
 
 
 def test_groove_timing_at_120(virtual):
-    """Four sixteenths at 120 BPM, groove 0 / +10% / -10% / 0: 0, 137.5, 237.5, 375 ms (to 1/64 of a step). The
-    session writes the groove into the notes' offsets; the device only plays offsets."""
+    """Four sixteenths at 120 BPM, groove 0 / +10% / -10% / 0: 0, 137.5, 237.5, 375 ms, exactly (the virtual device
+    plays offsets as they are). The session writes the groove into the notes' offsets; the device only plays them."""
     from ostinato.session import Session
 
     s = Session(virtual)
@@ -517,20 +644,20 @@ def test_groove_timing_at_120(virtual):
         s.write(t, seq(*[ev(i, 60) for i in range(4)], steps=4), "sixteenths")
     s.write(4, seq(*[ev(i, 42) for i in range(4)], steps=4, kind="drums"), "hats")
     s.set_groove([0, 10, -10, 0])
-    raw = virtual.reader.read(1)  # (what is on the device)
-    assert [round(e.offset * 4 * 64) for e in raw.events] == [0, 6, -6, 0]
+    raw = virtual.dev.seq(1)  # (what is on the device)
+    assert [e.offset * 4 for e in raw.events] == [0, F(1, 10), -F(1, 10), 0]
     assert all(e.offset == 0 for e in s.read(1).events)  # (what everything above sees)
     ms = [h[0] * 500 for h in PL.compile_hits(raw)]
     for got, want in zip(ms, [0, 137.5, 237.5, 375]):
-        assert abs(got - want) <= 125 / 128
+        assert abs(got - want) < 1e-9
     # a nudge of the notes' own is kept apart from the groove
     own = s.read(2)
     own.events[1].offset = F(1, 64)
     s.write(2, own, "nudge")
     assert s.read(2).events[1].offset == F(1, 64)
-    assert virtual.reader.read(2).events[1].offset == F(1, 64) + F(6, 256)
+    assert virtual.dev.seq(2).events[1].offset == F(1, 64) + F(1, 40)
     s.set_groove(None)
-    assert [e.offset for e in virtual.reader.read(2).events] == [0, F(1, 64), 0, 0]
+    assert [e.offset for e in virtual.dev.seq(2).events] == [0, F(1, 64), 0, 0]
 
 
 def test_groove_on_tracks_of_different_lengths(virtual):
@@ -546,7 +673,7 @@ def test_groove_on_tracks_of_different_lengths(virtual):
     assert why is None and grid.steps == 32 and grid.step == F(1, 4)
     s.set_groove([0, 10, -10, -10])
     assert s.groove_tracks() == [1, 2, 3, 4]
-    assert [round(e.offset * 4 * 64) for e in virtual.reader.read(4).events[:4]] == [0, 6, -6, -6]
+    assert [round(e.offset * 4 * 64) for e in virtual.dev.seq(4).events[:4]] == [0, 6, -6, -6]
     with pytest.raises(ValueError, match="must divide 32"):
         s.set_groove([0] * 64)
     # straight: every step to 0, the length and the tracks stay
@@ -554,7 +681,7 @@ def test_groove_on_tracks_of_different_lengths(virtual):
     s.set_groove_use(False, {2: False})
     g = s.set_groove_straight()
     assert g.values == [0, 0, 0, 0] and g.name == "" and s.groove_tracks() == [1, 3, 4]
-    assert all(e.offset == 0 for e in virtual.reader.read(1).events)
+    assert all(e.offset == 0 for e in virtual.dev.seq(1).events)
     s.set_groove([0, 10, -10, -10])
     s.set_groove_use(True)
     assert any(ok for p, ok, _ in s.groove_presets() if p.name == "samba")
@@ -571,7 +698,7 @@ def test_groove_on_tracks_of_different_lengths(virtual):
 def test_groove_use_rules():
     from ostinato.model import Groove, GrooveUse
 
-    g = Groove([0, 6, -10, -10])
+    g = Groove([0, F(6, 64), F(-10, 64), F(-10, 64)])
     a, b = Grid(F(1, 4), 16, "1/16"), Grid(F(1, 4), 32, "1/16")
     odd, eighths = Grid(F(1, 4), 6, "1/16"), Grid(F(1, 2), 16, "1/8")
     assert g.fits(a) and g.fits(b) and not g.fits(odd) and not g.fits(eighths)
@@ -601,7 +728,7 @@ def test_one_groove_and_its_tracks(virtual):
     with pytest.raises(ValueError, match="must divide"):
         s.set_groove([0, 10, 0])
     before, after = s.set_groove([0, 15, -15, -15])
-    assert before is None and after.values == [0, 10, -10, -10] and after.step == F(1, 4)
+    assert before is None and after.values == [0, F(3, 20), -F(3, 20), -F(3, 20)] and after.step == F(1, 4)
     assert s.groove_use().all and s.groove_tracks() == [1, 2, 3, 4]
     # a length changes: no longer on all tracks; the ones that fit keep it, one by one
     s.set_length(2, steps=6)
@@ -628,13 +755,12 @@ def test_one_groove_and_its_tracks(virtual):
     s.set_groove(None)
     assert s.groove() is None and s.groove_tracks() == []
     s.load_state("swung")
-    s.apply_state()
-    assert s.groove().values == [0, 10, -10, -10] and s.groove_use() == GrooveUse(False, [1, 2, 4])
+    assert s.groove().values == [0, F(3, 20), -F(3, 20), -F(3, 20)] and s.groove_use() == GrooveUse(False, [1, 2, 4])
     with pytest.raises(ValueError):
-        s.set_groove([0, 10], res=10)
+        s.set_groove([0, "late"])
     # straight: no track plays it, the groove is kept; all brings it back
     assert s.set_groove_use(False, {t: False for t in (1, 2, 3, 4)}) == GrooveUse(False, [])
-    assert s.groove_tracks() == [] and s.groove().values == [0, 10, -10, -10]
+    assert s.groove_tracks() == [] and s.groove().values == [0, F(3, 20), -F(3, 20), -F(3, 20)]
     assert s.set_groove_use(True).all and s.groove_tracks() == [1, 2, 3, 4]
     s.set_length(2, steps=7)
     assert s.set_groove(None)[1] is None  # (straight: always)
@@ -643,7 +769,8 @@ def test_one_groove_and_its_tracks(virtual):
 def test_groove_presets():
     from ostinato.music import grooves as GR
 
-    assert GR.fit(GR.BY_NAME["samba"], F(1, 4)).values == [0, 0, -8, -6]
+    assert q64(GR.fit(GR.BY_NAME["samba"], F(1, 4)).values) == [0, 0, -8, -6]
+    assert GR.fit(GR.BY_NAME["samba"], F(1, 4)).values[2:] == [-F(89, 750), -F(73, 750)]  # (exactly: the bands' mean)
     assert GR.fit(GR.BY_NAME["jazz_swing_medium"], F(1, 4)) is None  # (would need more than half a step)
     assert GR.fit(GR.BY_NAME["jembe_manjanin"], F(1, 4)) is None  # (ternary: not on a binary grid)
     assert GR.fit(GR.BY_NAME["jembe_woloso"], F(1, 6)) is None  # (binary: not on a ternary grid)
@@ -662,10 +789,10 @@ def test_groove_preset_on_the_device(virtual):
     fits = {p.name: ok for p, ok, _ in s.groove_presets()}
     assert fits["samba"] and fits["breakbeat_swing"] and not fits["jazz_swing_medium"]
     _, g = s.set_groove_preset("Samba")
-    assert g.values == [0, 0, -8, -6] and g.name == "samba" and s.groove_tracks() == [1, 2, 3, 4]
+    assert q64(g.values) == [0, 0, -8, -6] and g.name == "samba" and s.groove_tracks() == [1, 2, 3, 4]
     # custom: the same steps, no longer the preset; a moved step is custom too
     g = s.set_groove_custom()
-    assert g.values == [0, 0, -8, -6] and g.name == "" and s.groove().name == ""
+    assert q64(g.values) == [0, 0, -8, -6] and g.name == "" and s.groove().name == ""
     s.set_groove_preset("samba")
     assert s.groove().name == "samba"
     s.set_groove([0, 0, -12.5, 0])
@@ -677,11 +804,12 @@ def test_groove_preset_on_the_device(virtual):
 
 
 def test_groove_preset_compatibility():
-    from ostinato.backends.virtual_gm.backend import GRIDS
+    from ostinato.model import GRIDS
     from ostinato.music import grooves as GR
 
     assert GR.compat_text(GR.BY_NAME["viennese_waltz"], GRIDS) == "1/4, length N×3; 1/8, length N×6"
-    assert GR.compatible(GR.BY_NAME["jazz_swing_fast"], GRIDS) == [("1/8", 2)]
+    assert GR.compatible(GR.BY_NAME["jazz_swing_fast"], GRIDS) == [("1/8", 2), ("1/16", 4)]  # (49% of a 16th)
+    assert GR.compatible(GR.BY_NAME["jazz_swing_medium"], GRIDS) == [("1/8", 2)]  # (on 16ths: 2/3 of a step)
     assert GR.compatible(GR.BY_NAME["jembe_manjanin"], GRIDS) == [("8T", 3), ("16T", 6)]
 
 
@@ -691,34 +819,33 @@ def test_swing_and_your_own_groove_presets(virtual, cfgdir):
     from ostinato.model import Groove
     from ostinato.music import grooves as GR
 
-    assert GR.is_swing(None) and GR.is_swing(Groove([0, 6, 0, 6])) and GR.is_swing(Groove([0, 0]))
-    assert not GR.is_swing(Groove([0, 6, 0, 4])) and not GR.is_swing(Groove([3, 6])) and \
-        not GR.is_swing(Groove([0, 6, 0]))
+    assert GR.is_swing(None) and GR.is_swing(g64(0, 6, 0, 6)) and GR.is_swing(Groove([0, 0]))
+    assert not GR.is_swing(g64(0, 6, 0, 4)) and not GR.is_swing(g64(3, 6)) and not GR.is_swing(g64(0, 6, 0))
     s = Session(virtual)
     for t in (1, 2, 3):
         s.set_length(t, steps=16)
     s.write(4, seq(ev(0, 36), kind="drums"), "kick")
     s.set_groove_swing(9.375)  # (no groove yet: 2 steps)
-    assert s.groove().values == [0, 6]
+    assert s.groove().values == [0, F(6, 64)]
     s.set_groove([0, 0, 0, 0])
     s.set_groove_swing(25)  # (the length stays)
-    assert s.groove().values == [0, 16, 0, 16]
+    assert s.groove().values == [0, F(1, 4), 0, F(1, 4)]
     s.set_groove([0, 9.375, 0, 9.375, 3.125, 9.375, 0, 9.375])  # (percents: 6/64 and 2/64)
     with pytest.raises(ValueError, match="not a pure swing"):
         s.set_groove_swing(10)
     s.save_groove_preset("My late two")
     p = GR.by_name()["user_my_late_two"]
-    assert p.user and p.values == (0, 6, 0, 6, 2, 6, 0, 6) and s.groove().name == "user_my_late_two"
+    assert p.user and q64(p.values) == [0, 6, 0, 6, 2, 6, 0, 6] and s.groove().name == "user_my_late_two"
     assert any(x.name == "user_my_late_two" and fits for x, fits, _ in s.groove_presets())
     s.set_groove_straight()
     s.set_groove_preset("My late two")  # (by its name, as the user called it)
-    assert s.groove().values == [0, 6, 0, 6, 2, 6, 0, 6]
+    assert q64(s.groove().values) == [0, 6, 0, 6, 2, 6, 0, 6]
     with pytest.raises(ValueError, match="shipped"):
         s.save_groove_preset("Samba")
     with pytest.raises(ValueError, match="cannot be deleted"):
         s.delete_groove_preset("samba")
     assert s.delete_groove_preset("user_my_late_two") == "My late two"
-    assert "user_my_late_two" not in GR.by_name() and s.groove().name == "" and s.groove().values[4] == 2
+    assert "user_my_late_two" not in GR.by_name() and s.groove().name == "" and s.groove().values[4] == F(2, 64)
 
 
 def test_track_feel_push_and_per_track_grooves(virtual, cfgdir):
@@ -732,7 +859,7 @@ def test_track_feel_push_and_per_track_grooves(virtual, cfgdir):
         s.set_length(t, steps=32)
     s.write(4, seq(*[ev(i, 36) for i in range(0, 32, 4)], steps=32, kind="drums"), "kicks")
     s.write(1, seq(ev(4, 45), ev(12, 50), steps=32), "bass")  # (beats 2 and 4 of bar 1)
-    raw = lambda t: {e.start: e.offset for e in virtual.reader.read(t).events}
+    raw = lambda t: {e.start: e.offset for e in virtual.dev.seq(t).events}
     s.set_groove([0, 9.375])  # (the one groove: 16th swing; on beats it is 0)
     assert raw(1) == {F(1): 0, F(3): 0}
     f = s.set_track_feel(1, offset=-6)  # (pushed: 6/64 of a sixteenth early)
@@ -744,7 +871,7 @@ def test_track_feel_push_and_per_track_grooves(virtual, cfgdir):
     # per-track grooves: the first switch puts the one groove into the pool, for the tracks that played it
     assert s.set_groove_mode("per_track") == "pool"
     pool = s.groove_pool()
-    assert [(p.id, p.title, p.groove.values) for p in pool] == [(1, "Groove", [0, 6])]
+    assert [(p.id, p.title, p.groove.values) for p in pool] == [(1, "Groove", [0, F(6, 64)])]
     assert s.groove_assign() == {1: 1, 2: 1, 3: 1, 4: 1}
     clave = s.pool_add()  # (a straight one, 2 steps)
     assert clave.title == "Groove 2" and clave.groove.values == [0, 0]
@@ -759,11 +886,11 @@ def test_track_feel_push_and_per_track_grooves(virtual, cfgdir):
     samba = s.pool_add("samba_low")  # (a copy of a measured preset, to change it: its short name)
     assert samba.title == "Samba: low band" and samba.groove.name == "samba_low"
     assert s.find_pool("samba: LOW band").id == samba.id  # (by its title too)
-    assert "samba_mid" in s.measured_for(3) and "jazz_swing_fast" not in s.measured_for(3)  # (1/16 steps: not 1/8)
+    assert "samba_mid" in s.measured_for(3) and "jazz_swing_medium" not in s.measured_for(3)  # (1/16 steps: not 1/8)
     assert s.assign_groove(3, preset="samba_mid") == "Samba: mid band (pandeiro, cavaquinho)"  # (as it is)
     assert s.groove_assign()[3] == "samba_mid" and s.groove_pool()[-1].id == samba.id  # (not into the pool)
     with pytest.raises(ValueError, match="does not go onto"):
-        s.assign_groove(3, preset="jazz_swing_fast")
+        s.assign_groove(3, preset="jazz_swing_medium")
     s2 = Session(virtual)  # (kept)
     assert s2.groove_mode() == "pool" and s2.track_feels()[1].offset == -6
     assert [p.title for p in s2.groove_pool()] == ["Groove", "Groove 2", "Samba: low band"]
@@ -774,7 +901,7 @@ def test_track_feel_push_and_per_track_grooves(virtual, cfgdir):
     s.pool_remove(clave.id)  # (its tracks: straight)
     assert 1 not in s.groove_assign() and raw(1) == {F(1): F(-6, 256), F(3): F(-6, 256)}
     assert s.set_groove_mode("one") == "one"  # (each mode keeps its own setup)
-    assert s.groove().values == [0, 6] and s.groove_tracks() == [1, 2, 3, 4]
+    assert s.groove().values == [0, F(6, 64)] and s.groove_tracks() == [1, 2, 3, 4]
     s.set_groove_bypass(True)
     s.reset_grooves()  # (everything away: the one groove, the pool, the feels, the bypass)
     assert s.groove() is None and s.track_feels() == {} and not s.groove_bypassed() and s.groove_pool() == []
@@ -784,25 +911,22 @@ def test_track_feel_push_and_per_track_grooves(virtual, cfgdir):
 
 
 def test_own_grooves_kept_before_the_pool_become_pool_grooves(virtual, cfgdir):
-    """grooves.json from before the pool: a track's own groove that is a measured preset is played as it is, any
-    other becomes a groove of the pool; by its track where it was on; per-track grooves mode."""
+    """grooves.json from before the pool (and before the grooves were the sequence's: per kind of device): a track's
+    own groove that is a measured preset is played as it is, any other becomes a groove of the pool; by its track
+    where it was on; per-track grooves mode. Taken into Ostinato's sequence the first time."""
     import json
 
-    from ostinato.config import config_dir
-
-    s = Session(virtual)
-    s.set_groove([0, 9.375])
-    path = config_dir() / "grooves.json"
-    data = json.loads(path.read_text(encoding="utf-8"))
     own = {"values": [0, 0, -7, -7], "step": "1/4", "res": 64, "name": "samba_low"}
-    data[virtual.name]["feels"] = {"1": {"offset": -6, "groove": own, "plays": True},
-                                   "2": {"offset": 0, "groove": {**own, "values": [0, 3, -2, 1], "name": ""},
-                                         "plays": False},
-                                   "3": {"offset": 0, "groove": {**own, "name": ""}}}  # (samba_low, unnamed)
-    for k in ("mode", "pool", "assign"):
-        data[virtual.name].pop(k, None)
-    path.write_text(json.dumps(data), encoding="utf-8")
+    old = {"groove": {"values": [0, 6], "step": "1/4", "res": 64}, "use": {"all": True, "tracks": []},
+           "feels": {"1": {"offset": -6, "groove": own, "plays": True},
+                     "2": {"offset": 0, "groove": {**own, "values": [0, 3, -2, 1], "name": ""}, "plays": False},
+                     "3": {"offset": 0, "groove": {**own, "name": ""}}},  # (samba_low, unnamed)
+           "rendered": {"1": None}}
+    (cfgdir / "grooves.json").write_text(json.dumps({"fm1_sloop": {}, virtual.name: old}), encoding="utf-8")
+    (cfgdir / "signatures.json").write_text(json.dumps({virtual.name: {"1": "6/8", "2": "auto"}}), encoding="utf-8")
     s2 = Session(virtual)
+    assert s2.signature_setting(1) == "6/8" and s2.signature_setting(2) == "auto"
+    assert json.loads((cfgdir / "project.json").read_text())["signatures"] == {"1": "6/8"}
     assert s2.groove_mode() == "pool"
     assert [p.title for p in s2.groove_pool()] == ["Track 2"]
     assert s2.groove_assign() == {1: "samba_low", 3: "samba_low"}  # (by its steps too: saved before it had a name)
@@ -810,19 +934,22 @@ def test_own_grooves_kept_before_the_pool_become_pool_grooves(virtual, cfgdir):
 
 
 def test_samba_band_presets():
-    """Naveda et al.'s offsets per band (beats; a beat is 256/64 of a sixteenth); their mean is the Samba preset."""
+    """Naveda et al.'s offsets per band, exactly (beats; a sixteenth is a quarter of a beat); their mean is the
+    Samba preset; on an FM-1 (1/64 of a step) they round to the figures GROOVES.md gives."""
     from ostinato.music import grooves as GR
 
-    bands = {"samba_low": (-0.026, -0.028), "samba_mid": (-0.031, -0.018), "samba_high": (-0.032, -0.027)}
+    bands = {"samba_low": ("-0.026", "-0.028"), "samba_mid": ("-0.031", "-0.018"), "samba_high": ("-0.032", "-0.027")}
     for name, (third, fourth) in bands.items():
-        assert GR.BY_NAME[name].values == (0, 0, round(third * 256), round(fourth * 256))
+        assert GR.BY_NAME[name].values == (0, 0, F(third) * 4, F(fourth) * 4)
     mean = [sum(GR.BY_NAME[n].values[i] for n in bands) / 3 for i in range(4)]
-    assert [round(x) for x in mean] == list(GR.BY_NAME["samba"].values)
+    assert mean == list(GR.BY_NAME["samba"].values)
+    assert [q64(GR.BY_NAME[n].values) for n in ("samba", *bands)] == [
+        [0, 0, -8, -6], [0, 0, -7, -7], [0, 0, -8, -5], [0, 0, -8, -7]]
 
 
 def test_son_salsa_presets_per_instrument(virtual, cfgdir):
-    """The son/salsa presets are Poole's HCD figures (ms vs the bell at 200 BPM: 1 ms = 64/75 of a sixteenth), each a
-    track's groove (per-track grooves) over the two-bar clave cycle; the bell, with no groove, stays straight."""
+    """The son/salsa presets are Poole's HCD figures exactly (ms vs the bell at 200 BPM: a sixteenth is 75 ms), each
+    a track's groove (per-track grooves) over the two-bar clave cycle; the bell, with no groove, stays straight."""
     from ostinato.music import grooves as GR
 
     ms = {"son_salsa_bass": {5: -6, 13: -19, 21: -16, 23: 5, 29: -9},
@@ -830,7 +957,7 @@ def test_son_salsa_presets_per_instrument(virtual, cfgdir):
     for name, at in ms.items():
         p = GR.BY_NAME[name]
         assert len(p.values) == 32 and p.step == F(1, 4)
-        assert {i + 1: v for i, v in enumerate(p.values) if v} == {s: round(x * 64 / 75) for s, x in at.items()}
+        assert {i + 1: v for i, v in enumerate(p.values) if v} == {s: F(x, 75) for s, x in at.items()}
     s = Session(virtual)
     for t in (1, 2, 3):
         s.set_length(t, steps=32)
@@ -840,9 +967,9 @@ def test_son_salsa_presets_per_instrument(virtual, cfgdir):
     s.set_groove_mode("per_track")
     s.assign_groove(1, preset="son_salsa_bass")  # (measured: played as it is)
     s.assign_groove(2, preset="Son/salsa piano (2:3 clave, HCD band)")  # (by its label too)
-    raw = lambda t: {e.start: e.offset for e in virtual.reader.read(t).events}
-    assert raw(1) == {F(1): F(-5, 256), F(3): F(-16, 256)}  # (beat 2, the ponche on beat 4)
-    assert raw(2) == {F(0): F(-30, 256), F(7, 2): F(13, 256)}  # (beat 1 early, the "and" of 4 late)
+    raw = lambda t: {e.start: e.offset for e in virtual.dev.seq(t).events}
+    assert raw(1) == {F(1): F(-6, 300), F(3): F(-19, 300)}  # (beat 2, the ponche on beat 4: -6, -19 ms, exactly)
+    assert raw(2) == {F(0): F(-35, 300), F(7, 2): F(15, 300)}  # (beat 1 early, the "and" of 4 late)
     assert set(raw(4).values()) == {0}  # (the bell straight)
 
 
@@ -854,7 +981,7 @@ def test_grooves_off_and_on_again(virtual, cfgdir):
         s.set_length(t, steps=32)
     s.write(4, seq(*[ev(i, 36) for i in range(0, 32, 4)], steps=32, kind="drums"), "kicks")
     s.write(1, seq(ev(2, 45), ev(12, 50), steps=32), "bass")
-    raw = lambda t: {e.start: e.offset for e in virtual.reader.read(t).events}
+    raw = lambda t: {e.start: e.offset for e in virtual.dev.seq(t).events}
     s.set_groove([0, 9.375])
     s.set_track_feel(1, offset=-6)
     swung = raw(1)
@@ -865,7 +992,7 @@ def test_grooves_off_and_on_again(virtual, cfgdir):
     assert set(raw(1).values()) == {0} and s.track_feels()[1].offset == -10
     assert Session(virtual).groove_bypassed()
     assert not s.set_groove_bypass(False)
-    assert raw(1)[F(3)] == F(-10, 256) and s.groove().values == [0, 6]
+    assert raw(1)[F(3)] == F(-10, 256) and s.groove().values == [0, F(6, 64)]
 
 
 def test_step_timing_for_the_groove_view(virtual, cfgdir):
@@ -884,3 +1011,104 @@ def test_step_timing_for_the_groove_view(virtual, cfgdir):
     assert t[2] == [None] * 16
     s.set_groove_bypass(True)
     assert s.step_timing()[1][:3] == [0.0, 0.0, 6.2]
+
+
+def test_grooves_and_signatures_are_the_sequences_whatever_the_device(virtual, sloop):
+    """Grooves and time signatures belong to Ostinato's sequence: another device (here the FM-1, a session of its
+    own as after a restart) finds them as they were."""
+    s, (b, sim) = Session(virtual), sloop
+    for t in (1, 2, 3):
+        s.write(t, seq(*[ev(i, 60) for i in range(16)]), "sixteenths")
+    s.set_groove_preset("samba")
+    s.set_track_feel(2, -6)
+    s.set_signature(3, "6/8")
+    f = Session(b)
+    assert f.groove().name == "samba" and f.track_feels()[2].offset == -6 and f.signature_setting(3) == "6/8"
+
+
+def test_exact_grooves_are_rounded_only_on_the_fm1(sloop):
+    """Ostinato keeps a groove exactly; the FM-1 gets it rounded to its nudges (1/64 of a step). Read back, the
+    rounded steps are Ostinato's exact ones (the link stays on, the notes get no stray offsets); a nudge changed on
+    the device is the device's edit (its own timing, the groove taken off)."""
+    b, sim = sloop
+    s = Session(b)
+    s.write(1, seq(*[ev(i, 60) for i in range(16)]), "sixteenths")
+    s.set_groove_mode("per_track")
+    s.assign_groove(1, preset="samba_low")  # (-0.026 / -0.028 beats: -13/125, -14/125 of a sixteenth)
+    with b.dev.state.lock:
+        micro = list(b.dev.state.tracks[0].micro[:4])
+    assert micro == [0, 0, -7, -7]  # (rounded, on the device)
+    assert s.attach() == "on" and all(e.offset == 0 for e in s.read(1).events)
+    s._take_track(1)  # (as after an edit made on the device: read back)
+    assert all(e.offset == 0 for e in s.read(1).events)
+    nudged = [0, 0, -7, 5] + micro[4:] + [0] * (len(b.dev.state.tracks[0].micro) - len(micro) - 4)
+    b.dev.write_micro(0, nudged[:len(b.dev.state.tracks[0].micro)])
+    s._take_track(1)
+    assert s.read(1).events[3].offset == F(5, 64) / 4 + F(14, 125) / 4  # (the device's nudge, the exact groove off)
+
+
+def test_the_virtual_devices_old_patterns_without_its_grooves(cfgdir):
+    """Before it was a player, the virtual device kept its patterns (virtual_gm/project.json) with the groove written
+    into the notes' offsets (grooves.json's "rendered"): Ostinato's sequence takes them without it."""
+    from ostinato.project import Project
+
+    (cfgdir / "virtual_gm").mkdir()
+    seq_d = {"kind": "melodic", "length": "1", "grid": {"step": "1/4", "steps": 4, "name": "1/16"},
+             "events": [{"start": str(F(i, 4)), "length": "1/4", "notes": [{"pitch": 60, "velocity": None,
+                                                                            "level": "normal", "ratchet": 1}],
+                         "offset": ["0", "0", "-7/256", "-7/256"][i]} for i in range(4)]}
+    tracks = [{"program": 0, "level": 112, "pan": 0, "muted": False, "seq": seq_d} for _ in range(4)]
+    (cfgdir / "virtual_gm" / "project.json").write_text(json.dumps({"virtual_gm": 1, "tempo": 100, "tracks": tracks}))
+    g = {"values": [0, 0, -7, -7], "step": "1/4", "res": 64}
+    (cfgdir / "grooves.json").write_text(json.dumps({"virtual_gm": {"rendered": {"1": g, "2": None}}}))
+    p = Project.from_virtual_device()
+    assert [e.offset for e in p.track(1).seq.events] == [0, 0, 0, 0]  # (the groove taken off)
+    assert [e.offset for e in p.track(2).seq.events] == [0, 0, F(-7, 256), F(-7, 256)]  # (none written: its own)
+
+
+def test_the_mix_is_in_db(virtual, sloop):
+    """A track's level is Ostinato's in dB (older files: 0..127 in half dB, 0 dB at 112); each device's scale is
+    converted when it is written there."""
+    from ostinato.project import Project
+
+    p = Project.legacy().to_dict()
+    p["tracks"][1] = {**p["tracks"][1], "level": 104}
+    del p["tracks"][1]["level_db"]
+    p["tracks"][2] = {**p["tracks"][2], "level": 0}
+    del p["tracks"][2]["level_db"]
+    old = Project.from_dict(p)
+    assert old.track(2).level_db == -4.0 and old.track(3).level_db is None and old.track(1).level_db == 0.0
+    s, (b, sim) = Session(virtual), sloop
+    s.set_track_level(2, "-6dB")
+    assert s.project.track(2).level_db == -6.0 and s.track_level(2).text == "-6.0dB"
+    f = Session(b, previous=s)
+    f.send_to_device()
+    assert f.track_level(2).text == "-6.0dB"  # (on the FM-1's own scale)
+
+
+def test_transfer_report_and_tool(virtual, sloop):
+    """What transfer would do: on the virtual device everything fits and the timing is exact; a sequence longer than
+    the FM-1 takes waits there (said per track), and its timing is rounded to the FM-1's nudges."""
+    import asyncio
+
+    from mcp.server.mcpserver import MCPServer
+    from ostinato import tools as T
+
+    s, (b, sim) = Session(virtual), sloop
+    s.write(1, seq(*[ev(i, 60) for i in range(16)]), "sixteenths")
+    s.set_groove_mode("per_track")
+    s.assign_groove(1, preset="samba_low")
+    r = s.transfer_report()
+    assert r["link"] == "on" and not r["device"]["feedback"] and not r["can_take"] and r["can_send"]
+    assert r["tracks"][0]["timing"] is None and r["tracks"][0]["limits"]["offset_unit"] is None  # (exact)
+    s.write(2, seq(*[ev(i, 60) for i in range(0, 128, 4)], steps=128), "long")
+    f = Session(b, previous=s)
+    r = f.transfer_report()
+    assert r["link"] == "waits" and "128 steps" in r["tracks"][1]["fits"] and not r["can_send"]
+    assert 0 < r["tracks"][0]["timing"] < 100 / 128  # (samba low on 1/64 nudges: at most half a nudge off)
+    mcp = MCPServer("t")
+    assert "ostinato_transfer" in T.register(mcp, f)
+    out = asyncio.run(mcp.call_tool("ostinato_transfer", {})).content[0].text
+    assert "Link: waits" in out and "track 2 (melodic): 128 x 1/16; 128 steps, it takes 64 at most" in out
+    out = asyncio.run(mcp.call_tool("ostinato_transfer", {"action": "send"})).content[0].text
+    assert out.startswith("Not done:") and "does not fit" in out

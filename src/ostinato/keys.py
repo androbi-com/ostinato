@@ -1,7 +1,7 @@
 """The keys of the tracks: Ostinato's, whatever device plays them (<config>/keys.json).
 
 One shared key, which every melodic track follows unless it has a key of its own. The algorithms keep to a track's
-key, and its staff shows its key signature. A device with keys of its own (the FM-1) is kept in step by the session:
+key, and its staff shows its key signature. A device with keys of its own is kept in step by the session:
 its keys come over when it is read or changed there, and a key changed here is written to it.
 """
 from __future__ import annotations

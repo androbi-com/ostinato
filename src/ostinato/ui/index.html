@@ -22,7 +22,7 @@
 <nav class="tabs" role="tablist">
   <button role="tab" data-tab="tracks" aria-selected="true">Tracks</button>
   <button role="tab" data-tab="groove" aria-selected="false">Groove</button>
-  <button role="tab" data-tab="states" aria-selected="false">Sequences</button>
+  <button role="tab" data-tab="transfer" aria-selected="false">Transfer</button>
   <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
   <button role="tab" data-tab="activity" aria-selected="false">Activity</button>
 </nav>
@@ -30,11 +30,11 @@
 <main>
   <section id="tab-tracks" class="tab"></section>
   <section id="tab-groove" class="tab" hidden></section>
-  <section id="tab-states" class="tab" hidden>
-    <p class="lead">Save everything the device plays to a file on this computer (notes, sounds, mix, tempo, keys,
-      grooves), and put it back later, all of it or part of it. Loading a sequence only reads it: nothing changes on the
-      device until you apply it, and what the device has before is saved as "before apply" first.</p>
-    <div id="states"></div>
+  <section id="tab-transfer" class="tab" hidden>
+    <p class="lead">Ostinato holds the sequence; the device plays it. While they are linked, every change is written
+      to the device at once, within what the device can take. Here you see what it takes, why the link waits, and
+      send Ostinato's sequence to the device or take the device's.</p>
+    <div id="transfer"></div>
   </section>
   <section id="tab-settings" class="tab" hidden>
     <p class="lead">Every change is saved at once (typing: after a pause) to your setup folder, and used by every

@@ -1,12 +1,13 @@
 // The Tracks tab: a card per track with its sound, mix, notes (piano roll or staff), algorithms and generative mode.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { signal, useSignal } from "@preact/signals";
-import { api } from "./api.js";
-import { html } from "./html.js";
+import { api, toast } from "./api.js";
+import { clone, fields, getPath, setPath, showIf } from "./form.js";
+import { NumberField, html } from "./html.js";
 import { drawRoll } from "./roll.js";
 import {
-  act, algoChoice, can, collapsed, controlChoice, isVirtual, notesVersion, released, setKey, state, toggleTrack, trackData,
-  views,
+  act, algoChoice, can, collapsed, controlChoice, isVirtual, keepOptions, lastOptions, notesVersion, optionsOpen, released,
+  rememberOptions, setKey, state, toggleTrack, trackData, views,
 } from "./store.js";
 
 // the cards, or why there are none
@@ -22,14 +23,163 @@ export function Tracks() {
           : released(st) ? "The device is released. Reconnect takes it back (e.g. after its own editor)."
           : "No device detected yet. Plug it in by USB; the device server looks for it every few seconds."}</p>
         ${!st.status.connected && !isVirtual(st) && html`
-          <p>No device at hand? The virtual device has four tracks of up to 64 steps and plays them on this computer with
+          <p>No device at hand? The virtual device plays any number of tracks (up to 1024 steps each) on this computer with
             General MIDI sounds.</p>
           <button class="primary" onClick=${() => act("/api/ui/virtual", {}, "Virtual device")}>Use the virtual device</button>`}
       </div>`;
   }
   return html`
+    ${st.project && html`<${ProjectBar} project=${st.project} />`}
     ${st.keys && st.tracks.some(t => t.kind !== "drums") && html`<${SharedKey} keys=${st.keys} />`}
-    ${st.tracks.map(t => html`<${TrackCard} key=${t.track} t=${t} st=${st} />`)}`;
+    ${st.tracks.map(t => html`<${TrackCard} key=${t.track} t=${t} st=${st} />`)}
+    <${AddTrack} st=${st} />`;
+}
+
+// ---------------------------------------------------------------- adding and removing tracks
+const MAX_TRACKS = 256;
+
+function AddTrack({ st }) {
+  const full = st.tracks.length >= MAX_TRACKS;
+  const add = kind => projectOp("add_track", { kind }, "Add track");
+  return html`
+    <div class="add-track">
+      <button class="ghost" disabled=${full} title="An empty melodic track at the end (a piano to start with)"
+        onClick=${() => add("melodic")}>+ Melodic track</button>
+      <button class="ghost" disabled=${full} title="An empty drum track at the end (the standard kit)"
+        onClick=${() => add("drums")}>+ Drum track</button>
+      <span class="hint">${st.tracks.length} of ${MAX_TRACKS} tracks</span>
+    </div>`;
+}
+
+// what this page keeps per track number (folded, view, algorithm), renumbered: where(old) -> new, or null (gone)
+const PER_TRACK = () => [views, algoChoice, controlChoice, collapsed, optionsOpen, lastOptions];
+function remap(sig, where) {
+  const next = {};
+  for (const [k, v] of Object.entries(sig.value)) {
+    const n = where(Number(k));
+    if (n != null) next[n] = v;
+  }
+  sig.value = next;
+}
+function remapAll(where) {
+  for (const sig of PER_TRACK()) remap(sig, where);
+  try { localStorage.setItem("ostinato.collapsed", JSON.stringify(collapsed.value)); } catch (e) { /* (not kept) */ }
+  keepOptions();
+}
+
+async function removeTrack(t) {
+  if (!confirm(`Remove track ${t.track} (${t.kind})? Its notes, sound and mix go; the tracks after it move up one. ` +
+               "Undo does not bring it back.")) return;
+  const r = await projectOp("remove_track", { track: t.track }, "Remove track");
+  if (r) remapAll(n => n === t.track ? null : n > t.track ? n - 1 : n);
+}
+
+// one place up or down: it swaps places with its neighbour, with all that is its own
+async function moveTrack(t, to) {
+  const r = await projectOp("move_track", { track: t.track, to }, "Move track");
+  if (r) {
+    remapAll(n => n === t.track ? to : n === to ? t.track : n);
+    requestAnimationFrame(() => document.getElementById(`track-${to}`)?.scrollIntoView({ block: "nearest" }));
+  }
+}
+
+// ---------------------------------------------------------------- the project and its sequence
+// A project (a folder) holds sequences; the tracks show and play its current sequence. Switching saves changes.
+const projectOp = (op, body, label) => act(`/api/ui/project/${op}`, body, label);
+
+// ask for a name: null when cancelled, "" when left empty
+function askName(text, value = "") {
+  const n = prompt(text, value);
+  return n === null ? null : n.trim();
+}
+
+function ProjectBar({ project }) {
+  const [cur, , commit] = usePending(project.sequence || "", v => projectOp("open_sequence", { name: v }, "Sequence"));
+  const seqAt = project.sequences.indexOf(project.sequence);  // (its place: ← / → move it)
+  const others = project.projects.filter(n => n !== project.name);
+  const newProject = () => {
+    const n = askName("Name of the new project (empty: a name is chosen)");
+    if (n !== null) projectOp("new", { name: n }, "New project");
+  };
+  const open = e => {
+    const n = e.target.value;
+    e.target.value = "";
+    if (n) projectOp("open", { name: n }, "Open project");
+  };
+  // the sequence menu: one choice, then back to its title
+  const seqAction = e => {
+    const a = e.target.value, name = project.sequence;
+    e.target.value = "";
+    if (a === "new") {
+      const n = askName("Name of the new sequence (empty: a name is chosen)");
+      if (n !== null) projectOp("new_sequence", { name: n }, "New sequence");
+    } else if (a === "rename") {
+      const n = askName(`Rename "${name}" to`, name);
+      if (n) projectOp("rename", { name, new: n }, "Rename");
+    } else if (a === "duplicate") {
+      const n = askName(`Save "${name}" as a new sequence named`, `${name} copy`);
+      if (n) projectOp("duplicate", { new: n }, "Duplicate");
+    } else if (a === "revert") {
+      if (confirm(`Go back to the last saved version of "${name}"? Changes since then are lost (undo per track brings notes back).`))
+        projectOp("revert", {}, "Revert");
+    } else if (a === "delete") {
+      if (confirm(`Delete the sequence "${name}"? Its file is removed; the next sequence opens.`))
+        projectOp("delete_sequence", { name }, "Delete");
+    }
+  };
+  return html`
+    ${project.offer_folder && html`<${FolderOffer} project=${project} />`}
+    <div class="shared-key project-bar">
+      <span class="mix-label">Project</span>
+      <strong class="project-name" title=${`${project.folder}\\${project.name}`}>${project.name}</strong>
+      <button class="small" onClick=${newProject} title="An empty project with one empty sequence">New</button>
+      <select class="menu" value="" aria-label="Open a project" title="Open another project of the projects folder"
+        disabled=${!others.length} onChange=${open}>
+        <option value="">${others.length ? "Open…" : "Open… (no other projects)"}</option>
+        ${others.map(n => html`<option key=${n} value=${n}>${n}</option>`)}</select>
+    </div>
+    <div class="shared-key sequence-bar">
+      <span class="mix-label">Sequence</span>
+      <select value=${cur} aria-label="Current sequence" title="The project's sequence to edit and play here"
+        onChange=${e => commit(e.target.value)}>
+        ${project.sequences.map(n => html`<option key=${n} value=${n}>${n}</option>`)}</select>
+      <select class="menu" value="" aria-label="Sequence actions" onChange=${seqAction}>
+        <option value="">⋯</option>
+        <option value="new">New</option>
+        <option value="rename">Rename…</option>
+        <option value="duplicate">Duplicate…</option>
+        <option value="revert">Revert to saved</option>
+        <option value="delete" disabled=${project.sequences.length < 2}>Delete</option></select>
+      <span class="seg seq-buttons" role="group" aria-label="Start a sequence">
+        ${project.sequences.slice(0, 8).map((n, i) => {
+          const cued = project.cued && project.cued.name === n;
+          return html`<button key=${n} class=${cued ? "cued" : ""} aria-pressed=${n === project.sequence}
+            title=${`${n}${cued ? ": starts at the switch" : n === project.sequence ? ": plays" : ""} (while playing, the next sequence starts at the end of the pattern: Settings, Ostinato)`}
+            onClick=${() => projectOp("open_sequence", { name: n }, "Sequence")}>${i + 1}</button>`;
+        })}</span>
+      ${project.sequences.length > 1 && html`<span class="move-track" role="group" aria-label="Move the current sequence">
+        <button title=${`Move "${project.sequence}" one place earlier (a lower sequence button)`} aria-label="Move the sequence earlier"
+          disabled=${seqAt <= 0} onClick=${() => projectOp("move_sequence", { name: project.sequence, to: seqAt }, "Move sequence")}>←</button>
+        <button title=${`Move "${project.sequence}" one place later (a higher sequence button)`} aria-label="Move the sequence later"
+          disabled=${seqAt < 0 || seqAt >= project.sequences.length - 1}
+          onClick=${() => projectOp("move_sequence", { name: project.sequence, to: seqAt + 2 }, "Move sequence")}>→</button></span>`}
+      <span class="hint">${project.cued ? `next: ${project.cued.name} in ${project.cued.in_s.toFixed(1)} s`
+        : "switching saves changes"}</span>
+    </div>`;
+}
+
+// the projects folder does not exist yet: offer to create it (the projects move there)
+function FolderOffer({ project }) {
+  const hidden = useSignal(sessionStorage.getItem("ostinato.folderOffer") === project.offer_folder);
+  if (hidden.value) return null;
+  return html`
+    <div class="notice folder-offer">
+      <span>Keep your projects in <strong>${project.offer_folder}</strong>? An Ostinato folder is created there and
+        your projects move into it (now in ${project.folder}).</span>
+      <button class="primary small" onClick=${() => projectOp("adopt_folder", {}, "Projects folder")}>Create folder</button>
+      <button class="small ghost" onClick=${() => { sessionStorage.setItem("ostinato.folderOffer", project.offer_folder); hidden.value = true; }}>
+        Not now</button>
+    </div>`;
 }
 
 // ---------------------------------------------------------------- keys
@@ -61,56 +211,89 @@ function SharedKey({ keys }) {
     </div>`;
 }
 
-// a melodic track's key: the shared one, or its own
+// a melodic track's key: the shared one, or its own (then its root and scale)
 function TrackKey({ t, keys }) {
   const own = t.key_own;
   const post = (body, label) => act("/api/ui/key", { track: t.track, ...body }, label);
   const [mode, , commitMode] = usePending(own ? "own" : "shared", v => v === "shared"
     ? post({ shared: true }, "Shared key")
     : post({ root: keys.shared.root, scale: keys.shared.scale }, "Own key"));
+  const shared = keys.shared.scale === "chromatic" ? "none" : keys.shared.name;
+  const choice = (value, label, title) => html`
+    <button aria-pressed=${mode === value} title=${title}
+      onClick=${() => mode !== value && commitMode(value)}>${label}</button>`;
   return html`
     <span class="track-key">
-      <select class="key-mode" value=${mode} aria-label=${`Key of track ${t.track}`}
-        title="The shared key (set above the tracks), or a key of this track's own"
-        onChange=${e => commitMode(e.target.value)}>
-        <option value="shared">${`key: ${keys.shared.scale === "chromatic" ? "none" : keys.shared.name} (shared)`}</option>
-        <option value="own">own key</option></select>
+      <span class="mix-label">Key</span>
+      <span class="seg" role="group" aria-label=${`Key of track ${t.track}`}>
+        ${choice("shared", `Shared · ${shared}`, "The shared key, set above the tracks")}
+        ${choice("own", "Own", "A key of this track's own")}</span>
       ${own && mode === "own" && html`<${KeyFields} keys=${keys} root=${own.root} scale=${own.scale}
         label=${`Key of track ${t.track}`} onChange=${(r, s) => post(r !== null ? { root: r } : { scale: s }, "Key")} />`}
     </span>`;
 }
 
-// one track: its head (sound, tags, view buttons) and its body (actions, notes)
+// One track, in levels: its head (always: sound and view; below, its mix), and when unfolded its body: the key and
+// the pattern, the algorithm with its area (options, Apply, generative mode), and the notes.
 function TrackCard({ t, st }) {
   const folded = !!collapsed.value[t.track];
   const view = views.value[t.track] || "roll";
   const data = trackData.value[t.track];
   const known = data && !data.error;
-  // the Steps / Staff buttons
+  const armed = st.armed.find(a => a.track === t.track);
+  const mixes = can("mixer");
+  // the Steps / Staff buttons (shown on an unfolded track)
   const viewButton = (name, label) => html`
-    <button aria-pressed=${view === name} onClick=${() => setKey(views, t.track, name)}>${label}</button>`;
+    <button aria-pressed=${view === name} onClick=${() => setKey(views, t.track, name)}>
+      ${label}</button>`;
   return html`
-    <article class="track ${t.kind} ${folded ? "collapsed" : ""}" id=${`track-${t.track}`}>
-      <!-- the head: fold, number, sound, tags, view -->
+    <article class="track ${t.kind} ${folded ? "collapsed" : ""} ${st.active_track === t.track ? "active" : ""}"
+      id=${`track-${t.track}`}>
+      <!-- the head: fold, number, the sound, (unfolded) the view, remove; below: the mix, key, pattern -->
       <div class="track-head">
         <button class="fold" aria-expanded=${!folded} aria-controls=${`track-body-${t.track}`}
           title=${folded ? "Show this track" : "Hide this track"} onClick=${() => toggleTrack(t.track)}>
           <svg class="tri" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
             <path d="M1.5 3.5 L10.5 3.5 L6 9.5 Z" fill="currentColor" /></svg></button>
-        <span class="track-num">${t.track}</span>
-        ${can("sounds") && !t.sound_fixed ? html`<${SoundSelect} t=${t} />`
-          : html`<span class="track-title" title=${t.sound_fixed || null}>${t.instrument || t.name}</span>`}
-        <span class="tag">${t.kind}</span>
-        ${t.kind !== "drums" && st.keys ? html`<${TrackKey} t=${t} keys=${st.keys} />`
-          : t.key && html`<span class="tag key">${t.key}</span>`}
-        ${known && html`<${Pattern} t=${t} st=${st} data=${data} />`}
-        ${t.muted && html`<span class="tag">MUTED</span>`}
-        <span class="spacer"></span>
-        <div class="seg" role="group">${viewButton("roll", "Steps")}${viewButton("staff", "Staff")}</div>
+        <button class="track-num" aria-pressed=${st.active_track === t.track}
+          title=${st.active_track === t.track ? "The active track (a MIDI controller's option knobs and buttons work on it): click to make none active"
+            : "Make this the active track (a MIDI controller's option knobs and buttons work on it)"}
+          onClick=${() => act(`/api/ui/track/${t.track}/active`, { active: st.active_track !== t.track }, "Active track")}>
+          ${t.track}</button>
+        <div class="head-line">
+          ${can("sounds") && !t.sound_fixed ? html`<${SoundSelect} t=${t} />`
+            : html`<span class="track-title" title=${t.sound_fixed || null}>${t.instrument || t.name}</span>`}
+          <span class="tag">${t.kind}</span>
+          ${armed && html`<span class="armed-chip small" title=${`Generative mode: ${spaced(armed.algorithm)} on ${armed.control}`}>
+            <span class="pulse"></span>armed</span>`}
+          <span class="spacer"></span>
+          ${!folded && html`<div class="seg" role="group">${viewButton("roll", "Steps")}${viewButton("staff", "Staff")}</div>`}
+          ${st.tracks.length > 1 && html`<span class="move-track" role="group" aria-label=${`Move track ${t.track}`}>
+            <button title=${st.armed.length ? "Disarm the generative mode first" : `Move up: becomes track ${t.track - 1}`}
+              aria-label=${`Move track ${t.track} up`} disabled=${t.track === 1 || st.armed.length > 0}
+              onClick=${() => moveTrack(t, t.track - 1)}>↑</button>
+            <button title=${st.armed.length ? "Disarm the generative mode first" : `Move down: becomes track ${t.track + 1}`}
+              aria-label=${`Move track ${t.track} down`} disabled=${t.track === st.tracks.length || st.armed.length > 0}
+              onClick=${() => moveTrack(t, t.track + 1)}>↓</button></span>`}
+          <button class="remove-track" title=${st.tracks.length < 2 ? "A sequence has at least one track"
+                : armed ? "Disarm the generative mode first" : "Remove this track"}
+              aria-label=${`Remove track ${t.track}`} disabled=${st.tracks.length < 2 || st.armed.length > 0}
+              onClick=${() => removeTrack(t)}>×</button>
+        </div>
+        <div class="head-mix">
+          ${mixes && html`<${Mix} t=${t} />`}
+          ${html`
+            ${mixes && html`<span class="vsep"></span>`}
+            ${t.kind !== "drums" && st.keys ? html`<${TrackKey} t=${t} keys=${st.keys} />`
+              : t.key && html`<span class="tag key">${t.key}</span>`}
+            ${known && html`<span class="track-pattern"><span class="vsep"></span><span class="mix-label">Pattern</span>
+              <${Pattern} t=${t} st=${st} data=${data} /></span>`}`}
+        </div>
       </div>
-      <!-- the body: buttons, then the notes -->
+      <!-- the body: the algorithm, the notes -->
       <div class="track-body" id=${`track-body-${t.track}`}>
-        <div class="track-actions"><${TrackActions} t=${t} st=${st} /></div>
+        ${can("writer") ? html`<${Algorithms} t=${t} st=${st} data=${data} armed=${armed} />`
+          : !can("mixer") && html`<div class="track-line"><span class="empty">This device cannot be written to.</span></div>`}
         ${!folded && (view === "staff" ? html`<${Staff} track=${t.track} />` : html`<${Roll} data=${data} />`)}
       </div>
     </article>`;
@@ -125,11 +308,9 @@ function Pattern({ t, st, data }) {
   const [sig, , commitSig] = usePending(data.signature, v => set("signature", { signature: v }, "Time signature"));
   const lim = data.limits;
   // a number in the range is sent; anything else is put back
-  const onSteps = e => {
-    const v = Number(e.target.value);
-    if (e.target.value !== "" && Number.isInteger(v) && v >= 1 && (!lim.max_steps || v <= lim.max_steps)) {
-      if (v !== data.grid.steps) commitSteps(v);
-    } else e.target.value = data.grid.steps;
+  const onSteps = v => {
+    if (!Number.isInteger(v) || v < 1 || (lim.max_steps && v > lim.max_steps)) return false;
+    commitSteps(v);
   };
   const divs = lim ? (lim.grids.includes(div) ? lim.grids : [div, ...lim.grids]) : [];
   return html`
@@ -137,9 +318,9 @@ function Pattern({ t, st, data }) {
     ${!data.grid ? html`<span class="tag">${data.length} beats</span>`
       : !can("writer") || !lim ? html`<span class="tag">${`${data.grid.steps} × ${data.grid.name}`}</span>`
       : html`<span class="pattern">
-          <input type="number" inputmode="numeric" min="1" max=${lim.max_steps} step="1" value=${steps} disabled=${armed}
+          <${NumberField} inputmode="numeric" min="1" max=${lim.max_steps} step="1" value=${steps} disabled=${armed}
             aria-label=${`Steps of track ${t.track}`} title="Steps in the pattern (shorter: the notes past the end go; Undo brings them back)"
-            onChange=${onSteps} />
+            onCommit=${onSteps} />
           <span>×</span>
           <select value=${div} disabled=${armed} aria-label=${`Step length of track ${t.track}`}
             title="Step length (the notes stay on their steps)"
@@ -285,47 +466,182 @@ function MixSlider({ t, what, label, text }) {
 // melodic_swapper -> melodic swapper
 const spaced = name => name.replace(/_/g, " ");
 
-// the row of buttons: mix, vary, undo, clear, generative mode (as the device can)
-function TrackActions({ t, st }) {
-  const armed = st.armed.find(a => a.track === t.track);
-  const post = (what, body, label) => act(`/api/ui/track/${t.track}/${what}`, body, label);
-  // the algorithms for this kind of track, and the one chosen
-  const algos = st.algorithms.filter(a => a.kinds.includes(t.kind));
-  const algo = (algos.find(a => a.name === algoChoice.value[t.track]) || algos[0] || {}).name;
+// the mix, under the sound: solo (S, where the device has it; only the soloed tracks sound, the others' mutes stay),
+// mute (M, orange while muted), level, pan
+function Mix({ t }) {
+  const post = (body, label) => act(`/api/ui/track/${t.track}/mute`, body, label);
   return html`
-    <!-- mute, level, pan -->
-    ${can("mixer") && html`
-      <button class=${t.muted ? "primary" : "ghost"} aria-pressed=${!!t.muted}
-        title=${t.muted ? "Unmute this track" : "Mute this track"}
-        onClick=${() => post("mute", { muted: !t.muted }, t.muted ? "Unmute" : "Mute")}>${t.muted ? "Unmute" : "Mute"}</button>
-      ${t.level && html`<${MixSlider} t=${t} what="level" label="Level" text=${levelText} />`}
-      ${t.pan && html`<${MixSlider} t=${t} what="pan" label="Pan" text=${panText} />`}`}
-    ${!can("writer")
-      ? !can("mixer") && html`<span class="empty">This device cannot be written to.</span>`
-      : html`
-        ${algo && html`<${Vary} t=${t} algos=${algos} algo=${algo} armed=${armed} post=${post} />`}
-        <button class="ghost" disabled=${!t.undo} title="Undo the last write to this track"
-          onClick=${() => post("undo", {}, "Undo")}>${t.undo ? `Undo (${t.undo})` : "Undo"}</button>
-        <button class="ghost" disabled=${!!armed} title="Remove all notes of this track (Undo brings them back)"
-          onClick=${() => confirm(`Clear all notes of track ${t.track}?`) && post("clear", {}, "Clear")}>Clear</button>
-        <!-- generative mode -->
-        ${can("controls") && algo && html`<span class="sep"></span>
-          ${armed ? html`<${Armed} armed=${armed} post=${post} />`
-                  : html`<${Arm} t=${t} st=${st} algo=${algo} post=${post} />`}`}`}`;
+    ${t.solo != null && html`<button class="mute solo ${t.solo ? "on" : ""}" aria-pressed=${!!t.solo}
+      aria-label=${`${t.solo ? "Unsolo" : "Solo"} track ${t.track}`}
+      title=${t.solo ? "Take the solo back" : "Solo: only this track (and other soloed ones) sounds; unmutes it if muted"}
+      onClick=${() => act(`/api/ui/track/${t.track}/solo`, { solo: !t.solo }, t.solo ? "Unsolo" : "Solo")}>S</button>`}
+    <button class="mute ${t.muted ? "on" : ""}" aria-pressed=${!!t.muted}
+      aria-label=${`${t.muted ? "Unmute" : "Mute"} track ${t.track}`} title=${`${t.muted ? "Unmute" : "Mute"} this track`}
+      onClick=${() => post({ muted: !t.muted }, t.muted ? "Unmute" : "Mute")}>M</button>
+    ${t.level && html`<${MixSlider} t=${t} what="level" label="Level" text=${levelText} />`}
+    ${t.pan && html`<${MixSlider} t=${t} what="pan" label="Pan" text=${panText} />`}`;
 }
 
-// choose an algorithm and run it once
-function Vary({ t, algos, algo, armed, post }) {
-  const initialize = algos.some(a => a.name === algo && a.initializes);
+// the algorithm chosen for a track: kept on the server (a controller changes it too); one chosen here just now
+// (algoChoice) until the server has it
+function chosenAlgo(t, st) {
+  const algos = st.algorithms.filter(a => a.kinds.includes(t.kind));
+  const server = t.selection && t.selection.algorithm;
+  const pending = algoChoice.value[t.track];
+  return algos.find(a => a.name === (pending || server)) || algos[0];
+}
+function chooseAlgo(t, name) {
+  setKey(algoChoice, t.track, name);
+  setKey(optionsOpen, t.track, true);
+  api(`/api/ui/track/${t.track}/selection`, "POST", { algorithm: name })
+    .catch(e => toast(e.message, true))
+    .finally(() => setTimeout(() => setKey(algoChoice, t.track, undefined), 1500));  // (the poll has it by then)
+}
+
+// The algorithm line: its triangle opens the one area below it, the list (those that create a sequence, those that
+// vary it) chooses what the area shows; then Undo and Clear. Choosing another algorithm opens the area too.
+function Algorithms({ t, st, data, armed }) {
+  const post = (what, body, label) => act(`/api/ui/track/${t.track}/${what}`, body, label);
+  const algos = st.algorithms.filter(a => a.kinds.includes(t.kind));
+  const algo = chosenAlgo(t, st);
+  const open = !!algo && !!optionsOpen.value[t.track];
+  const group = (label, list) => list.length > 0 && html`
+    <optgroup label=${label}>${list.map(x => html`<option key=${x.name} value=${x.name} title=${x.description}>
+      ${spaced(x.name)}</option>`)}</optgroup>`;
+  const edits = html`
+    <button class="ghost small" disabled=${!t.undo} title="Undo the last write to this track"
+      onClick=${() => post("undo", {}, "Undo")}>${t.undo ? `Undo (${t.undo})` : "Undo"}</button>
+    <button class="ghost small" disabled=${!!armed} title="Remove all notes of this track (Undo brings them back)"
+      onClick=${() => confirm(`Clear all notes of track ${t.track}?`) && post("clear", {}, "Clear")}>Clear</button>`;
+  if (!algo) return html`<div class="track-line"><span class="spacer"></span>${edits}</div>`;
   return html`
-    <div class="group">
-      <select aria-label="Algorithm" value=${algo} onChange=${e => setKey(algoChoice, t.track, e.target.value)}>
-        ${algos.map(a => html`<option key=${a.name} value=${a.name} title=${a.description}>${spaced(a.name)}</option>`)}
+    <div class="track-line algo-line">
+      <button class="fold" aria-expanded=${open} aria-controls=${`algo-area-${t.track}`}
+        title=${open ? "Hide the algorithm" : "Show the algorithm: its options, Apply"}
+        onClick=${() => setKey(optionsOpen, t.track, !open)}>
+        <svg class="tri" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+          <path d="M1.5 3.5 L10.5 3.5 L6 9.5 Z" fill="currentColor" /></svg></button>
+      <select class="algo" aria-label=${`Algorithm of track ${t.track}`} value=${algo.name}
+        onChange=${e => chooseAlgo(t, e.target.value)}>
+        ${group("Create (replaces the notes)", algos.filter(a => a.initializes))}
+        ${group("Vary (changes the notes)", algos.filter(a => !a.initializes))}
       </select>
-      <button class="ghost" disabled=${!!armed}
-        title=${initialize ? "Replace the sequence with generated notes" : "Run the algorithm once"}
-        onClick=${() => post("generate", { algorithm: algo }, initialize ? "Initialize" : "Vary")}>
-        ${initialize ? "Initialize" : "Vary"}</button>
+      <span class="algo-desc" title=${algo.description}>${algo.description}</span>
+      ${edits}
+    </div>
+    ${open && html`<${GenOptions} key=${algo.name} t=${t} st=${st} algo=${algo} data=${data} armed=${armed} post=${post} />`}`;
+}
+
+// The algorithm's area: the few options it asks for (the rest are in the Settings tab), as it last ran on this
+// track, else as set in the Settings tab. Apply runs it (the area stays: change, apply again); Save as default
+// puts them in the Settings tab. An algorithm with a plan says what a run would do as the options change, and when
+// the pattern's length does not suit it, offers the lengths that would (the length and the notes: one undo). Last,
+// generative mode where the device has controls: a control drives this algorithm (or what is armed, and its state).
+function GenOptions({ t, st, algo, data, armed, post }) {
+  const box = useRef(null);
+  const draft = useRef(null);
+  const [setup, setSetup] = useState(null);
+  const [error, setError] = useState("");
+  const [plan, setPlan] = useState(null);
+  const [edits, setEdits] = useState(0);  // (the form changed: ask for the plan again)
+  const [rev, setRev] = useState(0);  // (the options changed elsewhere, e.g. a controller's knob: the form again)
+  const touched = useRef(0);  // (when the form was last changed here)
+  const sel = t.selection && t.selection.algorithm === algo.name ? t.selection.options || {} : null;
+  const sid = encodeURIComponent(`generators:${algo.name}`);
+  useEffect(() => {
+    let live = true;
+    api(`/api/ui/setups/${sid}`).then(su => live && setSetup(su)).catch(e => live && setError(e.message));
+    return () => { live = false; };
+  }, [sid]);
+  // the form, with the last options on this track over the setup's values
+  useLayoutEffect(() => {
+    if (!setup) return;
+    const d = clone(setup.values);
+    const last = sel && Object.keys(sel).length ? sel : (lastOptions.value[t.track] || {})[algo.name] || {};
+    for (const p of algo.asks) if (getPath(last, p) !== undefined) setPath(d, p, clone(getPath(last, p)));
+    draft.current = d;
+    if (!algo.asks.length || !box.current) { setEdits(n => n + 1); return; }  // (no options: only the plan)
+    const ui = { ...(setup.schema._ui || {}), ownTrack: t.track };  // (its own track: not a choice of "#track")
+    const el = box.current;
+    el.replaceChildren(...fields(setup.schema, d, "", ui, { only: algo.asks, help: false, drag: true }));
+    showIf(el, d, ui);
+    // a change: the fields that depend on it, and the plan again (typing: after a pause)
+    let timer = 0;
+    const changed = e => {
+      showIf(el, d, ui);
+      touched.current = Date.now();
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        setEdits(n => n + 1);
+        api(`/api/ui/track/${t.track}/selection`, "POST", { algorithm: algo.name, options: chosen() })
+          .catch(e => toast(e.message, true));  // (kept on the server: a controller turns from there)
+      }, e.type === "input" ? 400 : 0);
+    };
+    el.addEventListener("change", changed);
+    el.addEventListener("input", changed);
+    setEdits(n => n + 1);
+    return () => { clearTimeout(timer); el.removeEventListener("change", changed); el.removeEventListener("input", changed); };
+  }, [setup, rev]);
+  // options changed elsewhere (a controller): the form again, unless it is being changed here
+  useEffect(() => {
+    if (!sel || !draft.current || Date.now() - touched.current < 2500) return;
+    const differs = algo.asks.some(p => getPath(sel, p) !== undefined
+      && JSON.stringify(getPath(sel, p)) !== JSON.stringify(getPath(draft.current, p)));
+    if (differs) setRev(n => n + 1);
+  }, [JSON.stringify(sel)]);
+  // the plan for these options, on the pattern as it is now
+  const steps = data && data.grid ? data.grid.steps : null;
+  useEffect(() => {
+    if (!edits || !draft.current) return;
+    let live = true;
+    api(`/api/ui/track/${t.track}/preview`, "POST", { algorithm: algo.name, options: chosen() })
+      .then(p => live && setPlan(p)).catch(e => live && setPlan({ error: e.message }));
+    return () => { live = false; };
+  }, [edits, steps, t.key]);
+  const chosen = () => {
+    const o = {};
+    for (const p of algo.asks) setPath(o, p, clone(getPath(draft.current, p)));
+    return o;
+  };
+  const asks = algo.asks.length > 0;
+  const generate = steps => {
+    const o = chosen();
+    if (asks) rememberOptions(t.track, algo.name, o);
+    act(`/api/ui/track/${t.track}/generate`, { algorithm: algo.name, options: o, ...(steps ? { steps } : {}) },
+      "Apply");
+  };
+  const save = async () => {
+    try {
+      const r = await api(`/api/ui/setups/${sid}`, "PUT", { values: draft.current });
+      toast(`${spaced(algo.name)}: saved as the default` + (r.notes.length ? ` (notes: ${r.notes.join("; ")})` : ""));
+    } catch (e) { toast(`Not saved: ${e.message}`, true); }
+  };
+  const blocked = !!(plan && plan.error);
+  const misfit = plan && plan.fits === false;
+  return html`
+    <div class="gen-options" id=${`algo-area-${t.track}`} role="group" aria-label=${`Options of ${spaced(algo.name)}`}>
+      ${error ? html`<div class="notice">${error}</div>`
+        : asks ? html`<div class="gen-fields" ref=${box}>${!setup && "loading…"}</div>`
+        : html`<div class="gen-none hint">No options before a run.</div>`}
+      ${plan && (plan.error ? html`<div class="gen-plan error" role="alert">${plan.error}</div>`
+        : plan.text && html`<div class="gen-plan ${misfit ? "misfit" : ""}">${plan.text}</div>`)}
+      ${misfit && plan.lengths && plan.lengths.length > 0 && html`
+        <div class="gen-lengths"><span class="hint">Change the length and apply:</span>
+          ${plan.lengths.map(x => html`<button key=${x.steps} class="ghost" onClick=${() => generate(x.steps)}
+            title=${`Make the pattern ${x.steps} steps long, then apply (one Undo reverts both)`}>${x.text}</button>`)}
+        </div>`}
+      <div class="gen-foot">
+        <button class="primary" disabled=${!setup || blocked || !!armed} onClick=${() => generate()}
+          title=${armed ? "Disarm the generative mode first"
+            : algo.initializes ? "Replace the notes with generated ones" : "Run the algorithm once on the notes"}>
+          ${misfit ? `Apply at ${steps} steps` : "Apply"}</button>
+        ${asks && html`<button class="ghost" disabled=${!setup} onClick=${save}
+          title="Keep these choices in the Settings tab (also for generative mode)">Save as default</button>`}
+        <span class="hint">more settings: Settings tab → Algorithms</span>
+        ${can("controls") && html`<span class="spacer"></span>
+          ${armed ? html`<${Armed} armed=${armed} post=${post} />`
+                  : html`<${Arm} t=${t} st=${st} algo=${algo.name} post=${post} />`}`}
+      </div>
     </div>`;
 }
 
@@ -337,6 +653,7 @@ function Arm({ t, st, algo, post }) {
   const control = (preferred || {}).name;
   return html`
     <div class="group">
+      <span class="hint">Drive from</span>
       <select aria-label="Control" value=${control} onChange=${e => setKey(controlChoice, t.track, e.target.value)}>
         ${ctrls.map(c => html`<option key=${c.name} value=${c.name} title=${c.description}>${`${c.name} (${c.kind})`}</option>`)}
       </select>

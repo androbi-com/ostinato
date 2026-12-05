@@ -1,0 +1,68 @@
+{
+  "_doc": "rhythm_reshaper: a new rhythm on sixteenths for a line (sparse, syncopated, short: funk-like), the harmony kept: each new note takes the chord sounding there in the line, a push (the sixteenth before a beat) the next beat's. Run it on a simple line (e.g. quarter notes over a chord progression); rhythmic_swapper and melodic_swapper then vary the result. Keys starting with _ are comments.",
+  "notes_per_bar": 5,
+  "_notes_per_bar": "How many notes a bar (of its sixteenths; the bar's first beat counted, with keep_one). Fewer: sparser.",
+  "syncopation": 0.6,
+  "_syncopation": "0: the notes fall mostly on the beats; 1: mostly on the off-sixteenths, the 'e' and the 'a' (the push into the next beat).",
+  "length": "short",
+  "_length": "short: one sixteenth (rests between); mixed: one or two; held: up to the next note.",
+  "repeat": "1 bar",
+  "_repeat": "1 bar: one bar's rhythm in every bar; 2 bars: a two-bar rhythm repeated; none: a new rhythm in every bar.",
+  "ghosts": 0.0,
+  "_ghosts": "How likely a note gets a soft repeat (a ghost note) on the sixteenth after it, where there is room.",
+  "keep_one": true,
+  "_keep_one": "The bar's first beat always has a note (the one).",
+  "push_pitch": true,
+  "_push_pitch": "A note on the last sixteenth before a beat takes the next beat's chord (it anticipates it); off: the chord sounding there.",
+  "reshape_from": "original",
+  "_reshape_from": "original: every run reshapes the line as it was before the first of a series of runs (the harmony stays the original's); current: the track as it is.",
+  "seed": null,
+  "_seed": "null: different every time; a number: repeatable results.",
+  "_ui": {
+    "choices": {
+      "length": [
+        "short",
+        "mixed",
+        "held"
+      ],
+      "repeat": [
+        "1 bar",
+        "2 bars",
+        "none"
+      ],
+      "reshape_from": [
+        "original",
+        "current"
+      ]
+    },
+    "labels": {
+      "length": {
+        "short": "short (1/16)",
+        "mixed": "1/16 or 1/8",
+        "held": "held to the next"
+      },
+      "repeat": {
+        "1 bar": "repeat 1 bar",
+        "2 bars": "repeat 2 bars",
+        "none": "new every bar"
+      }
+    },
+    "ranges": {
+      "notes_per_bar": [
+        1,
+        16,
+        1
+      ],
+      "syncopation": [
+        0,
+        1,
+        0.05
+      ],
+      "ghosts": [
+        0,
+        1,
+        0.05
+      ]
+    }
+  }
+}

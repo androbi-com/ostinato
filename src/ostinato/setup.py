@@ -36,7 +36,13 @@ def _same_type(a: Any, b: Any) -> bool:
     return type(a) is type(b)
 
 
-def _merge(default: Any, user: Any, where: str, notes: list[str]) -> Any:
+def _track_paths(defaults: dict) -> frozenset[str]:
+    """The settings that may also be a track number: those whose _ui choices offer "#track" (paths below the
+    setup's name)."""
+    return frozenset(p for p, c in defaults.get("_ui", {}).get("choices", {}).items() if "#track" in c)
+
+
+def _merge(default: Any, user: Any, where: str, notes: list[str], tracks: frozenset[str] = frozenset()) -> Any:
     """The user's value where it has the default's JSON type (dicts merged key by key); else the default."""
     if isinstance(default, dict):
         if not isinstance(user, dict):
@@ -60,7 +66,7 @@ def _merge(default: Any, user: Any, where: str, notes: list[str]) -> Any:
         for k, dv in default.items():
             if k.startswith("_"):
                 continue
-            out[k] = _merge(dv, user[k], f"{where}.{k}", notes) if k in user else _strip(copy.deepcopy(dv))
+            out[k] = _merge(dv, user[k], f"{where}.{k}", notes, tracks) if k in user else _strip(copy.deepcopy(dv))
         for k in user:
             if k not in default and not k.startswith("_"):
                 notes.append(f"{where}.{k}: unknown setting, ignored")
@@ -69,6 +75,8 @@ def _merge(default: Any, user: Any, where: str, notes: list[str]) -> Any:
         return user
     if _same_type(default, user):
         return user
+    if isinstance(user, int) and not isinstance(user, bool) and where.partition(".")[2] in tracks:
+        return user  # (a track number, where the choices offer them)
     notes.append(f"{where}: expected {type(default).__name__}, got {json.dumps(user)}: using the default "
                  f"{json.dumps(default)}")
     return copy.deepcopy(default)
@@ -120,13 +128,15 @@ class Setup:
         source = "defaults"
         if path.exists():
             try:
-                values = _merge(defaults, json.loads(path.read_text(encoding="utf-8")), cls.name, notes)
+                values = _merge(defaults, json.loads(path.read_text(encoding="utf-8")), cls.name, notes,
+                                _track_paths(defaults))
                 source = "user file"
             except (OSError, json.JSONDecodeError) as e:
                 notes.append(f"{path} is not valid JSON ({e}): using the defaults")
                 source = "defaults (user file invalid)"
         if override:
-            values = _merge(defaults, _deep_update(copy.deepcopy(values), override, defaults), cls.name, notes)
+            values = _merge(defaults, _deep_update(copy.deepcopy(values), override, defaults), cls.name, notes,
+                            _track_paths(defaults))
             source += " + call options"
         values = cls.check(values, notes)
         return LoadedConfig(values, source, path, notes)
@@ -146,7 +156,7 @@ class Setup:
         file would be, the defaults' comments kept. -> the setup as it now loads (its notes say what was ignored)."""
         defaults = cls.defaults()
         notes: list[str] = []
-        merged = cls.check(_merge(defaults, values, cls.name, notes), notes)
+        merged = cls.check(_merge(defaults, values, cls.name, notes, _track_paths(defaults)), notes)
         path = cls.user_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(_with_comments(defaults, merged), indent=2) + "\n", encoding="utf-8")

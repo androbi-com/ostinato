@@ -1,0 +1,63 @@
+{
+  "_doc": "rhythm_align: aligns a line's rhythm with another track's (the guide's): its important hits shared (the bar's first beat, pushes before a beat, accents, chord changes), notes of its own besides; the pitches stay in their order. Copy this file to your setup folder and change any value; keys starting with _ are comments.",
+  "guide": "auto",
+  "_guide": "The track to align with: a track number, or \"auto\" (the first other track with chords, else with notes; not drums: choose a drum track by its number).",
+  "match": "key hits",
+  "_match": "How many of the guide's hits the line shares, in each bar: \"key hits\" (the important ones: a similar feel), \"most hits\", \"all hits\" (locked together).",
+  "feel": "together",
+  "_feel": "Where the line's other notes go: \"together\" (on the guide's other hits, then elsewhere in the bar), \"answer\" (in its rests: call and response).",
+  "extra_notes": 1,
+  "_extra_notes": "Notes a bar besides the shared hits (0: only those).",
+  "length": "held",
+  "_length": "held: each note up to the next one; short: one step (rests between); mixed: one to three steps.",
+  "push_pitch": true,
+  "_push_pitch": "A push (a note just before a beat) takes the note the line has on that beat, as in funk.",
+  "align_from": "original",
+  "_align_from": "original: every run aligns the line as it was before the first run (a new try each time); current: the track as it is now.",
+  "seed": null,
+  "_seed": "null: a new rhythm every run; a number: the same one again.",
+  "_ui": {
+    "choices": {
+      "guide": [
+        "auto",
+        "#track"
+      ],
+      "match": [
+        "key hits",
+        "most hits",
+        "all hits"
+      ],
+      "feel": [
+        "together",
+        "answer"
+      ],
+      "length": [
+        "held",
+        "short",
+        "mixed"
+      ],
+      "align_from": [
+        "original",
+        "current"
+      ]
+    },
+    "labels": {
+      "feel": {
+        "together": "together with it",
+        "answer": "in its rests (answer)"
+      },
+      "length": {
+        "held": "held to the next",
+        "short": "short (1 step)",
+        "mixed": "mixed"
+      }
+    },
+    "ranges": {
+      "extra_notes": [
+        0,
+        16,
+        1
+      ]
+    }
+  }
+}

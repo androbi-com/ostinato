@@ -15,6 +15,9 @@
   --ok: #2f9e55;
   --warn: #c98a12;
   --off: #a7a5a0;
+  --mute: #f08a24;
+  --solo: #e8c547;
+  --active: #d64545;
   --shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 4px 16px rgba(0, 0, 0, .04);
   --radius: 12px;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
@@ -91,25 +94,56 @@ input[type="range"] { accent-color: var(--accent); width: 160px; vertical-align:
 
 /* ---- track cards */
 .track {
+  --lead: 92px;  /* (the head's padding, the triangle, the number and their gaps: where the sound starts) */
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
   margin-bottom: 16px; overflow: hidden;
 }
-.track-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; flex-wrap: wrap; }
+/* the head: a grid, so that the sound (line 1) and the mix (line 2) start in the same column */
+.track-head { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; column-gap: 10px;
+  row-gap: 8px; padding: 12px 16px; }
+.track-head .fold, .algo-line .fold { margin-right: 0; }
+.head-line, .head-mix { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.head-mix { grid-column: 3; gap: 14px; }
+.track-head .spacer, .track-line .spacer, .gen-foot .spacer { flex: 1; }
+/* the mute button: M, orange while muted */
+button.mute { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0;
+  border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink); font-weight: 700;
+  font-size: 13px; line-height: 1; cursor: pointer; flex: none; }
+button.mute:hover { border-color: var(--muted); }
+button.mute.on { background: var(--mute); border-color: var(--mute); color: #1d1d1f; }
+button.mute.solo.on { background: var(--solo); border-color: var(--solo); }
+.head-mix button.solo + button.mute { margin-left: -8px; }
+/* the body's lines (key and pattern; the algorithm) start under the sound too */
+.track-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 16px 8px var(--lead);
+  font-size: 13px; }
+.track-body { border-top: 1px solid var(--line); padding-top: 4px; }
+.track-pattern { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.vsep { width: 1px; height: 20px; background: var(--line); margin: 0 2px; }
+.algo-line { padding-left: calc(var(--lead) - 38px); }
+select.algo { width: auto; min-width: 0; padding: 3px 6px; font-size: 13px; }
+.algo-desc { flex: 1 1 160px; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.armed-chip.small { padding: 1px 8px; font-size: 12px; }
 /* fold / unfold (accordion): the triangle points down when open, right when folded */
 .fold { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted);
   display: grid; place-items: center; cursor: pointer; flex: none; margin-right: -4px; }
 .fold:hover { background: var(--grid); color: var(--ink); }
 .fold:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .fold .tri { display: block; transition: transform .15s ease; }
-.track.collapsed .fold .tri { transform: rotate(-90deg); }
+.fold[aria-expanded="false"] .tri { transform: rotate(-90deg); }
 .track.collapsed .track-body { display: none; }
-.track.collapsed .track-head .seg { display: none; }
 @media (prefers-reduced-motion: reduce) { .fold .tri { transition: none; } }
 .track-num {
   width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; font-weight: 700;
   background: color-mix(in srgb, var(--note) 15%, transparent); color: var(--note);
 }
 .track.drums .track-num { background: color-mix(in srgb, var(--drum) 15%, transparent); color: var(--drum); }
+button.track-num { border: 0; padding: 0; cursor: pointer; font: inherit; font-weight: 700; }
+button.track-num:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.track.active .track-num, .track.drums.active .track-num { background: var(--active); color: #fff; }
+.track.active { box-shadow: var(--shadow), inset 3px 0 0 var(--active); }
+.range-value { font-size: 12px; font-variant-numeric: tabular-nums; min-width: 3em; }
+.range-value.empty { color: var(--muted); font-style: italic; }
 .track-title { font-weight: 600; }
 select.track-title.sound { max-width: 260px; font: inherit; font-weight: 600; }
 .tag { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--grid); color: var(--muted); }
@@ -119,6 +153,17 @@ select.track-title.sound { max-width: 260px; font: inherit; font-weight: 600; }
 .track-key { display: inline-flex; align-items: center; gap: 4px; }
 .track-key select, .shared-key select { padding: 3px 6px; font-size: 13px; width: auto; min-width: 0; }
 .track-head .spacer { flex: 1; }
+.remove-track { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent;
+  color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; }
+.remove-track:hover:not(:disabled) { background: var(--grid); color: var(--ink); }
+.remove-track:disabled { opacity: .35; cursor: default; }
+.move-track { display: inline-flex; gap: 2px; }
+.move-track button { width: 24px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent;
+  color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer; }
+.move-track button:hover:not(:disabled) { background: var(--grid); color: var(--ink); }
+.move-track button:disabled { opacity: .35; cursor: default; }
+.add-track { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
+.add-track .hint { color: var(--muted); font-size: 12px; }
 .pattern { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 13px; }
 .pattern input[type="number"] { width: 4.2em; padding: 3px 6px; font-size: 13px; }
 .pattern select, select.signature { padding: 3px 6px; font-size: 13px; }
@@ -126,19 +171,14 @@ select.track-title.sound { max-width: 260px; font: inherit; font-weight: 600; }
 .seg button { border: 0; background: transparent; padding: 4px 10px; cursor: pointer; color: var(--muted); }
 .seg button[aria-pressed="true"] { background: var(--grid); color: var(--ink); font-weight: 600; }
 
-.roll { padding: 0 16px 4px; overflow-x: auto; }
+.roll { padding: 0 16px 4px; overflow-x: auto; }  /* (a long pattern wraps into lines: roll.js) */
 .roll svg { display: block; min-width: 640px; }
 .staff { padding: 8px 16px; background: #fff; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .staff img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 .staff .loading { color: #777; padding: 24px; text-align: center; }
 .empty { color: var(--muted); padding: 10px 16px 14px; font-style: italic; }
 
-.track-actions {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 16px 14px;
-  border-bottom: 1px solid var(--line);
-}
-.track-actions .group { display: flex; align-items: center; gap: 6px; }
-.track-actions .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
+.gen-foot .group { display: flex; align-items: center; gap: 6px; }
 .armed-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px; font-size: 13px;
   background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-weight: 600;
@@ -267,6 +307,8 @@ label.check { display: inline-flex; align-items: center; gap: 4px; font-size: 13
 .states-list td.small { font-size: 12px; color: var(--muted); }
 .states-list td.actions { white-space: nowrap; text-align: right; }
 .states-list .tag { margin-left: 6px; }
+.states-list tr.current td { background: var(--grid); }
+.project-head .hint, .card > .hint { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
 .states-loaded pre.summary { white-space: pre-wrap; font-size: 12px; color: var(--muted); margin: 0; }
 ul.compare { margin: 0; padding-left: 18px; font-size: 13px; }
 ul.compare li.diff { color: var(--ink); }
@@ -353,3 +395,63 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
   font-size: 12.5px; color: var(--muted); cursor: pointer; }
 .pool-tag:hover { border-color: var(--muted); color: var(--ink); }
 .pool-tag[aria-pressed="true"] { background: var(--grid); color: var(--ink); border-color: var(--accent); font-weight: 600; }
+
+/* the Transfer tab */
+.transfer-link .row { gap: 10px; margin: 4px 0; }
+.transfer-tracks td.diff { color: var(--warn); }
+.transfer-tracks td.same { color: var(--ok); }
+.link-tag { cursor: pointer; margin-left: 8px; }
+.project-bar .project-name { font-size: 15px; }
+.project-bar select.menu, .sequence-bar select.menu { width: auto; }
+.sequence-bar select.menu { min-width: 0; padding: 3px 8px; }
+.folder-offer { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; margin: 0 0 12px; font-size: 13px; }
+.folder-offer span { flex: 1; min-width: 260px; }
+
+/* ---- an algorithm's options before a run (the Tracks view) */
+.gen-options { margin: 0 16px 10px var(--lead); padding: 10px 14px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.gen-none { font-size: 13px; }
+.hint { color: var(--muted); font-size: 12px; }
+.gen-fields { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.gen-fields .field { display: flex; flex-direction: column; gap: 3px; padding: 0; border: 0; }
+.gen-fields .field > label { padding: 0; font-size: 12px; color: var(--muted); font-weight: 500; text-transform: capitalize; }
+.gen-foot { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+.field[hidden] { display: none; }
+.gen-plan { margin-top: 10px; color: var(--muted); font-size: 13px; }
+.gen-plan.misfit { color: var(--warn); }
+.gen-plan.error { color: var(--accent); }
+.gen-lengths { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+
+/* the Settings tab's MIDI controllers */
+.controllers { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.controllers .ctl { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--panel); }
+.controllers .ctl-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.controllers .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--off); }
+.controllers .ctl.on .dot { background: var(--ok); }
+.controllers .ctl-bind summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-top: 4px; }
+.controllers .ctl-actions { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 16px; margin-top: 6px; }
+.controllers .ctl-action { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.controllers .ctl-action .a { min-width: 8.5em; }
+.controllers .ctl-action .b { flex: 1; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.controllers .ctl-action.learning .b { color: var(--active); font-style: italic; }
+.controllers .ctl-recent { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+
+/* the sequence buttons: the one playing pressed, the one that starts at the switch yellow */
+.seq-buttons button { min-width: 28px; font-variant-numeric: tabular-nums; }
+.seq-buttons button.cued { background: var(--solo); border-color: var(--solo); color: #222; animation: cue-blink 1s steps(2) infinite; }
+@keyframes cue-blink { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .seq-buttons button.cued { animation: none; } }
+
+/* a number in a range as a value box you drag (form.js dragBox) */
+.drag-box { position: relative; display: inline-flex; align-items: center; justify-content: center; min-width: 4.2em;
+  height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
+  cursor: ns-resize; user-select: none; touch-action: none; overflow: hidden; font-variant-numeric: tabular-nums; }
+.drag-box .fill { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 22%, transparent);
+  pointer-events: none; }
+.drag-box .v { position: relative; font-weight: 600; }
+/* a note sounding now (playhead.js) */
+.roll g.sounding > rect:first-child { fill: var(--accent); fill-opacity: 1; }
+.drag-box.empty .v { font-weight: 400; color: var(--muted); }
+.drag-box:hover, .drag-box.dragging { border-color: var(--accent); }
+.drag-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.drag-box input { position: relative; width: 4em; border: 0; background: transparent; text-align: center; font: inherit; }

@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from conftest import wait_for
+from conftest import LEGACY, four_tracks, wait_for
 from ostinato import states as ST
 from ostinato.backends.virtual_gm import player as PL
 from ostinato.backends.virtual_gm.backend import DeviceSetup, VirtualBackend, player_config
@@ -36,6 +36,7 @@ def ext(tmp_path):
     p = PL.Player(tmp_path / "project.json", "auto", events.append,
                   names=lambda: ["loopMIDI Port 4", "Microsoft GS Wavetable Synth 0"], opener=opener,
                   in_names=lambda: ["loopMIDI Port 3", "Akai Network - MIDI 0"], in_opener=in_opener)
+    p.handle("tracks", {"kinds": LEGACY})
     p.start()
     yield p, outs, ins, events
     p.close()
@@ -53,7 +54,7 @@ def notes(out):
 
 def test_external_sound_is_notes_on_its_channels(ext):
     p, outs, _, _ = ext
-    p.handle("config", {"output": "loopmidi", "sound": "external", "channels": [4, 5, 6, 0],
+    p.handle("config", {"output": "loopmidi", "sound": "external", "drum_channel": 0,
                         "drum_map": {"36": 48, "42": -1}, "mix_cc": True})
     pattern(p, 0, seq(*[ev(i, 60) for i in range(16)]))
     pattern(p, 3, seq(ev(0, 36, 42, 38), ev(8, 36), kind="drums"))
@@ -63,9 +64,9 @@ def test_external_sound_is_notes_on_its_channels(ext):
     assert wait_for(lambda: len(notes(o)) >= 6)
     p.handle("track", {"track": 0, "program": 30})
     assert not [m for m in o.sent if m[0] & 0xF0 == 0xC0]  # (no program changes)
-    assert [0xB4, 7, 100] in o.sent and [0xB0, 7, 100] in o.sent  # (the mix on the track's channel)
+    assert [0xB1, 7, 100] in o.sent and [0xB0, 7, 100] in o.sent  # (the mix on the track's channel)
     chans = {m[0] & 15 for m in notes(o)}
-    assert chans == {4, 0}
+    assert chans == {1, 0}  # (the drums on channel 1, the melodic tracks on the others: 2, 3 ...)
     drums = [m[1] for m in notes(o) if m[0] & 15 == 0]
     assert 48 in drums and 38 in drums and 36 not in drums and 42 not in drums  # (mapped; -1: not played)
     p.handle("stop", {})
@@ -85,14 +86,14 @@ def test_external_sound_without_mix_and_auto(ext):
 
 def test_back_to_general_midi(ext):
     p, outs, _, _ = ext
-    p.handle("config", {"output": "loopMIDI", "sound": "external", "channels": [4, 5, 6, 0]})
+    p.handle("config", {"output": "loopMIDI", "sound": "external", "drum_channel": 0})
     p.handle("play", {})
     p.handle("config", {"sound": "general midi"})  # (the same port, General MIDI again: channels and programs)
     o = outs[-1]
     assert len(outs) == 2 and outs[0].closed and [0xC9, 0] in o.sent and [0xC0, 0] in o.sent
 
 
-@pytest.mark.parametrize("bad", [{"sound": "fm"}, {"clock": "midi"}, {"channels": [1, 2]}, {"what": 1},
+@pytest.mark.parametrize("bad", [{"sound": "fm"}, {"clock": "midi"}, {"drum_channel": "a"}, {"outputs": "x"}, {"what": 1},
                                  {"drum_map": {"x": 1}}, {"latency_ms": "a"}])
 def test_config_refused(bad):
     p = PL.Player(None, "none", names=lambda: [])
@@ -208,13 +209,13 @@ def test_clock_input_missing():
 
 def test_settings_to_the_player(cfgdir):
     c = DeviceSetup.load_config().values
-    assert player_config(c) == {**PL.default_config(), "channels": [0, 1, 2, 9]}
+    assert player_config(c) == PL.default_config()
     assert c["drum_preset"] == "General MIDI" and c["drum_keys"]["36"] == "KICK"
     keys = {k: v for k, v in c["drum_keys"].items() if k != "36"}  # (the kick from 36 to 24)
     conf = DeviceSetup.save({**c, "sound": "external", "output": "auto", "clock": "external",
-                             "channels": {**c["channels"], "track_2": 17}, "drum_keys": {**keys, "24": "KICK"}})
+                             "drum_channel": 17, "drum_keys": {**keys, "24": "KICK"}})
     v = conf.values
-    assert v["channels"]["track_2"] == 2 and any("needs its MIDI port" in n for n in conf.notes)
+    assert v["drum_channel"] == 10 and any("needs its MIDI port" in n for n in conf.notes)
     assert any("needs its MIDI input" in n for n in conf.notes)
     assert v["drum_preset"] == "General MIDI"  # (changed, still from that preset)
     assert player_config(v)["drum_map"] == {"36": 24}  # (only what differs from General MIDI)
@@ -253,6 +254,7 @@ def test_older_drum_map_is_taken_over(cfgdir):
 def test_backend_with_external_sound(cfgdir):
     (cfgdir / "virtual_gm").mkdir()
     (cfgdir / "virtual_gm" / "device.json").write_text('{"output": "none", "sound": "external"}')
+    four_tracks()
     b = VirtualBackend()
     b.start(None)
     try:
@@ -346,6 +348,7 @@ def test_drum_rows_follow_the_drum_map(cfgdir):
     (cfgdir / "virtual_gm").mkdir()
     (cfgdir / "virtual_gm" / "device.json").write_text('{"output": "none", "sound": "external"}')
     drum_map("live impulse", {"Slot 1": "kick", "Slot 2": "snare", "Slot 7": "hi-hat"})
+    four_tracks()
     b = VirtualBackend()
     b.start(None)
     try:

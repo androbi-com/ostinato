@@ -1,0 +1,61 @@
+{
+  "_doc": "transpose: moves the notes of the track (all, or a part of the pattern) up or down by a number of semitones; the rhythm, velocities and extras stay. Copy this file to your setup folder and change any value; keys starting with _ are comments.",
+  "semitones": 1,
+  "_semitones": "How far: -12..12 semitones (negative: down; 12: an octave). A note that would leave the MIDI range moves by octaves back into it.",
+  "part": "all",
+  "_part": "Which notes move: all, those of the first or the second half of the pattern, or of some bars (from bar, to bar). A note belongs where it starts.",
+  "from_bar": 1,
+  "_from_bar": "With part \"bars\": the first bar whose notes move (1: the pattern's first).",
+  "to_bar": null,
+  "_to_bar": "With part \"bars\": the last bar whose notes move; empty: to the pattern's end.",
+  "_ui": {
+    "ranges": {
+      "semitones": [
+        -12,
+        12,
+        1
+      ],
+      "from_bar": [
+        1,
+        64,
+        1
+      ],
+      "to_bar": [
+        1,
+        64,
+        1
+      ]
+    },
+    "choices": {
+      "part": [
+        "all",
+        "first half",
+        "second half",
+        "bars"
+      ]
+    },
+    "labels": {
+      "part": {
+        "all": "all notes",
+        "first half": "first half",
+        "second half": "second half",
+        "bars": "some bars"
+      }
+    },
+    "placeholders": {
+      "to_bar": "empty: to the end"
+    },
+    "show_if": {
+      "from_bar": {
+        "part": [
+          "bars"
+        ]
+      },
+      "to_bar": {
+        "part": [
+          "bars"
+        ]
+      }
+    }
+  }
+}

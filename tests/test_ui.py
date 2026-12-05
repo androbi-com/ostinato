@@ -94,8 +94,11 @@ def test_state_tracks_staff(ui):
     assert st == 200 and s["backend"].startswith("FM-1 with SLOOP") and len(s["tracks"]) == 4
     assert {"writer", "mixer"} <= set(s["capabilities"]) and {x["name"] for x in s["controls"]} == {"knob", "keys"}
     assert all(t["muted"] is False for t in s["tracks"])
-    assert [a["name"] for a in s["algorithms"]][:3] == ["random_initializer", "initialize_fotf", "melodic_swapper"]
-    assert [a["name"] for a in s["algorithms"] if a["initializes"]] == ["random_initializer", "initialize_fotf"]
+    assert [a["name"] for a in s["algorithms"]][:9] == ["chord_progression", "chord_melody", "bass_line",
+                                                    "initialize_fotf", "melodic_swapper", "rhythmic_swapper",
+                                                    "rhythm_align", "rhythm_reshaper", "transpose"]
+    assert [a["name"] for a in s["algorithms"] if a["initializes"]] == ["chord_progression", "chord_melody",
+                                                                              "bass_line", "initialize_fotf"]
     assert [a["name"] for a in s["algorithms"] if "drums" in a["kinds"]][0] == "initialize_fotf"
     st, t = c.json("GET", "/api/ui/track/1")
     assert st == 200 and t["grid"]["steps"] == 16 and t["events"][0]["notes"][0]["name"] == "A2"
@@ -110,7 +113,7 @@ def test_generate_undo_arm(ui):
     c, _, _ = ui
     _, before = c.json("GET", "/api/ui/track/1")
     st, r = c.json("POST", "/api/ui/track/1/generate", {"algorithm": "melodic_swapper",
-                                                         "options": {"notes_per_trigger": {"2": 1}}})
+                                                         "options": {"changes": {"mean": 2}, "variance": 0}})
     assert st == 200 and "melodic_swapper" in r["text"]
     _, after = c.json("GET", "/api/ui/track/1")
     assert [e["notes"] for e in after["events"]] != [e["notes"] for e in before["events"]]
@@ -207,20 +210,53 @@ def test_states_routes(ui):
     st, r = c.json("POST", "/api/ui/states/save", {"name": "ui test", "note": "n"})
     assert st == 200 and "saved" in r["text"]
     _, r = c.json("GET", "/api/ui/states")
-    assert r["states"][0]["name"] == "ui test" and r["loaded"] is None
+    assert "ui test" in [x["name"] for x in r["states"]] and r["loaded"] is None
+    assert r["project"]["sequence"] == "ui test"  # (saved as: the current one)
     c.json("POST", "/api/ui/track/1/clear", {})
+    st, r = c.json("POST", "/api/ui/states/show", {"name": "ui test"})
+    assert st == 200 and any(x.startswith("track 1: notes differ") for x in r["compare"])
     st, r = c.json("POST", "/api/ui/states/load", {"name": "ui test"})
     assert st == 200 and r["loaded"]["name"] == "ui test"
-    assert any(x.startswith("track 1: notes differ") for x in r["loaded"]["compare"])
-    st, r = c.json("POST", "/api/ui/states/apply", {"tracks": [1], "parts": ["notes"]})
-    assert st == 200 and "applied" in r["text"]
+    _, r = c.json("POST", "/api/ui/states/show", {"name": "ui test"})
+    assert r["compare"][0] == "track 1: as saved"
     _, r = c.json("GET", "/api/ui/states")
-    assert r["loaded"]["compare"][0] == "track 1: as saved"
-    assert {"ui test", "before apply"} <= {x["name"] for x in r["states"]}
+    assert "ui test" in {x["name"] for x in r["states"]}
     st, r = c.json("POST", "/api/ui/states/load", {"name": "nope"})
     assert st == 400
     st, r = c.json("POST", "/api/ui/states/delete", {"name": "ui test"})
+    assert st == 400 and "current sequence" in r["error"]  # (open another one first)
+    st, r = c.json("POST", "/api/ui/project/new_sequence", {"name": "other"})
     assert st == 200
+    _, s = c.json("GET", "/api/ui/state")
+    assert s["project"]["sequence"] == "other" and "ui test" in s["project"]["sequences"]
+    st, r = c.json("POST", "/api/ui/states/delete", {"name": "ui test"})
+    assert st == 200
+
+
+def test_project_routes(ui):
+    c, _, _ = ui
+    _, s = c.json("GET", "/api/ui/state")
+    first = s["project"]["name"]
+    st, r = c.json("POST", "/api/ui/project/new", {"name": "ui project"})
+    assert st == 200
+    _, s = c.json("GET", "/api/ui/state")
+    assert s["project"]["name"] == "ui project" and s["project"]["sequences"] == ["Sequence 1"]
+    st, r = c.json("POST", "/api/ui/project/delete", {"name": "ui project"})
+    assert st == 404  # (no such operation: a project is deleted by deleting its folder)
+    st, r = c.json("POST", "/api/ui/project/rename", {"name": "Sequence 1", "new": "Verse"})
+    assert st == 200
+    st, r = c.json("POST", "/api/ui/project/duplicate", {"new": "Verse 2"})
+    _, s = c.json("GET", "/api/ui/state")
+    assert st == 200 and s["project"]["sequences"] == ["Verse", "Verse 2"] and s["project"]["sequence"] == "Verse 2"
+    st, r = c.json("POST", "/api/ui/project/delete_sequence", {"name": "Verse 2"})
+    _, s = c.json("GET", "/api/ui/state")
+    assert st == 200 and s["project"]["sequence"] == "Verse"
+    st, r = c.json("POST", "/api/ui/project/open", {"name": first})
+    assert st == 200
+    st, r = c.json("POST", "/api/ui/project/adopt_folder", {})
+    _, s = c.json("GET", "/api/ui/state")
+    assert st == 200 and s["project"]["offer_folder"] is None and s["project"]["name"] == first
+    assert sorted(s["project"]["projects"]) == sorted([first, "ui project"])
 
 
 def test_not_connected_looks_like_no_device(ui):
@@ -273,15 +309,54 @@ def test_settings(ui, tmp_path):
     ids = {s["id"] for s in r["setups"]}
     assert {"generators:melodic_swapper", "generators:gesture", "fm1_sloop:knob"} <= ids
     ms = next(s for s in r["setups"] if s["id"] == "generators:melodic_swapper")
-    assert ms["schema"]["_ui"]["choices"]["chords"] == ["top", "skip"] and not ms["exists"]
-    vals = dict(ms["values"], max_leap="far", intensity_gain=1.5, notes_per_trigger={"1": 0.5, "4": 0.5})
+    assert ms["schema"]["_ui"]["choices"]["chords"] == ["top", "parallel", "skip"] and not ms["exists"]
+    vals = dict(ms["values"], max_leap="far", intensity_gain=1.5, changes={"mean": 2.5, "max_fraction": 0.4}, variance=0.5)
     st, r = c.json("PUT", "/api/ui/setups/generators:melodic_swapper", {"values": vals})
     assert st == 200 and r["exists"] and r["values"]["intensity_gain"] == 1.5 and r["values"]["max_leap"] == 7
-    assert r["values"]["notes_per_trigger"] == {"1": 0.5, "4": 0.5} and any("max_leap" in n for n in r["notes"])
+    assert r["values"]["changes"] == {"mean": 2.5, "min": 1, "max_fraction": 0.4} and r["values"]["variance"] == 0.5 and any("max_leap" in n for n in r["notes"])
     saved = json.loads((tmp_path / "generators" / "melodic_swapper.json").read_text())
     assert saved["intensity_gain"] == 1.5 and "_intensity_gain" in saved  # (the defaults' comments kept)
     st, r = c.json("DELETE", "/api/ui/setups/generators:melodic_swapper")
     assert st == 200 and not r["exists"] and r["values"]["intensity_gain"] == 0.5
+
+
+def test_algorithm_options_before_a_run(ui):
+    c, _, _ = ui
+    _, s = c.json("GET", "/api/ui/state")
+    cp = next(a for a in s["algorithms"] if a["name"] == "chord_progression")
+    assert cp["asks"][:4] == ["progression", "custom", "chord_length", "voicing"]
+    assert next(a for a in s["algorithms"] if a["name"] == "melodic_swapper")["asks"] == ["variance", "closeness", "vary_from",
+                                                                                      "harmony"]
+    # one setup, for the options form: its schema (the choices of progression: the names in its table) and values
+    st, su = c.json("GET", "/api/ui/setups/generators:chord_progression")
+    assert st == 200 and su["id"] == "generators:chord_progression" and su["values"]["progression"] == "ii-V7-I"
+    assert su["schema"]["_ui"]["choices"]["progression"] == ["@progressions", "custom"] and "I-IV-V-I" in su["values"]["progressions"]
+    assert c.json("GET", "/api/ui/setups/generators:nothing")[0] == 404
+    # a run with the options chosen (the setup itself unchanged)
+    st, r = c.json("POST", "/api/ui/track/1/generate", {"algorithm": "chord_progression", "options": {
+        "progression": "I-IV-V-I", "voicing": "seventh", "chord_length": "quarter"}})
+    assert st == 200 and "I-IV-V-I: C-F-G-C" in r["text"] and "seventh" in r["text"]
+    _, t = c.json("GET", "/api/ui/track/1")
+    assert [e["start"] for e in t["events"]][:4] == [0, 1, 2, 3] and all(len(e["notes"]) <= 4 for e in t["events"])
+    assert c.json("GET", "/api/ui/setups/generators:chord_progression")[1]["values"]["voicing"] == "triad"
+    assert cp["asks"][1] == "custom" and su["schema"]["_ui"]["show_if"] == {"custom": {"progression": "custom"}}
+    # the plan before a run: does the pattern suit the progression, and which lengths would
+    st, p = c.json("POST", "/api/ui/track/1/preview", {"algorithm": "chord_progression",
+                                                        "options": {"progression": "I-IV-V-I", "chord_length": "half"}})
+    assert st == 200 and p["fits"] is False and [x["steps"] for x in p["lengths"]] == [32]
+    st, p = c.json("POST", "/api/ui/track/1/preview", {"algorithm": "chord_progression",
+                                                        "options": {"progression": "custom", "custom": "I Z"}})
+    assert st == 200 and "not a chord" in p["error"]
+    st, p = c.json("POST", "/api/ui/track/1/preview", {"algorithm": "melodic_swapper"})
+    assert st == 200 and "fits" not in p  # (no plan)
+    # generate at the length offered: one write, one undo
+    st, r = c.json("POST", "/api/ui/track/1/generate", {"algorithm": "chord_progression", "steps": 32, "options": {
+        "progression": "I-IV-V-I", "chord_length": "half"}})
+    assert st == 200 and "length 32 steps (was 16)" in r["text"]
+    assert c.json("GET", "/api/ui/track/1")[1]["grid"]["steps"] == 32
+    c.json("POST", "/api/ui/track/1/undo", {})
+    assert c.json("GET", "/api/ui/track/1")[1]["grid"]["steps"] == 16
+    assert c.json("POST", "/api/ui/track/1/generate", {"algorithm": "chord_progression", "steps": 999})[0] == 400
 
 
 def test_length_and_signature(ui):
@@ -317,3 +392,21 @@ def test_tab_icon(ui):
     st, hd, body = c.req("GET", href)
     assert st == 200 and hd["content-type"] == "image/svg+xml" and body.startswith(b"<svg")
     assert Client(c.port).req("GET", href)[0] == 401
+
+
+def test_transfer_routes(ui):
+    """The Transfer tab: the device (here the simulated FM-1: it gives its edits back), the link, each track's fit;
+    send and take."""
+    c, _, _ = ui
+    st, r = c.json("GET", "/api/ui/transfer")
+    assert st == 200 and r["link"] == "on" and r["device"]["feedback"] and r["can_send"] and r["can_take"]
+    assert [t["track"] for t in r["tracks"]] == [1, 2, 3, 4] and all(t["fits"] is None for t in r["tracks"])
+    assert r["tracks"][0]["limits"]["max_steps"] == 64 and r["tracks"][0]["limits"]["offset_unit"] == 100 / 64
+    st, r = c.json("POST", "/api/ui/transfer/send", {})
+    assert st == 200 and "linked" in r["text"]
+    st, r = c.json("POST", "/api/ui/transfer/take", {})
+    assert st == 200 and "linked" in r["text"]
+    st, r = c.json("POST", "/api/ui/transfer/restore", {"name": "nothing"})
+    assert st == 400
+    _, s = c.json("GET", "/api/ui/state")
+    assert s["link"] == {"link": "on", "why": None}

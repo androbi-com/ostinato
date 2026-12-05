@@ -6,6 +6,16 @@ from ostinato.backends.fm1_sloop.backend import SloopBackend
 from ostinato.backends.fm1_sloop.sim import SimFM1
 
 
+LEGACY = ["melodic", "melodic", "melodic", "drums"]  # (the four tracks of before)
+
+
+def four_tracks():
+    """Ostinato's sequence with the four tracks of before (1-3 melodic, 4 the drums), as many tests use it."""
+    from ostinato.project import Project
+
+    Project.legacy().save()
+
+
 def wait_for(cond, timeout=60.0):  # (only a failure takes that long: a CI runner is slow)
     t0 = time.monotonic()
     while time.monotonic() - t0 < timeout:
@@ -13,6 +23,13 @@ def wait_for(cond, timeout=60.0):  # (only a failure takes that long: a CI runne
             return True
         time.sleep(0.02)
     return False
+
+
+@pytest.fixture(autouse=True)
+def _projects_folder(tmp_path, monkeypatch):
+    """Never the user's Documents/Ostinato: a projects folder of the test's own (not created: as before the offer)."""
+    monkeypatch.setenv("OSTINATO_PROJECTS_DIR", str(tmp_path / "Documents" / "Ostinato"))
+    monkeypatch.setenv("OSTINATO_NO_CONTROLLERS", "1")  # (a controller plugged in stays the user's)
 
 
 @pytest.fixture

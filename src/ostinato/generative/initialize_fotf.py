@@ -25,7 +25,7 @@ class InitializeFotf(Generator):
     description = ("Replaces a drum pattern with a simple four on the floor: the bass drum on every beat of the "
                    "track's time signature.")
     kinds = ("drums",)
-    order = 1
+    order = 2
     initializes = True
 
     def apply(self, ctx: GenContext) -> GenResult:

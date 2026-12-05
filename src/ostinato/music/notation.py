@@ -3,13 +3,17 @@
 - Melodic / chord parts: each sounding event is a note or chord lasting its length (cut at the next event); muted
   events and gaps are rests. Accent: an accent mark; a "hard" note: a strong accent; a "ghost" note is
   parenthesised; a ratchet (2..4 hits) gets tremolo strokes; a slide a slur to the next note. Key signature and
-  spelling from the part's Key (if there is one), the clef from the range used.
+  spelling from the part's Key (if there is one), the clef from the range used. A keyboard (piano, electric piano,
+  harpsichord, organ...) playing more than a single line (chords, or both sides of middle C) gets a grand staff: the
+  notes from middle C up on a treble staff, those below on a bass staff, braced.
 - Drum parts: a percussion staff in two voices, hands (stems up) and feet (kick, pedal: stems down), GM voices at
   their usual positions (music.drums); a hit lasts until the voice's next hit or the next beat.
 - Several parts loop their own lengths up to the longest one (as they play), at most `max_bars` bars. Each has its
   own time signature (Sequence.meter) where the bars are equally long (3/4 with 6/8); else the score is in the one
   most parts have (a score's bars are shared), and the caption says so.
-Optional: a part's name (e.g. the instrument), the key, the tempo. Without them the staff simply has none.
+Chords as written (an event of two or more pitch classes) get their names over the staff (music.harmony: Am, G7,
+Ab/C), where the chord changes and at the start of each pass; as MusicXML <harmony>, so notation programs read them as
+chord symbols. Optional: a part's name (e.g. the instrument), the key, the tempo. Without them the staff simply has none.
 
 music21 and verovio (C++) are not made for several threads at once, and verovio keeps its fonts per thread: all of
 it runs under LOCK, and every toolkit is given the font path (see _render_png).
@@ -24,6 +28,7 @@ from fractions import Fraction
 
 from ..model import Key, Meter, Sequence
 from . import drums as D
+from . import harmony as HM
 from . import meter as MT
 from . import scales as SC
 
@@ -36,6 +41,35 @@ class Part:
     seq: Sequence
     key: Key | None = None
     drum_names: dict[int, str] | None = None  # the device's names for its drum voices (for the legend)
+    instrument: str | None = None  # its sound by name (a keyboard may get a grand staff)
+
+
+KEYBOARDS = ("piano", "rhodes", "wurli", "harpsichord", "clav", "organ", "celesta", "keys", "e.piano", "epiano")
+MIDDLE_C = 60
+
+
+def grand_staff(p: Part) -> bool:
+    """A keyboard playing more than a single line: chords, or notes on both sides of middle C."""
+    name = (p.instrument or p.title or "").lower()
+    if p.seq.kind == "drums" or not any(k in name for k in KEYBOARDS):
+        return False
+    events = p.seq.sounding()
+    pitches = [n.pitch for e in events for n in e.notes]
+    return bool(pitches) and (any(len(e.notes) > 1 for e in events)
+                              or (min(pitches) < MIDDLE_C <= max(pitches)))
+
+
+def _hand(p: Part, upper: bool) -> Part:
+    """The notes of one hand: from middle C up (upper), or below it; an event without notes there goes."""
+    seq = p.seq.copy()
+    out = []
+    for e in seq.events:
+        ns = [n for n in e.notes if (n.pitch >= MIDDLE_C) == upper]
+        if ns:
+            e.notes = ns
+            out.append(e)
+    seq.events = out
+    return Part(p.title if upper else "", seq, p.key, p.drum_names, p.instrument)
 
 
 def warm() -> None:
@@ -69,10 +103,20 @@ def key_caption(key: Key | None) -> str | None:
     return "key " + SC.key_name(key) + (f" ({key.note})" if key.note else "")
 
 
-def _melodic_part(p: Part, total: Fraction):
+def _note_name(midi: int, key: Key | None, chord=None) -> str:
+    """For music21; a note outside the key in a chord: as the chord spells it."""
+    sp = chord.tone_spelling(midi % 12, key) if chord is not None and not SC.in_scale(key, midi) else None
+    if sp is None or abs(sp[1]) > 2:
+        return SC.music21_name(midi, key)
+    return f"{sp[0]}{ {-2: '--', -1: '-', 0: '', 1: '#', 2: '##'}[sp[1]]}{SC.octave_of(midi, sp)}"
+
+
+def _melodic_part(p: Part, total: Fraction, staff: str | None = None, whole: Sequence | None = None):
+    """staff: "treble" / "bass" (one staff of a grand staff: that clef, a PartStaff; whole: both hands' sequence),
+    else a part of its own."""
     from music21 import articulations, chord, clef, expressions, note, spanner, stream
 
-    part = stream.Part()
+    part = stream.PartStaff() if staff else stream.Part()
     part.partName = p.title
     seq = p.seq
     events = seq.sounding()
@@ -80,6 +124,11 @@ def _melodic_part(p: Part, total: Fraction):
     prev_slide = None
     slurs = []
     pitches = [n.pitch for e in events for n in e.notes]
+    spell = {}  # (a chord's notes outside the key: spelled as its name, Ab C Eb rather than G# C D#)
+    for e in (whole or seq).sounding():  # (a hand of a grand staff: the chord of both)
+        ps = [n.pitch for n in e.notes]
+        if len({x % 12 for x in ps}) >= 2 and not all(SC.in_scale(p.key, x) for x in ps):
+            spell[e.start] = HM.name_chord(ps, min(ps) % 12)
     for r in range(reps):
         base = r * seq.length
         for k, e in enumerate(events):
@@ -92,7 +141,7 @@ def _melodic_part(p: Part, total: Fraction):
                 continue
             ns = []
             for n in e.notes:
-                x = note.Note(SC.music21_name(n.pitch, p.key))
+                x = note.Note(_note_name(n.pitch, p.key, spell.get(e.start)))
                 if n.level == "ghost":
                     x.noteheadParenthesis = True
                 ns.append(x)
@@ -114,7 +163,9 @@ def _melodic_part(p: Part, total: Fraction):
         prev_slide = None
     for a, b in slurs:
         part.insert(0, spanner.Slur(a, b))
-    if pitches:
+    if staff:
+        c = clef.TrebleClef() if staff == "treble" else clef.BassClef()
+    elif pitches:
         lo, hi = min(pitches), max(pitches)
         mid = (lo + hi) / 2
         c = (clef.Bass8vbClef() if lo < 31 else clef.BassClef()) if mid < 57 else (
@@ -297,21 +348,107 @@ def _score_meters(parts: list[Part]) -> tuple[list[Meter], Meter | None]:
     return [m if m.bar == best.bar else best for m in own], best
 
 
-def build_score(parts: list[Part], tempo: float | None = None, max_bars: int = 8):
-    """-> (music21 Score, remarks for the caption); score.ostinato_bars = the number of bars."""
+# our chord suffixes (music.harmony) -> MusicXML's kinds; the text written is ours
+KINDS = {"": "major", "m": "minor", "7": "dominant-seventh", "m7": "minor-seventh", "maj7": "major-seventh",
+         "°": "diminished", "ø7": "half-diminished-seventh", "°7": "diminished-seventh", "+": "augmented",
+         "sus4": "suspended-fourth", "m(maj7)": "minor-major-seventh", "6": "major-sixth", "sus2": "suspended-second",
+         "7sus4": "suspended-fourth-seventh", "5": "power"}
+
+
+def _m21_name(sp: tuple[str, int]) -> str:
+    letter, alter = sp
+    return letter + ("-" * -alter if alter < 0 else "#" * alter)
+
+
+def chord_symbols(p: Part, total: Fraction) -> list[tuple[Fraction, str, object]]:
+    """The part's chords as symbols over the staff: (offset, its name, a music21 ChordSymbol) where the written
+    chord changes, and at the start of each pass of the loop. None for drums or a part without chords."""
+    from music21 import harmony
+
+    seq = p.seq
+    if seq.kind == "drums" or seq.length <= 0:
+        return []
+    changes = HM.event_chords(seq)
+    out = []
+    for r in range(max(1, math.ceil(total / seq.length))):
+        for start, c in changes:
+            off = r * seq.length + start
+            if off >= total or c.root is None or c.suffix not in KINDS:
+                continue
+            bass = c.bass_spelling(p.key)
+            cs = harmony.ChordSymbol(root=_m21_name(c.root_spelling(p.key)), kind=KINDS[c.suffix],
+                                     **({"bass": _m21_name(bass)} if bass else {}))
+            cs.chordKindStr = c.suffix
+            cs.writeAsChord = False
+            out.append((off, c.name(p.key), cs))
+    return out
+
+
+def _add_symbols(measured, symbols) -> None:
+    """Chord symbols into the measures (after the notes are cut and tied: a symbol is no note to them)."""
+    measures = list(measured.getElementsByClass("Measure"))
+    for off, _, cs in symbols:
+        m = next((m for m in reversed(measures) if Fraction(m.offset) <= off), None)
+        if m is not None:
+            m.insert(_off(off - Fraction(m.offset)), cs)
+
+
+def show_chords() -> bool:
+    """Chord names over the staves of chords? (ostinato.settings; on by default)"""
+    from .. import settings as S
+
+    return S.get("chord_symbols")
+
+
+def staff_names() -> bool:
+    """Write each staff's name (the track and its instrument) at its start? (ostinato.settings; off by default)"""
+    from .. import settings as S
+
+    return S.get("staff_names")
+
+
+def build_score(parts: list[Part], tempo: float | None = None, max_bars: int | None = None,
+                names: bool | None = None, chords: bool | None = None):
+    """-> (music21 Score, remarks for the caption); score.ostinato_bars = the number of bars. max_bars: cut after so
+    many bars (None: the whole sequence; it wraps onto as many lines as it needs). names: write the part names at
+    the staves' start (None: staff_names()). chords: the chord names over the staves of chords (None:
+    show_chords())."""
+    if names is None:
+        names = staff_names()
+    if chords is None:
+        chords = show_chords()
     with LOCK:
         from music21 import metadata, stream
 
         total = max((p.seq.length for p in parts), default=Fraction(4))
         meters, common = _score_meters(parts)
         bar = meters[0].bar if meters else Fraction(4)
-        total = min(total, bar * max_bars)
+        if max_bars is not None:
+            total = min(total, bar * max_bars)
         total = Fraction(math.ceil(total * 4), 4) or Fraction(4)
         score = stream.Score()
         score.metadata = metadata.Metadata()
         score.metadata.title = ""
         for p, mt in zip(parts, meters):
+            if grand_staff(p):  # (a keyboard: two staves, braced)
+                from music21 import layout
+
+                upper = _finish(_melodic_part(_hand(p, True), total, "treble", p.seq), total, mt)
+                lower = _finish(_melodic_part(_hand(p, False), total, "bass", p.seq), total, mt)
+                if chords:
+                    _add_symbols(upper, chord_symbols(p, total))
+                score.insert(0, upper)
+                score.insert(0, lower)
+                if not names:
+                    upper.partName = lower.partName = None
+                score.insert(0, layout.StaffGroup([upper, lower], name=p.title if names else None, symbol="brace",
+                                                  barTogether=True))
+                continue
             part = _drum_part(p, total, mt) if p.seq.kind == "drums" else _finish(_melodic_part(p, total), total, mt)
+            if chords and p.seq.kind != "drums":
+                _add_symbols(part, chord_symbols(p, total))
+            if not names:
+                part.partName = None
             score.insert(0, part)
         sigs = ", ".join(dict.fromkeys(str(m) for m in meters)) or "4/4"
         quarters = " (quarter notes)" if any(m.unit != 4 for m in meters) else ""
@@ -330,7 +467,7 @@ def build_score(parts: list[Part], tempo: float | None = None, max_bars: int = 8
                 if voices:
                     r += f". Staff positions: {D.legend(voices, p.drum_names)}"
             remarks.append(r)
-        if any(p.seq.length > bar * max_bars for p in parts):
+        if max_bars is not None and any(p.seq.length > bar * max_bars for p in parts):
             remarks.append(f"(cut at {max_bars} bars)")
         score.ostinato_bars = math.ceil(total / bar)
         return score, remarks
@@ -349,14 +486,55 @@ def render_png(musicxml: str, bars: int = 1, width_px: int | None = None, scale:
     import resvg_py
 
     with LOCK:
-        return [bytes(resvg_py.svg_to_bytes(svg_string=svg, background="white"))
+        return [bytes(resvg_py.svg_to_bytes(svg_string=_plain_accidentals(svg), background="white"))
                 for svg in _render_svg(musicxml, bars, width_px, scale)]
+
+
+# the music font's accidentals verovio writes in text (chord symbols: Ab, F#) -> plain characters
+TEXT_ACCIDENTALS = {"": "𝄫", "": "♭", "": "♮", "": "♯",
+                    "": "𝄪"}
+
+
+def _plain_accidentals(svg: str) -> str:
+    """The SVG's text accidentals in a text font: the PNG renderer reads no embedded font (a browser does)."""
+    import re
+
+    def plain(m):
+        return f'<tspan font-size="{round(int(m.group(1)) * 0.5625)}px">{TEXT_ACCIDENTALS[m.group(2)]}</tspan>'
+
+    return re.sub(r'<tspan font-family="Leipzig" font-size="(\d+)px">([-])</tspan>', plain, svg)
 
 
 def render_svg(musicxml: str, bars: int = 1, width_px: int | None = None, scale: int = 45) -> list[str]:
     """MusicXML -> verovio SVG page(s) (for a browser: no background, scales with its box)."""
     with LOCK:
         return _render_svg(musicxml, bars, width_px, scale)
+
+
+def render_svg_one(musicxml: str, bars: int = 1, width_px: int | None = None, scale: int = 45) -> str:
+    """MusicXML -> one SVG: verovio's pages (a long sequence may need several) stacked, for a browser."""
+    import re
+
+    pages = render_svg(musicxml, bars, width_px, scale)
+    if len(pages) == 1:
+        return pages[0]
+
+    def size(svg: str) -> tuple[float, float]:
+        head = svg[svg.index("<svg"):]
+        head = head[:head.index(">")]
+        w = re.search(r'width="([\d.]+)', head)
+        h = re.search(r'height="([\d.]+)', head)
+        return float(w.group(1)) if w else 0.0, float(h.group(1)) if h else 0.0
+
+    parts, y, width = [], 0.0, 0.0
+    for svg in pages:
+        body = re.sub(r"^\s*<\?xml[^>]*>", "", svg)
+        w, h = size(body)
+        parts.append(re.sub(r"^\s*<svg", f'<svg y="{y:g}"', body, count=1))
+        y += h
+        width = max(width, w)
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width:g}px" height="{y:g}px" '
+            f'viewBox="0 0 {width:g} {y:g}">' + "".join(parts) + "</svg>")
 
 
 def _render_svg(musicxml: str, bars: int, width_px: int | None, scale: int) -> list[str]:

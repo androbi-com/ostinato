@@ -5,8 +5,9 @@ more notes, and a few articulations. A step sequencer reports its grid (step len
 optional Grid; a clip-based backend (e.g. Ableton) would have none. Drum notes are General MIDI drum voices
 (36 kick, 38 snare, 42 closed hat ...): each backend maps them to its own sounds.
 
-Device-specific data (SLOOP's parameter locks, fill conditions...) rides along in `Event.extras`, untouched by the
-generic levels: writing a Sequence back keeps it.
+A device's own data about a step (what Ostinato does not model) rides along in `Event.extras`, filed under that
+device's backend name ({"<backend>": {...}}), untouched by the generic levels: shown (device_data), never played
+elsewhere.
 """
 from __future__ import annotations
 
@@ -34,9 +35,9 @@ class Event:
     notes: list[Note]  # several = a chord (or several drum voices hit together)
     accent: bool = False
     slide: bool = False
-    muted: bool = False  # present but silent (SLOOP: a REST step that keeps its notes)
-    offset: Fraction = Fraction(0)  # timing nudge in beats (+ late, - early), relative to start
-    extras: dict[str, Any] = field(default_factory=dict)  # the backend's own data (opaque above it)
+    muted: bool = False  # present but silent (a rest that keeps its notes)
+    offset: Fraction = Fraction(0)  # timing offset in beats (+ late, - early), relative to start
+    extras: dict[str, Any] = field(default_factory=dict)  # devices' own data, by device: {"<backend>": {...}}
 
     @property
     def pitches(self) -> list[int]:
@@ -77,67 +78,82 @@ class Grid:
     name: str = ""  # the device's name for the step length ("1/16", "8T"...)
 
 
+GROOVE_MIN, GROOVE_MAX = Fraction(-1, 2), Fraction(1, 2)  # a groove's range, in steps: -half a step ..< +half a step
+
+
+def _to_step_fraction(v, res: int | None = None) -> Fraction:
+    """A groove value: a fraction of a step (a Fraction, an int / float / "13/125" string), or a whole number of
+    1/res of a step (as kept before grooves were exact)."""
+    if isinstance(v, bool):
+        raise ValueError(f"not a groove value: {v!r}")
+    if res is not None:
+        return Fraction(int(v), int(res))
+    if isinstance(v, float):
+        return Fraction(repr(v))
+    return Fraction(v)
+
+
+def clamp_lag(v: Fraction) -> Fraction:
+    """Within a groove's range (just under half a step late at most: the steps never pass each other)."""
+    return max(GROOVE_MIN, min(GROOVE_MAX - Fraction(1, 1024), v))
+
+
 @dataclass
 class Groove:
-    """A track's feel: per step, how late (+) or early (-) it is played, in 1/res of a step (res 64: 1/64 step,
-    SLOOP's nudge unit). Between the steps the lag is interpolated linearly (where a finer grid has steps of its own),
+    """A track's feel: per step, how late (+) or early (-) it is played, as an exact fraction of a step (-10.4% of a
+    sixteenth: -13/125). Between the steps the lag is interpolated linearly (where a finer grid has steps of its own),
     and it repeats every len(values) steps, so a 16-step groove serves a 32-step pattern too. It is defined on its
     own step length (beats): on a pattern of another step length it is sampled where that pattern's steps fall.
-    Kept as numbers of steps, never as milliseconds: the tempo does not change it.
+    Kept as fractions of steps, never as milliseconds: the tempo does not change it. Ostinato keeps it exactly; a
+    device that plays timing offsets more coarsely rounds it when it is written there (WriteLimits.offset_unit).
 
-    Values are within -res/2 .. res/2 - 1 (-50% .. just under +50%): the steps never pass each other."""
-    values: list[int]
+    Values are within -1/2 ..< +1/2 of a step: the steps never pass each other."""
+    values: list[Fraction]
     step: Fraction = Fraction(1, 4)  # beats per step of the groove (1/4: sixteenths)
-    res: int = 64  # divisions of a step
     name: str = ""  # the preset it was set from (music.grooves); "": a custom groove
 
-    RESOLUTIONS = (2, 4, 8, 16, 32, 64)
-
     def __post_init__(self) -> None:
-        if self.res not in self.RESOLUTIONS:
-            raise ValueError(f"a groove's resolution is one of {', '.join(map(str, self.RESOLUTIONS))}, not {self.res}")
         if not 2 <= len(self.values) <= 64:  # (one step would only move the whole track: no groove)
             raise ValueError("a groove has 2..64 steps")
-        lo, hi = -self.res // 2, self.res // 2 - 1
+        vals = []
         for v in self.values:
-            if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
-                raise ValueError(f"a groove's values are whole numbers {lo}..{hi} (1/{self.res} of a step), not {v!r}")
+            try:
+                x = _to_step_fraction(v)
+            except (TypeError, ValueError, ZeroDivisionError):
+                raise ValueError(f"a groove's values are fractions of a step, not {v!r}") from None
+            if not GROOVE_MIN <= x < GROOVE_MAX:
+                raise ValueError(f"a groove's values are within -1/2 ..< 1/2 of a step (-50% ..< +50%), not {v!r}")
+            vals.append(x)
+        self.values = vals
         self.step = Fraction(self.step)
         if self.step <= 0:
             raise ValueError("a groove's step is longer than 0")
 
     @classmethod
-    def from_percents(cls, percents: list[float], step: Fraction = Fraction(1, 4), res: int = 64) -> "Groove":
-        """Percent of a step (+10: a tenth of a step late), rounded to 1/res of a step and to the range."""
-        lo, hi = -res // 2, res // 2 - 1
-        return cls([max(lo, min(hi, round(float(p) * res / 100))) for p in percents], Fraction(step), res)
+    def from_percents(cls, percents: list[float], step: Fraction = Fraction(1, 4)) -> "Groove":
+        """Percent of a step (+10: a tenth of a step late), exactly as given, kept within the range."""
+        return cls([clamp_lag(_to_step_fraction(p) / 100) for p in percents], Fraction(step))
 
     @property
     def percents(self) -> list[float]:
-        return [v * 100 / self.res for v in self.values]
+        return [float(v * 100) for v in self.values]
 
     @property
     def length(self) -> Fraction:
         return self.step * len(self.values)
 
-    @property
-    def unit(self) -> Fraction:
-        """The finest offset: 1/res of a step, in beats."""
-        return self.step / self.res
-
     def lag(self, beat: Fraction) -> Fraction:
-        """The time lag (beats) at a position (beats from the pattern's start), rounded to the unit."""
+        """The time lag (beats) at a position (beats from the pattern's start), exactly."""
         n = len(self.values)
         pos = (Fraction(beat) % self.length) / self.step
         i = int(pos)
         a, b = self.values[i], self.values[(i + 1) % n]
-        return round(a + (b - a) * (pos - i)) * self.unit
+        return (a + (b - a) * (pos - i)) * self.step
 
     def resample(self, step: Fraction, steps: int) -> "Groove":
         """The same lag, for `steps` steps of `step` beats (repeated or interpolated)."""
         step = Fraction(step)
-        return Groove([max(-self.res // 2, min(self.res // 2 - 1, round(self.lag(i * step) / step * self.res)))
-                       for i in range(steps)], step, self.res)
+        return Groove([clamp_lag(self.lag(i * step) / step) for i in range(steps)], step)
 
     def fits(self, grid: "Grid | None") -> bool:
         """Can a track of this grid play it? The groove's step length, and a whole number of grooves in the pattern."""
@@ -148,17 +164,51 @@ class Groove:
         return bool(grids) and all(self.fits(g) for g in grids)
 
     def to_dict(self) -> dict:
-        return {"values": list(self.values), "step": str(self.step), "res": self.res,
+        return {"values": [str(v) for v in self.values], "step": str(self.step),
                 **({"name": self.name} if self.name else {})}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Groove":
-        return cls(list(d["values"]), Fraction(d.get("step", "1/4")), int(d.get("res", 64)), str(d.get("name") or ""))
+        """Also as kept before grooves were exact: whole numbers of 1/res of a step ("res": 64)."""
+        res = d.get("res")
+        return cls([_to_step_fraction(v, res) for v in d["values"]], Fraction(d.get("step", "1/4")),
+                   str(d.get("name") or ""))
 
     def text(self) -> str:
-        return (f"groove of {len(self.values)} steps of {float(self.step):g} beats, 1/{self.res} step: "
-                + " ".join(f"{p:+.1f}%" for p in self.percents))
+        return (f"groove of {len(self.values)} steps of {float(self.step):g} beats: "
+                + " ".join(f"{p:+.2f}%".replace(".00%", "%") for p in self.percents))
 
+
+def device_data(e: "Event") -> dict[str, dict]:
+    """An event's device data, by device ({"<backend>": {...}}); an older flat entry under "device"."""
+    out, flat = {}, {}
+    for k, v in (e.extras or {}).items():
+        if isinstance(v, dict):
+            if v:
+                out[k] = dict(v)
+        elif k != "step":  # (kept before it was filed per device)
+            flat[k] = v
+    if flat:
+        out["device"] = flat
+    return out
+
+
+# ---------------------------------------------------------------------- Ostinato's own limits
+# What an Ostinato sequence can hold, whatever device plays it (a device with smaller limits, e.g. fewer steps, makes
+# them Ostinato's while it is connected: ostinato.session). Change MAX_STEPS here, and only here.
+MAX_STEPS = 1024  # steps per track's pattern
+MAX_TRACKS = 256  # tracks in a sequence (at least one)
+MAX_NOTES, MAX_HITS = 16, 32  # notes started together on a melodic step; hits on a drum step
+GRIDS = {"1/4": Fraction(1), "1/8": Fraction(1, 2), "1/16": Fraction(1, 4), "1/32": Fraction(1, 8),
+         "8T": Fraction(1, 3), "16T": Fraction(1, 6), "1/2": Fraction(2), "1BAR": Fraction(4), "2BAR": Fraction(8)}
+# a track's level in dB (None: off), within LEVEL_DB_MIN .. LEVEL_DB_MAX; its pan -100 (left) .. 100 (right). A
+# device's own scales are converted when the sequence is written to it, or read from it (ostinato.session).
+LEVEL_DB_MIN, LEVEL_DB_MAX = -60.0, 12.0
+
+
+def old_level_db(level: int) -> float | None:
+    """A level kept before it was in dB (0..127 in half dB, 0 dB at 112, 0 off) -> dB (None: off)."""
+    return None if int(level) <= 0 else (int(level) - 112) * 0.5
 
 FEEL_UNIT = Fraction(1, 256)  # a track's push / lay back, in beats: 1/64 of a sixteenth, as a groove's unit
 FEEL_MAX = 32  # at most half a sixteenth either way (as a groove's range)
@@ -167,24 +217,31 @@ FEEL_MAX = 32  # at most half a sixteenth either way (as a groove's range)
 @dataclass
 class TrackFeel:
     """How one track sits against the others: offset, the whole track late (laid back, +) or early (pushed, -), in
-    1/64 of a sixteenth (FEEL_UNIT beats), added to whatever groove it plays (0: the default, changes nothing)."""
-    offset: int = 0
+    1/64 of a sixteenth (FEEL_UNIT beats; exactly: 5/2 is 2.5/64), added to whatever groove it plays (0: the default,
+    changes nothing)."""
+    offset: Fraction = Fraction(0)
 
     def __post_init__(self) -> None:
-        if isinstance(self.offset, bool) or not isinstance(self.offset, int) or not -FEEL_MAX <= self.offset < FEEL_MAX:
-            raise ValueError(f"a track's push / lay back is a whole number {-FEEL_MAX}..{FEEL_MAX - 1} "
-                             f"(1/64 of a sixteenth), not {self.offset!r}")
+        try:
+            x = _to_step_fraction(self.offset)
+        except (TypeError, ValueError, ZeroDivisionError):
+            x = None
+        if x is None or not -FEEL_MAX <= x < FEEL_MAX:
+            raise ValueError(f"a track's push / lay back is within {-FEEL_MAX} ..< {FEEL_MAX} (1/64 of a sixteenth), "
+                             f"not {self.offset!r}")
+        self.offset = x
 
     @property
     def default(self) -> bool:
         return self.offset == 0
 
     def to_dict(self) -> dict:
-        return {"offset": self.offset}
+        o = self.offset
+        return {"offset": int(o) if o.denominator == 1 else str(o)}
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "TrackFeel":
-        return cls(int((d or {}).get("offset") or 0))
+        return cls(Fraction((d or {}).get("offset") or 0))
 
 
 @dataclass
@@ -292,8 +349,17 @@ class WriteLimits:
     accent: bool = False
     slide: bool = False
     muted: bool = False
-    offset: bool = False
+    offset: bool = False  # timing offsets (Event.offset: grooves, the notes' own)
+    offset_unit: Fraction | None = None  # ... as a fraction of a step, rounded to this (None: exactly)
+    offset_max: Fraction = Fraction(1, 2)  # ... within -offset_max ..< +offset_max of a step
     drum_voices: dict[int, str] | None = None  # GM voices it can play (drums) -> its name for them
+
+
+def ostinato_limits(drum: bool, drum_voices: dict[int, str] | None = None) -> WriteLimits:
+    """What an Ostinato sequence's track can hold (its own limits: MAX_STEPS, GRIDS...)."""
+    return WriteLimits(grids=dict(GRIDS), max_steps=MAX_STEPS, max_notes=MAX_HITS if drum else MAX_NOTES,
+                       velocity=True, levels=True, ratchet=True, accent=not drum, slide=not drum, muted=True,
+                       offset=True, drum_voices=drum_voices)
 
 
 @dataclass

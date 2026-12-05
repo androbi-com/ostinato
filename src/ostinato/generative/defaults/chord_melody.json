@@ -1,0 +1,223 @@
+{
+  "_doc": "chord_melody: a melody that fits the chords of another track (or of a progression), in the track's key: a constrained Markov chain (the melodic style) weighted by how each note fits its chord. Copy this file to your setup folder and change any value; keys starting with _ are comments.",
+  "mode": "new",
+  "_mode": "\"new\": a new melody over the chords; \"repeat part\": play a part of the track's own melody (repeat_from..repeat_to) again at repeat_at, adapted to the chords there.",
+  "harmony": "auto",
+  "_harmony": "Where the chords come from: \"auto\" (the first other track that has chords), a track number, or \"progression\" (the one below, without a chord track).",
+  "progression": "ii-V7-I",
+  "_progression": "With harmony \"progression\": a name in chord_progression's table (ii-V7-I, I-V-vi-IV, 12-bar blues...) or roman numerals (\"I vi IV V7\"); its chords fill the melody's length.",
+  "repeat_from": 1,
+  "_repeat_from": "With mode \"repeat part\": the part's first step (1 is the first).",
+  "repeat_to": 16,
+  "_repeat_to": "Its last step.",
+  "repeat_at": 0,
+  "_repeat_at": "Where it plays again: its first step there (0: right after the part). The notes there are replaced; the pattern grows if it must (the plan offers the length).",
+  "fidelity": 0.8,
+  "_fidelity": "How closely the repeat follows the part: 1, each note plays its role (chord tone, step from it) on the new chord exactly; lower, it may move to fit and sing better, keeping the rhythm and the shape.",
+  "rhythm": "eighths",
+  "_rhythm": "Which steps start a note: \"keep\" (the track's own notes: only their pitches change), \"quarters\" (every beat), \"eighths\" (every half beat), \"mixed\" (every beat, and half beats by density), \"follow\" (the rhythm of the harmony track: its important hits shared, notes of its own besides).",
+  "match": "key hits",
+  "_match": "With rhythm \"follow\": how many of the harmony track's hits the melody shares, in each bar: \"key hits\" (the important ones: the bar's first beat, pushes before a beat, accents, chord changes; a similar feel), \"most hits\", \"all hits\" (locked together).",
+  "feel": "together",
+  "_feel": "With rhythm \"follow\": where the melody's other notes go: \"together\" (on the harmony track's other hits, then elsewhere in the bar), \"answer\" (in its rests: call and response).",
+  "extra_notes": 2,
+  "_extra_notes": "With rhythm \"follow\": notes a bar besides the shared hits (0: only those).",
+  "density": 0.5,
+  "_density": "With rhythm \"mixed\": the share of the half beats between the beats that start a note.",
+  "style": "singable",
+  "_style": "How the melody moves: \"smooth\" (mostly steps), \"singable\" (steps and thirds, a leap now and then), \"wide\" (leaps welcome).",
+  "register": "middle",
+  "_register": "Where the melody sits: \"low\" (A2-A4), \"middle\" (A3-A5), \"high\" (E4-E6), or \"custom\" (note_range).",
+  "ending": "tonic",
+  "_ending": "The last note: \"tonic\" (the key's root), \"chord tone\" (of the last chord), or \"free\".",
+  "method": "sample",
+  "_method": "\"sample\": a new melody every run (seed: repeatable); \"best\": the most likely melody, the same every run.",
+  "variety": 1.0,
+  "_variety": "Below 1: calmer (the likely moves more likely); above 1: bolder.",
+  "weights": {
+    "chord_tone": 1.0,
+    "scale_tone_strong": 0.08,
+    "scale_tone_weak": 0.4,
+    "outside": 0.01,
+    "center_pull": 0.5
+  },
+  "_weights": "How a note fits its place: a chord tone; a scale tone on a beat (strong) or between beats (weak); a note outside the key; center_pull: how much the middle of the register is preferred (0: not at all).",
+  "note_range": {
+    "low": 57,
+    "high": 81
+  },
+  "_note_range": "With register \"custom\": the lowest and highest note (60 is C4).",
+  "legato": 0.9,
+  "_legato": "How much of the time to the next note a note sounds (at least one step).",
+  "velocity": 96,
+  "_velocity": "How hard the notes are played (1-127).",
+  "scale_source": "auto",
+  "_scale_source": "Where the key comes from: \"own\" (the track's), \"auto\" (its own, or borrowed from the first other track with a scale), or a track number.",
+  "seed": null,
+  "_seed": "null: a different melody every run (method sample); a number: repeatable.",
+  "_ui": {
+    "choices": {
+      "mode": [
+        "new",
+        "repeat part"
+      ],
+      "harmony": [
+        "auto",
+        "#track",
+        "progression"
+      ],
+      "rhythm": [
+        "keep",
+        "quarters",
+        "eighths",
+        "mixed",
+        "follow"
+      ],
+      "style": [
+        "smooth",
+        "singable",
+        "wide"
+      ],
+      "register": [
+        "low",
+        "middle",
+        "high",
+        "custom"
+      ],
+      "ending": [
+        "tonic",
+        "chord tone",
+        "free"
+      ],
+      "method": [
+        "sample",
+        "best"
+      ],
+      "scale_source": [
+        "auto",
+        "own",
+        "#track"
+      ],
+      "match": [
+        "key hits",
+        "most hits",
+        "all hits"
+      ],
+      "feel": [
+        "together",
+        "answer"
+      ]
+    },
+    "show_if": {
+      "progression": {
+        "harmony": "progression"
+      },
+      "repeat_from": {
+        "mode": "repeat part"
+      },
+      "repeat_to": {
+        "mode": "repeat part"
+      },
+      "repeat_at": {
+        "mode": "repeat part"
+      },
+      "fidelity": {
+        "mode": "repeat part"
+      },
+      "rhythm": {
+        "mode": "new"
+      },
+      "style": {
+        "mode": "new"
+      },
+      "register": {
+        "mode": "new"
+      },
+      "ending": {
+        "mode": "new"
+      },
+      "match": {
+        "mode": "new",
+        "rhythm": "follow"
+      },
+      "feel": {
+        "mode": "new",
+        "rhythm": "follow"
+      },
+      "extra_notes": {
+        "mode": "new",
+        "rhythm": "follow"
+      }
+    },
+    "ranges": {
+      "density": [
+        0,
+        1,
+        0.05
+      ],
+      "variety": [
+        0.25,
+        4,
+        0.05
+      ],
+      "weights.chord_tone": [
+        0,
+        1,
+        0.01
+      ],
+      "weights.scale_tone_strong": [
+        0,
+        1,
+        0.01
+      ],
+      "weights.scale_tone_weak": [
+        0,
+        1,
+        0.01
+      ],
+      "weights.outside": [
+        0,
+        1,
+        0.01
+      ],
+      "weights.center_pull": [
+        0,
+        4,
+        0.05
+      ],
+      "legato": [
+        0.1,
+        1,
+        0.05
+      ],
+      "velocity": [
+        1,
+        127,
+        1
+      ],
+      "fidelity": [
+        0,
+        1,
+        0.05
+      ],
+      "extra_notes": [
+        0,
+        16,
+        1
+      ]
+    },
+    "selects": {
+      "note_range.low": "pitch",
+      "note_range.high": "pitch"
+    },
+    "labels": {
+      "rhythm": {
+        "follow": "follow the chords' track"
+      },
+      "feel": {
+        "together": "together with it",
+        "answer": "in its rests (answer)"
+      }
+    }
+  }
+}

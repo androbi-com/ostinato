@@ -139,6 +139,7 @@ class ArtSpice(Generator):
                    "with a higher amount; non-destructive (amount 0 gives the pattern back, the same amount the same "
                    "changes).")
     kinds = ("melodic", "chords", "drums")
+    asks = ("amount",)
 
     @classmethod
     def check(cls, cfg: dict, notes: list[str]) -> dict:
@@ -152,6 +153,19 @@ class ArtSpice(Generator):
         cfg["silence"]["share"] = max(0.0, min(1.0, float(cfg["silence"]["share"])))
         cfg["max_tail_steps"] = max(2, min(64, int(cfg["max_tail_steps"])))
         return cfg
+
+    def plan(self, ctx: GenContext) -> dict:
+        cfg = self.cfg
+        n = len(ctx.seq.sounding())
+        if not n:
+            return {"text": "the track has no notes to spice"}
+        a = cfg["amount"]
+        if a == 0:
+            return {"text": "amount 0: the pattern as it was before spice"}
+        share = lambda x: round(min(1.0, a) * x * n)  # noqa: E731
+        return {"text": f"spice {a:.2f} on the pattern before spice: about {share(cfg['gate']['share'])} new gate "
+                        f"length(s), {share(cfg['ratchet']['share'])} ratchet(s), {share(cfg['silence']['share'])} "
+                        f"silent of {n} notes; the same amount gives the same changes"}
 
     def apply(self, ctx: GenContext) -> GenResult:
         cfg = self.cfg
@@ -172,6 +186,7 @@ class ArtDice(Generator):
     description = ("Dice: rolls a new Spice pattern (new random gates, ratchets, silences) at "
                    "the track's last spice amount; the notes stay.")
     kinds = ("melodic", "chords", "drums")
+    asks = ("amount",)
 
     @classmethod
     def check(cls, cfg: dict, notes: list[str]) -> dict:
@@ -182,6 +197,19 @@ class ArtDice(Generator):
                 notes.append("amount: not a number or null, using null")
                 cfg["amount"] = None
         return cfg
+
+    def plan(self, ctx: GenContext) -> dict:
+        if not ctx.seq.sounding():
+            return {"text": "the track has no notes to spice"}
+        with _SPICE_LOCK:
+            st = _SPICE.get(ctx.track)
+        last = st.amount if st is not None and st.amount else None
+        a = self.cfg["amount"]
+        if a is None:
+            a = last if last is not None else _spice_cfg()["amount"]
+            whose = "the track's last amount" if last is not None else "art_spice's amount"
+            return {"text": f"a new spice pattern at {a:.2f} ({whose}); the notes stay"}
+        return {"text": f"a new spice pattern at {a:.2f}; the notes stay"}
 
     def apply(self, ctx: GenContext) -> GenResult:
         scfg = _spice_cfg()
@@ -203,6 +231,7 @@ class ArtMutate(Generator):
                    "octaves, fifths, scale steps or swaps; some lengths; stacked notes; density), keeping its "
                    "identity; B / C phrases of long patterns (A-B-A-C); rolls a new Spice pattern.")
     kinds = ("melodic", "chords")
+    asks = ("probability", "random", "polyphony", "density")
 
     @classmethod
     def check(cls, cfg: dict, notes: list[str]) -> dict:
@@ -233,6 +262,28 @@ class ArtMutate(Generator):
         for k in ("below", "above"):
             cfg["range"][k] = max(0, min(24, int(cfg["range"][k])))
         return cfg
+
+    def plan(self, ctx: GenContext) -> dict:
+        cfg = self.cfg
+        line = ctx.seq.sounding()
+        if not line:
+            return {"text": "the track has no notes to mutate"}
+        n_steps = max(1, round(ctx.seq.length / _step(ctx.seq)))
+        ph = min(cfg["phrase_steps"], n_steps)
+        n_ph = max(1, n_steps // ph)
+        size = max(1, round(cfg["probability"] * ph))
+        odd = [i for i in range(n_ph) if i % 2 == 1]
+        if n_ph < 2:
+            where = "of the pattern"
+        elif cfg["phrases"] == "abac":
+            where = "in phrase B" if len(odd) == 1 else ("in phrase B or C" if n_ph == 4 else
+                                                           f"in one of phrases {', '.join(str(i + 1) for i in odd)}")
+        else:
+            where = f"in one of the {n_ph} phrases"
+        dens = "the pattern's own density" if cfg["density"] is None else             f"notes added or removed towards {round(cfg['density'] * 100)}% of its steps"
+        stack = f"; {round(cfg['polyphony'] * 100)}% of the changed notes get a third or fifth on top"             if cfg["polyphony"] > 0 else ""
+        return {"text": f"a segment of {size} of {ph} steps {where}: {round(cfg['random'] * 100)}% of its notes "
+                        f"change{stack}; {dens}" + ("; a new spice pattern" if cfg["new_spice"] else "")}
 
     def apply(self, ctx: GenContext) -> GenResult:
         cfg = self.cfg
