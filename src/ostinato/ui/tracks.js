@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { signal, useSignal } from "@preact/signals";
 import { api, toast } from "./api.js";
 import { clone, fields, getPath, setPath, showIf } from "./form.js";
-import { html } from "./html.js";
+import { NumberField, html } from "./html.js";
 import { drawRoll } from "./roll.js";
 import {
   act, algoChoice, can, collapsed, controlChoice, isVirtual, keepOptions, lastOptions, notesVersion, optionsOpen, released,
@@ -283,11 +283,9 @@ function Pattern({ t, st, data }) {
   const [sig, , commitSig] = usePending(data.signature, v => set("signature", { signature: v }, "Time signature"));
   const lim = data.limits;
   // a number in the range is sent; anything else is put back
-  const onSteps = e => {
-    const v = Number(e.target.value);
-    if (e.target.value !== "" && Number.isInteger(v) && v >= 1 && (!lim.max_steps || v <= lim.max_steps)) {
-      if (v !== data.grid.steps) commitSteps(v);
-    } else e.target.value = data.grid.steps;
+  const onSteps = v => {
+    if (!Number.isInteger(v) || v < 1 || (lim.max_steps && v > lim.max_steps)) return false;
+    commitSteps(v);
   };
   const divs = lim ? (lim.grids.includes(div) ? lim.grids : [div, ...lim.grids]) : [];
   return html`
@@ -295,9 +293,9 @@ function Pattern({ t, st, data }) {
     ${!data.grid ? html`<span class="tag">${data.length} beats</span>`
       : !can("writer") || !lim ? html`<span class="tag">${`${data.grid.steps} × ${data.grid.name}`}</span>`
       : html`<span class="pattern">
-          <input type="number" inputmode="numeric" min="1" max=${lim.max_steps} step="1" value=${steps} disabled=${armed}
+          <${NumberField} inputmode="numeric" min="1" max=${lim.max_steps} step="1" value=${steps} disabled=${armed}
             aria-label=${`Steps of track ${t.track}`} title="Steps in the pattern (shorter: the notes past the end go; Undo brings them back)"
-            onChange=${onSteps} />
+            onCommit=${onSteps} />
           <span>×</span>
           <select value=${div} disabled=${armed} aria-label=${`Step length of track ${t.track}`}
             title="Step length (the notes stay on their steps)"

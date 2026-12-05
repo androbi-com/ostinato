@@ -10,7 +10,7 @@
 // equally late, the others on time; straight is one). Presets: the measured ones and the user's own ("Save as
 // preset…"; the user's can be deleted). Above all: grooves on, or every track straight for now (all kept); Reset.
 import { signal, useSignal } from "@preact/signals";
-import { html } from "./html.js";
+import { NumberField, html } from "./html.js";
 import { act, state, trackData } from "./store.js";
 import { toast } from "./api.js";
 
@@ -159,10 +159,9 @@ function LengthRow({ l, st, gs, max }) {
   const plays = gs.playing.includes(l.track);
   const fits = pooled(gs) ? !!mine && mine.fits.includes(l.track) : l.fits;
   const set = (body, label) => act(`/api/ui/track/${l.track}/length`, body, label);
-  const onSteps = e => {
-    const v = Number(e.target.value);
-    if (Number.isInteger(v) && v >= 1 && (!lim || !lim.max_steps || v <= lim.max_steps)) { if (v !== l.steps) set({ steps: v }, "Steps"); }
-    else e.target.value = l.steps;
+  const onSteps = v => {
+    if (!Number.isInteger(v) || v < 1 || (lim && lim.max_steps && v > lim.max_steps)) return false;
+    set({ steps: v }, "Steps");
   };
   const divs = lim ? (lim.grids.includes(l.name) ? lim.grids : [l.name, ...lim.grids]) : [l.name];
   // the bar: as long as the pattern (to scale), one cell per step, the beats marked
@@ -198,8 +197,8 @@ function LengthRow({ l, st, gs, max }) {
         <div class="len-bar ${n ? "cycles" : ""}" style=${`width:${(100 * (l.beats || 0)) / max}%`}>${bar}</div>
       </div>
       <span class="pattern">
-        <input type="number" min="1" max=${lim ? lim.max_steps : 64} step="1" value=${l.steps}
-          aria-label=${`Steps of track ${l.track}`} onChange=${onSteps} disabled=${!lim} />
+        <${NumberField} min="1" max=${lim ? lim.max_steps : 64} step="1" value=${l.steps}
+          aria-label=${`Steps of track ${l.track}`} onCommit=${onSteps} disabled=${!lim} />
         <span>×</span>
         <select value=${l.name} aria-label=${`Step length of track ${l.track}`} disabled=${!lim}
           onChange=${e => set({ div: e.target.value }, "Step length")}>
