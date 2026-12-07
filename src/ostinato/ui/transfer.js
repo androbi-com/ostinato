@@ -1,7 +1,7 @@
-// The Transfer tab: Ostinato's sequence and the device that plays it. Ostinato holds the sequence; while linked,
+// The Transfer tab: Ostinato's project and the device that plays it. Ostinato holds the project; while linked,
 // every change is written to the device at once. Here: the device and what it gives back, the link (and why it
 // waits), per track whether Ostinato's pattern fits the device and how far the device rounds the timing; send
-// Ostinato's sequence to the device, take the device's, or put back a device's exact copy kept in a saved sequence.
+// what the tracks play to the device, take the device's, or put back a device's exact copy kept in an export.
 import { api, toast } from "./api.js";
 import { $, h } from "./dom.js";
 import { act } from "./store.js";
@@ -18,9 +18,9 @@ export async function loadTransfer() {
   // the device, and what it gives back
   const device = h("div", { class: "card transfer-device" },
     h("h3", { text: `${dv.title}${dv.firmware ? ` · ${dv.firmware}` : ""}` }),
-    h("p", { class: "hint", text: !dv.writes ? "This device cannot be written to: it cannot play Ostinato's sequence."
+    h("p", { class: "hint", text: !dv.writes ? "This device cannot be written to: it cannot play Ostinato's tracks."
       : dv.feedback ? "It keeps what it is given, and its own edits (steps, knobs) come back into Ostinato while linked."
-      : "It plays what it is given and gives nothing back (no memory of its own: it gets the sequence when it connects)." }),
+      : "It plays what it is given and gives nothing back (no memory of its own: it gets the clips the tracks play when it connects)." }),
     !dv.ready ? h("p", { class: "notes", text: `Not ready: ${dv.why_not}` }) : null);
   // the link
   const linkText = { on: "Linked: every change is written to the device at once.", waits: `Waiting: ${r.why}`,
@@ -31,17 +31,17 @@ export async function loadTransfer() {
       h("span", { text: linkText })),
     h("div", { class: "row" },
       h("button", { class: "primary", disabled: !r.can_send,
-        title: r.can_send ? "Ostinato's sequence onto the device (what it holds is replaced); linked"
+        title: r.can_send ? "The clips the tracks play onto the device (what it holds is replaced); linked"
           : "Possible when the device is ready and every track fits it",
         onclick: () => redo("/api/ui/transfer/send", {}, "Send",
-          dv.reads ? "Send Ostinato's sequence to the device? What the device holds now is replaced." : null) },
+          dv.reads ? "Send the clips the tracks play to the device? What the device holds now is replaced." : null) },
         "Send to device"),
       dv.reads ? h("button", { class: "ghost", disabled: !r.can_take,
-        title: "The device's sequence into Ostinato (what Ostinato has is replaced; undo per track); linked",
+        title: "The device's patterns into the clips the tracks play (what they hold is replaced; undo per track); linked",
         onclick: () => redo("/api/ui/transfer/take", {}, "Take",
-          "Take the device's sequence into Ostinato? Ostinato's sequence is replaced (undo per track brings the notes back).") },
+          "Take the device's patterns into the clips the tracks play? What they hold is replaced (undo per track brings the notes back).") },
         "Take from device") : null));
-  // a device with tracks of its own (the FM-1): which tracks of the sequence it plays, at most as many of each kind
+  // a device with tracks of its own (the FM-1): which tracks of the project it plays, at most as many of each kind
   const ch = r.choice;
   const chosen = new Set(ch ? ch.chosen : []);
   const kindOf = t => (t.kind === "drums" ? "drums" : "melodic");
@@ -63,7 +63,7 @@ export async function loadTransfer() {
   const choice = ch ? h("div", { class: "card transfer-choice" },
     h("h3", { text: "Tracks the device plays" }),
     h("p", { class: "hint", text: `The device has ${ch.max.melodic} melodic and ${ch.max.drums} drum track(s): tick up to `
-      + `${ch.max.melodic} melodic and ${ch.max.drums} drum track(s) of the sequence (Plays, below). `
+      + `${ch.max.melodic} melodic and ${ch.max.drums} drum track(s) of the project (Plays, below). `
       + (ch.default ? "Now: the first ones of each kind (the default)." : "Now: as chosen.") }),
     ch.default ? null : h("div", { class: "row" }, h("button", { class: "small ghost",
       onclick: () => redo("/api/ui/transfer/tracks", { tracks: null }, "Tracks") }, "Back to the default"))) : null;
@@ -83,19 +83,22 @@ export async function loadTransfer() {
     h("thead", {}, h("tr", {}, ...[...(ch ? ["Plays"] : []), "Track", "Ostinato's pattern", "The device takes", "Fits", "Timing"]
       .map(x => h("th", { text: x })))),
     h("tbody", {}, ...r.tracks.map(row)));
-  // a device's exact copy, kept in a saved sequence
+  // a device's exact copy, kept in an export of the project (a file)
+  const ask = text => { const p = prompt(text); return p && p.trim() ? p.trim() : null; };
   const backups = dv.exact ? h("div", { class: "card" },
     h("h3", { text: "The device's own copy" }),
-    h("p", { class: "hint", text: "A sequence can keep the device's own copy of its project, byte for byte: it holds "
-      + "what Ostinato does not model. Putting it back replaces everything on the device (the song must be stopped); "
-      + "Ostinato then takes it." }),
-    h("div", { class: "row" }, h("button", { onclick: () => redo("/api/ui/project/save", { exact: true }, "Save"),
-      title: "Save the current sequence, with the device's exact copy of its project" },
-      "Keep the device's exact copy in the current sequence")),
-    r.backups.length ? h("div", { class: "row" }, ...r.backups.map(n => h("button", { class: "small ghost",
-      onclick: () => redo("/api/ui/transfer/restore", { name: n }, "Restore",
-        `Put the device's exact copy kept in "${n}" back onto the device? Everything on it is replaced.`) }, n)))
-      : h("p", { class: "empty", text: "No saved sequence keeps an exact copy of this device yet." })) : null;
+    h("p", { class: "hint", text: "An export of the project (a file) can keep the device's own copy of its project, "
+      + "byte for byte: it holds what Ostinato does not model. Putting it back replaces everything on the device (the "
+      + "song must be stopped); Ostinato then takes it." }),
+    h("div", { class: "row" },
+      h("button", { onclick: () => { const p = ask("Export the project, with the device's exact copy, to (a .json file path)");
+        if (p) redo("/api/ui/states/save", { name: p, exact: true, overwrite: true }, "Export"); },
+        title: "Export the project to a file, with the device's exact copy of its project" },
+        "Export with the device's exact copy…"),
+      h("button", { class: "small ghost", onclick: () => { const p = ask("The file with the exact copy (a .json file path)");
+        if (p) redo("/api/ui/transfer/restore", { name: p }, "Restore",
+          `Put the device's exact copy kept in "${p}" back onto the device? Everything on it is replaced.`); } },
+        "Put an exact copy back…"))) : null;
   box.replaceChildren(device, link, ...(choice ? [choice] : []), h("h3", { text: "Tracks" }), tracks, backups || h("div"));
 }
 

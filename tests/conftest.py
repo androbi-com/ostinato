@@ -27,8 +27,10 @@ def wait_for(cond, timeout=60.0):  # (only a failure takes that long: a CI runne
 
 @pytest.fixture(autouse=True)
 def _projects_folder(tmp_path, monkeypatch):
-    """Never the user's Documents/Ostinato: a projects folder of the test's own (not created: as before the offer)."""
+    """Never the user's Documents/Ostinato: a projects folder of the test's own (not created: as before the offer);
+    never the user's setup folder either (cfgdir: the test's own, where it looks into it)."""
     monkeypatch.setenv("OSTINATO_PROJECTS_DIR", str(tmp_path / "Documents" / "Ostinato"))
+    monkeypatch.setenv("OSTINATO_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("OSTINATO_NO_CONTROLLERS", "1")  # (a controller plugged in stays the user's)
 
 
@@ -44,7 +46,7 @@ def sloop(cfgdir):
     sims = []
 
     def factory():
-        s = SimFM1()
+        s = SimFM1(latency=0.0)  # (no delay: the replies at once; test_sync keeps a real one)
         sims.append(s)
         return s
 

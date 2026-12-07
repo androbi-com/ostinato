@@ -99,12 +99,8 @@ input[type="range"] { accent-color: var(--accent); width: 160px; vertical-align:
   margin-bottom: 16px; overflow: hidden;
 }
 /* the head: a grid, so that the sound (line 1) and the mix (line 2) start in the same column */
-.track-head { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; column-gap: 10px;
-  row-gap: 8px; padding: 12px 16px; }
-.track-head .fold, .algo-line .fold { margin-right: 0; }
-.head-line, .head-mix { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
-.head-mix { grid-column: 3; gap: 14px; }
-.track-head .spacer, .track-line .spacer, .gen-foot .spacer { flex: 1; }
+
+ .track-line .spacer{ flex: 1; }
 /* the mute button: M, orange while muted */
 button.mute { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0;
   border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink); font-weight: 700;
@@ -112,27 +108,18 @@ button.mute { display: inline-flex; align-items: center; justify-content: center
 button.mute:hover { border-color: var(--muted); }
 button.mute.on { background: var(--mute); border-color: var(--mute); color: #1d1d1f; }
 button.mute.solo.on { background: var(--solo); border-color: var(--solo); }
-.head-mix button.solo + button.mute { margin-left: -8px; }
+button.mute.ready.on { background: var(--active); border-color: var(--active); color: #fff; }
+
 /* the body's lines (key and pattern; the algorithm) start under the sound too */
 .track-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 16px 8px var(--lead);
   font-size: 13px; }
-.track-body { border-top: 1px solid var(--line); padding-top: 4px; }
-.track-pattern { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+
 .vsep { width: 1px; height: 20px; background: var(--line); margin: 0 2px; }
 .algo-line { padding-left: calc(var(--lead) - 38px); }
 select.algo { width: auto; min-width: 0; padding: 3px 6px; font-size: 13px; }
-.algo-desc { flex: 1 1 160px; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden;
-  text-overflow: ellipsis; }
+
 .armed-chip.small { padding: 1px 8px; font-size: 12px; }
-/* fold / unfold (accordion): the triangle points down when open, right when folded */
-.fold { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted);
-  display: grid; place-items: center; cursor: pointer; flex: none; margin-right: -4px; }
-.fold:hover { background: var(--grid); color: var(--ink); }
-.fold:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.fold .tri { display: block; transition: transform .15s ease; }
-.fold[aria-expanded="false"] .tri { transform: rotate(-90deg); }
-.track.collapsed .track-body { display: none; }
-@media (prefers-reduced-motion: reduce) { .fold .tri { transition: none; } }
+
 .track-num {
   width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; font-weight: 700;
   background: color-mix(in srgb, var(--note) 15%, transparent); color: var(--note);
@@ -148,22 +135,16 @@ button.track-num:focus-visible { outline: 2px solid var(--accent); outline-offse
 select.track-title.sound { max-width: 260px; font: inherit; font-weight: 600; }
 .tag { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--grid); color: var(--muted); }
 .tag.key { color: var(--ink); }
-.shared-key { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; font-size: 13px; }
-.shared-key .hint { color: var(--muted); font-size: 12px; }
+
 .track-key { display: inline-flex; align-items: center; gap: 4px; }
-.track-key select, .shared-key select { padding: 3px 6px; font-size: 13px; width: auto; min-width: 0; }
-.track-head .spacer { flex: 1; }
-.remove-track { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent;
-  color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; }
-.remove-track:hover:not(:disabled) { background: var(--grid); color: var(--ink); }
-.remove-track:disabled { opacity: .35; cursor: default; }
+.track-key select{ padding: 3px 6px; font-size: 13px; width: auto; min-width: 0; }
+
 .move-track { display: inline-flex; gap: 2px; }
 .move-track button { width: 24px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent;
   color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer; }
 .move-track button:hover:not(:disabled) { background: var(--grid); color: var(--ink); }
 .move-track button:disabled { opacity: .35; cursor: default; }
-.add-track { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
-.add-track .hint { color: var(--muted); font-size: 12px; }
+
 .pattern { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 13px; }
 .pattern input[type="number"] { width: 4.2em; padding: 3px 6px; font-size: 13px; }
 .pattern select, select.signature { padding: 3px 6px; font-size: 13px; }
@@ -178,7 +159,6 @@ select.track-title.sound { max-width: 260px; font: inherit; font-weight: 600; }
 .staff .loading { color: #777; padding: 24px; text-align: center; }
 .empty { color: var(--muted); padding: 10px 16px 14px; font-style: italic; }
 
-.gen-foot .group { display: flex; align-items: center; gap: 6px; }
 .armed-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px; font-size: 13px;
   background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-weight: 600;
@@ -308,7 +288,7 @@ label.check { display: inline-flex; align-items: center; gap: 4px; font-size: 13
 .states-list td.actions { white-space: nowrap; text-align: right; }
 .states-list .tag { margin-left: 6px; }
 .states-list tr.current td { background: var(--grid); }
-.project-head .hint, .card > .hint { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
+ .card > .hint { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
 .states-loaded pre.summary { white-space: pre-wrap; font-size: 12px; color: var(--muted); margin: 0; }
 ul.compare { margin: 0; padding-left: 18px; font-size: 13px; }
 ul.compare li.diff { color: var(--ink); }
@@ -342,6 +322,8 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
 .len-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .track-num.drums { background: color-mix(in srgb, var(--drum) 15%, transparent); color: var(--drum); }
 .len-bar-box { min-width: 120px; }
+.len-none { color: var(--muted); font-size: 13px; font-style: italic; }
+.len-row.stopped .len-name { color: var(--muted); }
 .len-bar { display: flex; height: 16px; gap: 1px; }
 .len-bar span:not(.cycle) { flex: 1; background: var(--grid); border-radius: 2px; }
 .len-bar span.b { background: var(--beat); }
@@ -361,6 +343,7 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
 .timing-legend i.scale { width: 120px; background: linear-gradient(to right in oklch,
   oklch(0.52 0.19 29), oklch(0.66 0.16 145), oklch(0.52 0.19 264)); }
 .len-groove { justify-self: end; }
+.len-groove .misfit { margin-left: 6px; vertical-align: middle; }
 .len-groove .tag { display: inline-block; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   vertical-align: middle; }
 .len-feel { display: flex; align-items: center; gap: 6px; font-size: 12px; }
@@ -401,26 +384,21 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
 .transfer-tracks td.diff { color: var(--warn); }
 .transfer-tracks td.same { color: var(--ok); }
 .link-tag { cursor: pointer; margin-left: 8px; }
-.project-bar .project-name { font-size: 15px; }
-.project-bar select.menu, .sequence-bar select.menu { width: auto; }
-.sequence-bar select.menu { min-width: 0; padding: 3px 8px; }
+
 .folder-offer { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; margin: 0 0 12px; font-size: 13px; }
 .folder-offer span { flex: 1; min-width: 260px; }
 
 /* ---- an algorithm's options before a run (the Tracks view) */
-.gen-options { margin: 0 16px 10px var(--lead); padding: 10px 14px 12px; border: 1px solid var(--line); border-radius: 10px;
-  background: color-mix(in srgb, var(--accent) 5%, transparent); }
-.gen-none { font-size: 13px; }
+
 .hint { color: var(--muted); font-size: 12px; }
 .gen-fields { display: flex; flex-wrap: wrap; gap: 8px 18px; }
 .gen-fields .field { display: flex; flex-direction: column; gap: 3px; padding: 0; border: 0; }
 .gen-fields .field > label { padding: 0; font-size: 12px; color: var(--muted); font-weight: 500; text-transform: capitalize; }
-.gen-foot { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+
 .field[hidden] { display: none; }
 .gen-plan { margin-top: 10px; color: var(--muted); font-size: 13px; }
 .gen-plan.misfit { color: var(--warn); }
 .gen-plan.error { color: var(--accent); }
-.gen-lengths { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 
 /* the Settings tab's MIDI controllers */
 .controllers { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
@@ -437,10 +415,8 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
 .controllers .ctl-recent { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
 
 /* the sequence buttons: the one playing pressed, the one that starts at the switch yellow */
-.seq-buttons button { min-width: 28px; font-variant-numeric: tabular-nums; }
-.seq-buttons button.cued { background: var(--solo); border-color: var(--solo); color: #222; animation: cue-blink 1s steps(2) infinite; }
+
 @keyframes cue-blink { 50% { opacity: .55; } }
-@media (prefers-reduced-motion: reduce) { .seq-buttons button.cued { animation: none; } }
 
 /* a number in a range as a value box you drag (form.js dragBox) */
 .drag-box { position: relative; display: inline-flex; align-items: center; justify-content: center; min-width: 4.2em;
@@ -455,3 +431,166 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
 .drag-box:hover, .drag-box.dragging { border-color: var(--accent); }
 .drag-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .drag-box input { position: relative; width: 4em; border: 0; background: transparent; text-align: center; font: inherit; }
+
+/* ---- the grid: tracks as columns, scenes as rows (grid.js) */
+.grid-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
+  padding: 12px 14px; margin: 0 0 14px; }
+.grid-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.grid-top .hint { color: var(--muted); font-size: 12px; }
+.grid-top .spacer { flex: 1; }
+.grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)) minmax(96px, 1.4fr); gap: 4px; overflow-x: auto; }
+.grid-row { display: contents; }
+.grid-col-head { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; padding: 2px 4px;
+  border-bottom: 2px solid color-mix(in srgb, var(--note) 50%, transparent); }
+.grid-col-head.drums { border-bottom-color: color-mix(in srgb, var(--drum) 60%, transparent); }
+.grid-col-head.blank, .grid-col-head.scene-head { border-bottom-color: var(--line); color: var(--muted); }
+.grid-col-head .num { font-weight: 700; font-variant-numeric: tabular-nums; }
+.grid-col-head .snd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.grid-col-head .track-menu { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 3px; font-size: 14px; width: auto; height: auto; line-height: 1; border-radius: 4px; }
+.grid-col-head .track-menu:hover:not([disabled]) { color: var(--ink); background: var(--grid); }
+.grid-col-head .track-menu[disabled] { opacity: .35; cursor: default; }
+
+.cell { position: relative; height: 32px; min-width: 0; border-radius: 7px; }
+.cell.blank { background: color-mix(in srgb, var(--grid) 50%, transparent); }
+.cell .cell-play { width: 100%; height: 100%; border-radius: 7px; cursor: pointer; padding: 2px 18px 2px 6px; text-align: left;
+  display: flex; align-items: center; gap: 4px; font-size: 12px; min-width: 0;
+  border: 1px dashed var(--line); background: transparent; color: var(--muted); }
+.cell .cell-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cell.none .stop-mark { color: var(--off); font-size: 10px; text-align: center; }
+/* an empty sequence: outlined; one with notes: filled */
+.cell.empty-seq .cell-play { border: 1.5px solid var(--note-soft); color: var(--ink); background: var(--panel); }
+.cell.drums.empty-seq .cell-play { border-color: color-mix(in srgb, var(--drum) 55%, transparent); }
+.cell.filled .cell-play { border: 1.5px solid var(--note); background: color-mix(in srgb, var(--note) 22%, var(--panel)); color: var(--ink); }
+.cell.drums.filled .cell-play { border-color: var(--drum); background: color-mix(in srgb, var(--drum) 22%, var(--panel)); }
+.cell.plays .cell-play { box-shadow: inset 0 0 0 2px var(--ok); font-weight: 600; }
+.cell.filled.plays .cell-play { background: color-mix(in srgb, var(--note) 40%, var(--panel)); }
+.cell.drums.filled.plays .cell-play { background: color-mix(in srgb, var(--drum) 40%, var(--panel)); }
+.cell.cued .cell-play { box-shadow: inset 0 0 0 2px var(--solo); animation: cue-blink 1s steps(2) infinite; }
+.cell .cell-play:focus-visible, .scene-start button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cell .more { position: absolute; right: 1px; top: 1px; bottom: 1px; width: 16px; border: 0; background: transparent;
+  color: var(--muted); cursor: pointer; padding: 0; font-size: 12px; border-radius: 0 6px 6px 0; opacity: 0; }
+.cell:hover .more, .cell:focus-within .more { opacity: 1; }
+.cell .more:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--ink); }
+@media (hover: none) { .cell .more { opacity: 1; } }
+
+.scene-start { display: flex; height: 40px; min-width: 0; border-radius: 7px; border: 1px solid var(--line); overflow: hidden; }
+.scene-start.blank { border: 0; }
+.scene-start .scene-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; border: 0; background: transparent;
+  cursor: pointer; padding: 2px 6px; font-size: 12px; text-align: left; }
+.scene-start .scene-go .play { color: var(--ok); }
+.scene-start .scene-go .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scene-start .more { border: 0; border-left: 1px solid var(--line); background: transparent; cursor: pointer; color: var(--muted); padding: 0 6px; }
+.scene-start.current { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); font-weight: 600; }
+.scene-start.cued { border-color: var(--solo); background: color-mix(in srgb, var(--solo) 30%, transparent); animation: cue-blink 1s steps(2) infinite; }
+button.scene-start.add { justify-content: center; align-items: center; cursor: pointer; background: transparent; color: var(--muted);
+  border-style: dashed; font-size: 12px; }
+button.scene-start.add:hover { color: var(--ink); border-color: var(--muted); }
+.grid-row.current .cell:not(.blank) { outline: 1px solid color-mix(in srgb, var(--ok) 35%, transparent); outline-offset: 1px; }
+.clip-note { margin-top: 8px; color: var(--muted); font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .cell.cued .cell-play, .scene-start.cued { animation: none; } }
+
+.grid-menu { position: fixed; z-index: 20; min-width: 220px; max-width: 320px; max-height: 60vh; overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 28px rgba(0, 0, 0, .18); padding: 4px; }
+.grid-menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 6px 10px;
+  border-radius: 6px; cursor: pointer; font-size: 13px; }
+.grid-menu button:hover:not([disabled]), .grid-menu button:focus-visible { background: var(--grid); outline: none; }
+.grid-menu button[disabled] { color: var(--off); cursor: default; }
+.grid-menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+
+.tag.stopped { color: var(--active); }
+
+/* ---- the project's Save as dialog (clip.js) */
+dialog.save-as { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--ink);
+  padding: 18px 20px; width: min(440px, 92vw); box-shadow: 0 12px 40px rgba(0, 0, 0, .25); }
+dialog.save-as::backdrop { background: rgba(0, 0, 0, .35); }
+dialog.save-as h3 { margin: 0 0 12px; font-size: 16px; }
+dialog.save-as .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+dialog.save-as .field input { padding: 6px 8px; color: var(--ink); }
+dialog.save-as .scene-pick { margin: 12px 0 8px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px;
+  max-height: 40vh; overflow-y: auto; }
+dialog.save-as .scene-pick-head { display: flex; justify-content: space-between; align-items: center; font-size: 13px;
+  color: var(--muted); margin-bottom: 4px; }
+dialog.save-as .check { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; }
+dialog.save-as .hint { color: var(--muted); font-size: 12px; margin: 6px 0; }
+dialog.save-as .hint.warn { color: var(--warn); }
+dialog.save-as .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+/* chosen while nothing plays: it plays when the playback starts (grid.js) */
+.cell.ready .cell-play { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ok) 45%, transparent); }
+.scene-start.ready { border-style: dashed; border-color: var(--ok); }
+.grid-row.ready .cell:not(.blank) { outline: 1px dashed color-mix(in srgb, var(--ok) 35%, transparent); outline-offset: 1px; }
+.top .silent-note { color: var(--warn); font-size: 12px; }
+
+/* ---- under the grid: each track's mix (solo, mute, level, pan), as a mixer strip */
+.grid-mix { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; padding: 8px 4px 4px;
+  border-top: 2px solid var(--line); margin-top: 4px; }
+.grid-mix.blank, .grid-mix.scene-mix { color: var(--muted); }
+.grid-mix.muted { background: color-mix(in srgb, var(--mute) 10%, transparent); border-radius: 0 0 6px 6px; }
+.grid-mix .mix { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "l v" "s s";
+  width: 100%; gap: 0 4px; font-size: 11px; }
+.grid-mix .mix .mix-label { grid-area: l; }
+.grid-mix .mix .mix-value { grid-area: v; min-width: 0; font-size: 11px; }
+.grid-mix .mix input[type="range"] { grid-area: s; width: 100%; min-width: 0; }
+.grid-mix button.mute { width: 24px; height: 24px; }
+.grid-mix button.mute + button.mute { margin-left: -2px; }
+
+/* ---- the Edit view under the grid: a clip of the active track, its notes and the algorithms (grid.js) */
+.clip-dialog-notes { margin-top: 10px; }
+.clip-dialog-pattern { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 10px; }
+
+/* the row under the last scene: a clip put there makes it a scene */
+.cell.next { border: 1px dashed var(--line); background: transparent; }
+.cell.next .cell-name { color: var(--muted); }
+.cell.next:hover { border-color: var(--muted); }
+/* a track's sound, chosen in the grid's column head */
+.grid-col-head select.sound { flex: 1; min-width: 0; max-width: none; font-size: 12px; font-weight: 500; padding: 1px 2px;
+  text-overflow: ellipsis; }
+.grid-col-head.add-track-head { border-bottom: 1px dashed var(--line); gap: 2px; padding: 2px; justify-content: center; }
+.grid-col-head.add-track-head .add { border: 1px dashed var(--line); background: transparent; color: var(--muted);
+  border-radius: 4px; padding: 1px 8px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.grid-col-head.add-track-head .add:hover { color: var(--ink); border-color: var(--muted); }
+.cell.next .stop-mark { color: var(--off); font-size: 10px; text-align: center; }
+.grid-card.clip-panel { margin-top: 12px; }
+.grid-card.clip-panel > .hint { margin: 0; }
+/* the active track's (R) column, as in Ableton: a lighter column */
+.grid-col-head.sel { background: color-mix(in srgb, var(--ink) 12%, transparent); border-radius: 6px 6px 0 0; }
+.cell.sel { background: color-mix(in srgb, var(--ink) 7%, transparent); }
+.grid-mix.sel { background: color-mix(in srgb, var(--ink) 7%, transparent); border-radius: 0 0 6px 6px; }
+.grid-mix.scene-mix .fold-mix { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px;
+  padding: 2px 4px; white-space: nowrap; }
+.grid-mix.scene-mix .fold-mix:hover { color: var(--ink); }
+.clip-dialog-pattern .spacer { flex: 1; }
+/* the panel under the grid: Apply, the algorithm, its options, in one line */
+.algo-line.gen-compact { padding-left: 0; flex-wrap: wrap; row-gap: 6px; }
+.gen-compact .gen-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; flex: 1 1 0; min-width: 0; }
+.gen-compact .gen-fields .field { flex-direction: row; align-items: center; gap: 6px; }
+.gen-compact .gen-plan { margin: 0; }
+.gen-compact .gen-edits { margin-left: auto; display: flex; gap: 6px; }
+.gen-compact .gen-fields { column-gap: 10px; }
+.gen-compact .gen-fields select, .gen-compact .gen-fields input:not([type="checkbox"]):not([type="radio"]) { max-width: 150px; }
+.gen-compact-foot { padding-left: 0; gap: 8px; min-height: 26px; margin-top: 2px; }
+.gen-compact-foot .gen-plan { margin: 0; flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gen-compact-foot .group { display: flex; align-items: center; gap: 6px; }
+.gen-compact-foot .armed-info { flex-basis: auto; }
+/* the clip in the Edit view */
+.cell.edited .cell-play { outline: 2px solid var(--ink); outline-offset: 1px; }
+.clip-dialog-pattern .clip-title { font-size: 14px; }
+/* ---- the main menu (mainmenu.js): the project, its key */
+.main-menu { position: relative; }
+.main-menu-button { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line); background: transparent;
+  border-radius: 8px; padding: 4px 10px; cursor: pointer; max-width: 320px; }
+.main-menu-button:hover { border-color: var(--muted); }
+.main-menu-button .burger { color: var(--muted); }
+.main-menu-button .project-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.main-menu-panel { position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; min-width: 260px; max-height: 70vh;
+  overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow);
+  padding: 6px; }
+.main-menu-panel button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 6px 10px;
+  border-radius: 6px; cursor: pointer; }
+.main-menu-panel button:hover, .main-menu-panel button:focus-visible { background: var(--grid); outline: none; }
+.main-menu-panel .mm-section { color: var(--muted); font-size: 12px; padding: 8px 10px 2px; }
+.main-menu-panel .mm-section strong { color: var(--ink); }
+.main-menu-panel .mm-list { max-height: 30vh; overflow-y: auto; }
+.main-menu-panel .mm-none { padding: 2px 10px 6px; }
+.main-menu-panel .mm-key { display: flex; gap: 6px; padding: 4px 10px 8px; }
+#notices .notice { margin: 10px 24px 0; }

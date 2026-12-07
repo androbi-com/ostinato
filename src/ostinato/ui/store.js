@@ -9,11 +9,8 @@ export const trackData = signal({});     // track number -> its /api/ui/track re
 export const notesVersion = signal(0);   // the log version the notes were loaded at (the staff images')
 
 // the user's choices on this page, by track number
-export const views = signal({});         // "roll" (default) / "staff"
 export const algoChoice = signal({});
 export const controlChoice = signal({});
-export const collapsed = signal(readCollapsed());  // (remembered in this browser)
-export const optionsOpen = signal({});   // the algorithm whose options are shown (before a run)
 export const lastOptions = signal(readStored("ostinato.options"));  // {algorithm: the options of its last run}
 
 // does the device have this capability ("mixer", "writer"...)?
@@ -30,9 +27,6 @@ export function isVirtual(st) { return !!st.status.virtual; }
 // a signal holding an object: change one key
 export function setKey(sig, key, value) { sig.value = { ...sig.value, [key]: value }; }
 
-// the folded tracks, as this browser remembers them
-function readCollapsed() { return readStored("ostinato.collapsed"); }
-
 // an object this browser keeps ({} when it has none)
 function readStored(name) {
   try { return JSON.parse(localStorage.getItem(name) || "{}") || {}; } catch (e) { return {}; }
@@ -45,14 +39,6 @@ export function rememberOptions(track, algorithm, options) {
 }
 export function keepOptions() {
   try { localStorage.setItem("ostinato.options", JSON.stringify(lastOptions.value)); } catch (e) { /* (not kept) */ }
-}
-
-// fold / unfold a track, and remember it
-export function toggleTrack(track) {
-  const next = { ...collapsed.value };
-  if (next[track]) delete next[track]; else next[track] = true;
-  collapsed.value = next;
-  try { localStorage.setItem("ostinato.collapsed", JSON.stringify(next)); } catch (e) { /* (not kept) */ }
 }
 
 // ---------------------------------------------------------------- polling

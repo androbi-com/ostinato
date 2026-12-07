@@ -76,7 +76,7 @@ def test_without_a_device(manager):
                      ("ostinato_write_notes", {"track": 1, "notes": [{"note": "C4", "start": 1}]})):
         assert "ostinato_use_virtual_device" in call(m, name, **kw)
     assert "ostinato_use_virtual_device" in call(m, "ostinato_status")
-    assert "Sequences of the project" in call(m, "ostinato_list_states")
+    assert "Scenes of the project" in call(m, "ostinato_list_scenes")
 
 
 def test_use_write_close(manager):

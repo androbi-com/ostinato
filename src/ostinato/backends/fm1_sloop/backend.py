@@ -594,7 +594,7 @@ on the device for the selected track only: ostinato_refresh re-reads another tra
 Its timing offsets are its steps' nudges: 1/64 of a step, -32..31 (a groove is rounded to them). A track's level is
 0..127 in half dB (0 dB at 112); the drum track's level has no dB scale: give a percentage or a number. Its tempo is
 whole BPM, 40..240. Changing a sound sets the sound, its sends and arp. Starting and stopping it needs protocol 12;
-its own exact copy of the project (ostinato_save_state exact=true), SLOOP 2.3 or later. A step's fill condition and
+its own exact copy of the project (ostinato_save_scene with a file path and exact=true), SLOOP 2.3 or later. A step's fill condition and
 parameter locks are shown as its own data; the device keeps them (Ostinato does not change them)."""
 
     def __init__(self):
@@ -637,9 +637,13 @@ parameter locks are shown as its own data; the device keeps them (Ostinato does 
 
     @classmethod
     def simulator(cls) -> Callable[[], Transport] | None:
+        import functools
+        import os
+
         from .sim import SimFM1
 
-        return SimFM1
+        lat = os.environ.get("OSTINATO_SIM_LATENCY")  # (seconds per reply; the tests: 0, the replies at once)
+        return functools.partial(SimFM1, latency=float(lat)) if lat else SimFM1
 
     def start(self, port_hint: str | None, transport_factory: Callable[[], Transport] | None = None) -> None:
         from ... import settings as S

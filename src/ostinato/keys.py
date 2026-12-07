@@ -1,15 +1,16 @@
-"""The keys of the tracks: Ostinato's, whatever device plays them (<config>/keys.json).
+"""The keys of the tracks: Ostinato's, whatever device plays them (kept in the project: ostinato.project.Project.keys;
+before they were the project's, in <config>/keys.json, which a project without keys of its own starts from).
 
-One shared key, which every melodic track follows unless it has a key of its own. The algorithms keep to a track's
-key, and its staff shows its key signature. A device with keys of its own is kept in step by the session:
-its keys come over when it is read or changed there, and a key changed here is written to it.
+One key, the project's, which every melodic track follows; a clip may have a key of its own
+(ostinato.project.Clip.key), in force while its track plays it. The algorithms keep to the key in force, and the staff
+shows its key signature. A device with keys of its own is kept in step by the session: its keys come over when it is
+read or changed there, and a key changed here is written to it.
 """
 from __future__ import annotations
 
 import json
 import logging
 import threading
-from collections import Counter
 from pathlib import Path
 
 from .config import config_dir
@@ -46,21 +47,31 @@ def text(k: tuple[int, str]) -> str:
 
 
 class KeyStore:
-    """The shared key and the tracks' own keys (track -> (root, scale); a track not in it follows the shared key)."""
+    """The project's key (shared by every melodic track; a clip may have one of its own: ostinato.project.Clip.key)."""
 
-    def __init__(self, path: Path | None = None):
+    def __init__(self, path: Path | None = None, holder=None):
+        """holder: the project it is kept in (its keys; None there: the file's, as kept before); none: the file."""
         self.path = path or config_dir() / "keys.json"
+        self.holder = holder
         self.lock = threading.RLock()
         self.shared: tuple[int, str] = DEFAULT
-        self.own: dict[int, tuple[int, str]] = {}
+        d = getattr(holder, "keys", None)
+        if d:
+            try:
+                self.shared = parse(*d["shared"])
+                return
+            except (ValueError, KeyError, TypeError) as e:
+                log.warning("the project's key: %s (the default key)", e)
+                return
         self._load()
+        if holder is not None:
+            holder.keys = self.to_dict()
 
     # ---- the file
     def _load(self) -> None:
         try:
             d = json.loads(self.path.read_text(encoding="utf-8"))
             self.shared = parse(*d["shared"])
-            self.own = {int(t): parse(*k) for t, k in (d.get("tracks") or {}).items()}
         except FileNotFoundError:
             self.shared = _from_virtual_settings() or DEFAULT  # (the key the virtual device's settings had)
         except (OSError, ValueError, KeyError, TypeError) as e:
@@ -68,8 +79,11 @@ class KeyStore:
 
     def save(self) -> None:
         with self.lock:
-            d = {"shared": [SC.NOTE_NAMES[self.shared[0]], self.shared[1]],
-                 "tracks": {str(t): [SC.NOTE_NAMES[k[0]], k[1]] for t, k in sorted(self.own.items())}}
+            d = {"shared": [SC.NOTE_NAMES[self.shared[0]], self.shared[1]]}
+        if self.holder is not None:
+            self.holder.keys = d
+            self.holder.save()
+            return
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".json.tmp")
@@ -78,20 +92,11 @@ class KeyStore:
         except OSError as e:
             log.warning("saving %s: %s", self.path, e)
 
-    # ---- reading
-    def of(self, track: int) -> tuple[int, str]:
-        with self.lock:
-            return self.own.get(track, self.shared)
+    def key(self) -> Key:
+        return Key(*self.shared)
 
-    def follows(self, track: int) -> bool:
-        with self.lock:
-            return track not in self.own
-
-    def key(self, track: int) -> Key:
-        return Key(*self.of(track))
-
-    # ---- changing (-> whether anything changed)
     def set_shared(self, k: tuple[int, str]) -> bool:
+        """-> whether it changed."""
         with self.lock:
             if k == self.shared:
                 return False
@@ -99,55 +104,9 @@ class KeyStore:
         self.save()
         return True
 
-    def set_own(self, track: int, k: tuple[int, str] | None) -> bool:
-        """k: the track's own key; None: it follows the shared key."""
-        with self.lock:
-            old = self.own.get(track)
-            if k is None:
-                self.own.pop(track, None)
-            else:
-                self.own[track] = k
-            if old == self.own.get(track):
-                return False
-        self.save()
-        return True
-
-    def take(self, keys: dict[int, tuple[int, str]]) -> bool:
-        """A device's keys, all its melodic tracks at once: the most common one becomes the shared key (the first
-        track's on a tie), the tracks that have it follow it, the others keep their own."""
-        if not keys:
-            return False
-        count = Counter(keys.values())
-        top = max(count.values())
-        shared = next(k for _, k in sorted(keys.items()) if count[k] == top)
-        with self.lock:
-            before = (self.shared, dict(self.own))
-            self.shared = shared
-            for t, k in keys.items():
-                if k == shared:
-                    self.own.pop(t, None)
-                else:
-                    self.own[t] = k
-            changed = before != (self.shared, self.own)
-        if changed:
-            self.save()
-        return changed
-
-    def take_one(self, track: int, k: tuple[int, str]) -> bool:
-        """One track's key from a device: following the shared key when it is that one, else its own."""
-        return self.set_own(track, None if k == self.shared else k)
-
     def to_dict(self) -> dict:
         with self.lock:
-            return {"shared": list(self.shared), "tracks": {str(t): list(k) for t, k in self.own.items()}}
-
-    def from_dict(self, d: dict) -> None:
-        """A saved state's keys."""
-        shared = parse(*d["shared"])
-        own = {int(t): parse(*k) for t, k in (d.get("tracks") or {}).items()}
-        with self.lock:
-            self.shared, self.own = shared, own
-        self.save()
+            return {"shared": list(self.shared)}
 
 
 def _from_virtual_settings() -> tuple[int, str] | None:

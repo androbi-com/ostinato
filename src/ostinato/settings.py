@@ -24,6 +24,7 @@ ENV = {
     "auto_virtual": "OSTINATO_AUTO_VIRTUAL",
     "log_level": "OSTINATO_LOG",
     "sequence_switch": "OSTINATO_SEQUENCE_SWITCH",
+    "launch_starts_playback": "OSTINATO_LAUNCH_STARTS",
     "sloop_select_for_desc": "SLOOP_SELECT_FOR_DESC",
 }
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")

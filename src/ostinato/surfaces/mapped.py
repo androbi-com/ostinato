@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from .base import ACTIONS, Controller, View, parse_spec, relative, spec_message, spec_of
+from .base import ACTIONS, Controller, canonical, View, parse_spec, relative, spec_message, spec_of
 
 SLOTTED = ("pan", "level", "mute", "solo", "active", "param")
 
@@ -35,7 +35,8 @@ class Mapped(Controller):
 
     def bound(self) -> dict[str, str]:
         """spec (normalized) -> action."""
-        return {re.sub(r"\s+", "", s.lower()): a for a, s in self.cfg.get("mapping", {}).items() if parse_spec(s)}
+        return {re.sub(r"\s+", "", s.lower()): canonical(a) for a, s in self.cfg.get("mapping", {}).items()
+                if parse_spec(s)}
 
     def start(self) -> None:
         self.sent.clear()
@@ -85,6 +86,7 @@ class Mapped(Controller):
             return
         bank = {t.track: t for t in view.tracks}
         for action, spec in self.cfg.get("mapping", {}).items():
+            action = canonical(action)
             kind, _, n = action.partition(" ")
             on = None
             if kind in ("mute", "solo", "active") and n.isdigit():
@@ -92,10 +94,10 @@ class Mapped(Controller):
                 on = bool(t and (t.muted if kind == "mute" else t.solo if kind == "solo" else t.active))
             elif action == "play":
                 on = bool(view.playing)
-            elif kind == "sequence" and n.isdigit():
+            elif kind == "scene" and n.isdigit():
                 k = int(n)
-                name = view.sequences[k - 1] if k <= len(view.sequences) else None
-                on = bool(name) and name in (view.cued, view.sequence)
+                name = view.scenes[k - 1] if k <= len(view.scenes) else None
+                on = bool(name) and name in (view.cued, view.scene)
             if on is None:
                 continue
             m = spec_message(spec, 127 if on else 0)

@@ -21,7 +21,7 @@ def free_port() -> int:
 
 
 def start_daemon(cfg, port):
-    env = {**os.environ, "OSTINATO_CONFIG_DIR": str(cfg)}
+    env = {**os.environ, "OSTINATO_CONFIG_DIR": str(cfg), "OSTINATO_SIM_LATENCY": "0"}  # (read at once)
     p = subprocess.Popen([sys.executable, "-m", "ostinato.device_server", "--simulate", "sloop", "--port", str(port)], env=env,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     t0 = time.monotonic()
@@ -82,7 +82,7 @@ def test_token_and_host_are_checked(running):
 
 def test_only_one_device_server(running):
     cfg, port, _ = running
-    env = {**os.environ, "OSTINATO_CONFIG_DIR": str(cfg)}
+    env = {**os.environ, "OSTINATO_CONFIG_DIR": str(cfg), "OSTINATO_SIM_LATENCY": "0"}  # (read at once)
     r = subprocess.run([sys.executable, "-m", "ostinato.device_server", "--simulate", "sloop", "--port", str(free_port())],
                        env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 1 and "already running" in r.stderr and f"127.0.0.1:{port}" in r.stderr

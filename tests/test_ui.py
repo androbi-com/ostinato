@@ -83,7 +83,11 @@ def test_page_modules(ui):
         for m in re.findall(r"""\bfrom\s*"([^"]+)";""", body.decode()):
             todo.append(names[m] if m in names else urljoin(path, m))
             assert m in names or m.startswith("./"), f"{path} imports {m}"
-    assert {"/ui/store.js", "/ui/tracks.js", "/ui/vendor/preact.mjs"} <= seen
+    assert {"/ui/store.js", "/ui/grid.js", "/ui/clip.js", "/ui/mainmenu.js", "/ui/vendor/preact.mjs"} <= seen
+    # the Session tab is the first, shown at the start (the Tracks tab of before is gone)
+    html = page.decode()
+    assert re.search(r'data-tab="session" aria-selected="true">Session<', html) and 'data-tab="tracks"' not in html
+    assert re.search(r'<section id="tab-session" class="tab">', html)
     assert c.req("GET", "/ui/vendor/README.md")[0] == 404 and c.req("GET", "/ui/vendor/../../tools.py")[0] == 404
     assert Client(c.port).req("GET", "/ui/vendor/preact.mjs")[0] == 401
 
@@ -210,27 +214,24 @@ def test_states_routes(ui):
     st, r = c.json("POST", "/api/ui/states/save", {"name": "ui test", "note": "n"})
     assert st == 200 and "saved" in r["text"]
     _, r = c.json("GET", "/api/ui/states")
-    assert "ui test" in [x["name"] for x in r["states"]] and r["loaded"] is None
+    assert "ui test" in [x["name"] for x in r["states"]] and r["loaded"]["name"] == "ui test"
     assert r["project"]["sequence"] == "ui test"  # (saved as: the current one)
-    c.json("POST", "/api/ui/track/1/clear", {})
+    st, r = c.json("POST", "/api/ui/project/new_sequence", {"name": "other"})
+    assert st == 200
     st, r = c.json("POST", "/api/ui/states/show", {"name": "ui test"})
-    assert st == 200 and any(x.startswith("track 1: notes differ") for x in r["compare"])
+    assert st == 200 and re.fullmatch(r"track 1: plays '.+' \('ui test' has '.+'\)", r["compare"][0])
     st, r = c.json("POST", "/api/ui/states/load", {"name": "ui test"})
     assert st == 200 and r["loaded"]["name"] == "ui test"
     _, r = c.json("POST", "/api/ui/states/show", {"name": "ui test"})
-    assert r["compare"][0] == "track 1: as saved"
-    _, r = c.json("GET", "/api/ui/states")
-    assert "ui test" in {x["name"] for x in r["states"]}
+    assert re.fullmatch(r"track 1: plays '.+', as in 'ui test'", r["compare"][0])
     st, r = c.json("POST", "/api/ui/states/load", {"name": "nope"})
     assert st == 400
-    st, r = c.json("POST", "/api/ui/states/delete", {"name": "ui test"})
-    assert st == 400 and "current sequence" in r["error"]  # (open another one first)
-    st, r = c.json("POST", "/api/ui/project/new_sequence", {"name": "other"})
+    st, r = c.json("POST", "/api/ui/states/delete", {"name": "ui test"})  # (the current one: the next one starts)
     assert st == 200
     _, s = c.json("GET", "/api/ui/state")
-    assert s["project"]["sequence"] == "other" and "ui test" in s["project"]["sequences"]
-    st, r = c.json("POST", "/api/ui/states/delete", {"name": "ui test"})
-    assert st == 200
+    assert s["project"]["sequence"] == "other" and "ui test" not in s["project"]["sequences"]
+    other = next(x for x in s["project"]["scenes"] if x["name"] == "other")
+    assert s["project"]["tracks"][0]["active_id"] == other["slots"]["1"]
 
 
 def test_project_routes(ui):
@@ -240,10 +241,10 @@ def test_project_routes(ui):
     st, r = c.json("POST", "/api/ui/project/new", {"name": "ui project"})
     assert st == 200
     _, s = c.json("GET", "/api/ui/state")
-    assert s["project"]["name"] == "ui project" and s["project"]["sequences"] == ["Sequence 1"]
+    assert s["project"]["name"] == "ui project" and s["project"]["sequences"] == ["Scene 1"]
     st, r = c.json("POST", "/api/ui/project/delete", {"name": "ui project"})
     assert st == 404  # (no such operation: a project is deleted by deleting its folder)
-    st, r = c.json("POST", "/api/ui/project/rename", {"name": "Sequence 1", "new": "Verse"})
+    st, r = c.json("POST", "/api/ui/project/rename", {"name": "Scene 1", "new": "Verse"})
     assert st == 200
     st, r = c.json("POST", "/api/ui/project/duplicate", {"new": "Verse 2"})
     _, s = c.json("GET", "/api/ui/state")
@@ -257,6 +258,80 @@ def test_project_routes(ui):
     _, s = c.json("GET", "/api/ui/state")
     assert st == 200 and s["project"]["offer_folder"] is None and s["project"]["name"] == first
     assert sorted(s["project"]["projects"]) == sorted([first, "ui project"])
+
+
+def test_grid_routes(ui):
+    c, _, _ = ui
+    st, r = c.json("POST", "/api/ui/project/empty_sequence", {"name": "B"})
+    assert st == 200 and "new scene 'B'" in r["text"]
+    st, r = c.json("POST", "/api/ui/project/cell", {"scene": "B", "track": 1, "action": "new", "name": "b1"})
+    assert st == 200
+    _, s = c.json("GET", "/api/ui/state")
+    t1 = s["project"]["tracks"][0]
+    b1 = next(x for x in t1["clips"] if x["name"] == "b1")
+    assert b1["notes"] == 0 and b1["row"] == 1 and s["project"]["scenes"][1]["slots"]["1"] == b1["id"]
+    st, r = c.json("POST", "/api/ui/project/cell", {"scene": "B", "track": 1, "action": "paste", "src_track": 1,
+                                                     "src": t1["active"]})
+    assert st == 200 and "pasted" in r["text"]
+    # an algorithm on a clip the track does not play (the grid's dialog): that clip changes, what plays does not
+    notes = lambda d: [e["notes"] for e in d["events"]]
+    _, playing = c.json("GET", "/api/ui/track/1")
+    _, mine = c.json("GET", f"/api/ui/track/1?clip={b1['id']}")
+    assert notes(mine) == notes(playing)  # (the paste)
+    st, r = c.json("POST", "/api/ui/track/1/preview", {"algorithm": "melodic_swapper", "clip": b1["id"]})
+    assert st == 200 and "error" not in r
+    st, r = c.json("POST", "/api/ui/track/1/generate", {"algorithm": "melodic_swapper", "clip": b1["id"],
+                                                         "options": {"changes": {"mean": 2}, "variance": 0}})
+    assert st == 200 and "melodic_swapper" in r["text"]
+    _, mine2 = c.json("GET", f"/api/ui/track/1?clip={b1['id']}")
+    _, playing2 = c.json("GET", "/api/ui/track/1")
+    assert notes(mine2) != notes(mine) and notes(playing2) == notes(playing)
+    _, s = c.json("GET", "/api/ui/state")
+    t1 = s["project"]["tracks"][0]
+    assert t1["active_id"] != b1["id"] and next(x for x in t1["clips"] if x["id"] == b1["id"])["undo"] == 2
+    st, r = c.json("POST", "/api/ui/track/1/undo", {"clip": b1["id"]})
+    assert st == 200 and "undid" in r["text"]
+    _, mine3 = c.json("GET", f"/api/ui/track/1?clip={b1['id']}")
+    assert notes(mine3) == notes(mine)
+    st, _, svg = c.req("GET", f"/api/ui/track/1/staff.svg?clip={b1['id']}")
+    assert st == 200 and svg.startswith(b"<")
+    # its length, time signature and key: the clip's, not what plays
+    st, r = c.json("POST", "/api/ui/track/1/length", {"steps": 8, "clip": b1["id"]})
+    assert st == 200 and "8 steps" in r["text"]
+    st, r = c.json("POST", "/api/ui/track/1/signature", {"signature": "6/8", "clip": b1["id"]})
+    assert st == 200 and r["signature"] == "6/8"
+    st, r = c.json("POST", "/api/ui/track/1/clip_key", {"clip": b1["id"], "root": "D", "scale": "dorian"})
+    assert st == 200 and "D dorian" in r["text"]
+    _, mine4 = c.json("GET", f"/api/ui/track/1?clip={b1['id']}")
+    _, playing3 = c.json("GET", "/api/ui/track/1")
+    assert mine4["grid"]["steps"] == 8 and mine4["signature"] == "6/8" and mine4["key"] == "D dorian"
+    assert playing3["grid"] == playing["grid"] and playing3["signature"] == playing["signature"]
+    assert playing3["key"] == playing["key"]
+    _, s = c.json("GET", "/api/ui/state")
+    assert next(x for x in s["project"]["tracks"][0]["clips"] if x["id"] == b1["id"])["key"]["name"] == "D dorian"
+    st, r = c.json("POST", "/api/ui/track/1/clip_key", {"clip": b1["id"], "own": False})
+    assert st == 200 and "the project's key" in r["text"]
+    st, r = c.json("POST", "/api/ui/track/4/clip_key", {"clip": 1, "scale": "major"})
+    assert st == 400
+    # Clear (the Edit view): that clip's notes go, what plays keeps its own
+    st, r = c.json("POST", "/api/ui/track/1/clear", {"clip": b1["id"]})
+    assert st == 200 and "cleared" in r["text"]
+    _, mine5 = c.json("GET", f"/api/ui/track/1?clip={b1['id']}")
+    _, playing4 = c.json("GET", "/api/ui/track/1")
+    assert not any(notes(mine5)) and notes(playing4) == notes(playing)
+    st, r = c.json("POST", "/api/ui/project/cell", {"scene": "B", "track": 1, "action": "nope"})
+    assert st == 400 and "action: one of" in r["error"]
+
+
+def test_save_as_route(ui):
+    c, _, _ = ui
+    c.json("POST", "/api/ui/project/empty_sequence", {"name": "B"})
+    st, r = c.json("POST", "/api/ui/project/save_as", {"name": "only B", "scenes": ["B"]})
+    assert st == 200 and "saved as 'only B'" in r["text"]
+    _, s = c.json("GET", "/api/ui/state")
+    assert s["project"]["name"] == "only B" and s["project"]["sequences"] == ["B"]
+    st, r = c.json("POST", "/api/ui/project/save_as", {"name": "only B"})
+    assert st == 400 and "exists" in r["error"]
 
 
 def test_not_connected_looks_like_no_device(ui):

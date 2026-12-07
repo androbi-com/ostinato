@@ -107,7 +107,8 @@ function Lengths({ st, gs }) {
     <div class="card groove-lengths">
       <div class="row">
         <strong>Track lengths</strong>
-        <span class="tag ${equal ? "ok" : "warn"}">${equal ? `all ${gs.grid.name}` : "different step lengths"}</span>
+        <span class="tag ${equal ? "ok" : "warn"}" title=${gs.blocked || "The step length of every track that plays a clip"}>${
+          equal ? `all ${gs.grid.name}` : gs.blocked === "no track plays a clip" ? "nothing plays" : "different step lengths"}</span>
         <span class="spacer"></span>
         <div class="seg" role="group" aria-label="Groove mode">
           <button aria-pressed=${String(!pooled(gs))} title="One groove; each track plays it or not"
@@ -142,6 +143,12 @@ async function applyTrack(gs, track, on) {
   if (r && on && !g.values.some(v => v !== 0)) toast(NEUTRAL);
 }
 
+// a track that plays no clip (an empty cell of the grid stopped it)
+function stoppedTrack(st, track) {
+  const pt = st.project && st.project.tracks.find(x => x.track === track);
+  return !!(pt && pt.stopped);
+}
+
 // the name of the groove's step length, as the tracks call it
 function stepName(gs, g) {
   const l = gs.lengths.find(x => x.step === g.step);
@@ -150,6 +157,8 @@ function stepName(gs, g) {
 
 function LengthRow({ l, st, gs, max }) {
   const t = st.tracks.find(x => x.track === l.track) || {};
+  // a stopped track plays no clip: no notes, no length to show (its groove and feel stay its own)
+  const stopped = l.stopped ?? stoppedTrack(st, l.track);
   const data = trackData.value[l.track];
   const lim = data && data.limits;
   const pool = gs.pool || [];
@@ -158,6 +167,13 @@ function LengthRow({ l, st, gs, max }) {
   const g = pooled(gs) ? mine && mine.groove : gs.groove, use = gs.use;
   const plays = gs.playing.includes(l.track);
   const fits = pooled(gs) ? !!mine && mine.fits.includes(l.track) : l.fits;
+  // a groove meant for this track that does not go onto what it plays now: it plays straight
+  const misfit = !stopped && (pooled(gs) ? (mine && !fits) || (measured && !(l.measured || []).includes(measured))
+    : !!gs.groove && !l.fits);
+  const misfitText = misfit && (pooled(gs) && measured
+    ? `The measured groove does not go onto ${l.steps} × ${l.name}: this track plays straight`
+    : `The groove (${(g || gs.groove).values.length} steps of ${stepName(gs, g || gs.groove)}) does not fit ${l.steps} × ${l.name} `
+      + "(it needs that step length and a multiple of its steps): this track plays straight");
   const set = (body, label) => act(`/api/ui/track/${l.track}/length`, body, label);
   const onSteps = v => {
     if (!Number.isInteger(v) || v < 1 || (lim && lim.max_steps && v > lim.max_steps)) return false;
@@ -190,19 +206,20 @@ function LengthRow({ l, st, gs, max }) {
     bar = Array.from({ length: l.steps || 0 }, (_, i) => cell(i));
   }
   return html`
-    <div class="len-row ${plays ? "plays" : ""}">
+    <div class="len-row ${plays ? "plays" : ""} ${stopped ? "stopped" : ""}">
       <span class="track-num ${t.kind === "drums" ? "drums" : ""}">${l.track}</span>
       <span class="len-name" title=${t.instrument || ""}>${t.instrument || t.name}</span>
       <div class="len-bar-box">
-        <div class="len-bar ${n ? "cycles" : ""}" style=${`width:${(100 * (l.beats || 0)) / max}%`}>${bar}</div>
+        ${stopped ? html`<span class="len-none" title="The track is stopped: start one of its clips (Session tab)">no clip playing</span>`
+          : html`<div class="len-bar ${n ? "cycles" : ""}" style=${`width:${(100 * (l.beats || 0)) / max}%`}>${bar}</div>`}
       </div>
-      <span class="pattern">
+      ${stopped ? html`<span class="pattern"></span>` : html`<span class="pattern">
         <${NumberField} min="1" max=${lim ? lim.max_steps : 64} step="1" value=${l.steps}
           aria-label=${`Steps of track ${l.track}`} onCommit=${onSteps} disabled=${!lim} />
         <span>×</span>
         <select value=${l.name} aria-label=${`Step length of track ${l.track}`} disabled=${!lim}
           onChange=${e => set({ div: e.target.value }, "Step length")}>
-          ${divs.map(x => html`<option key=${x} value=${x}>${x}</option>`)}</select></span>
+          ${divs.map(x => html`<option key=${x} value=${x}>${x}</option>`)}</select></span>`}
       <span class="len-groove">
         ${pooled(gs)
           ? html`<select value=${measured ? `p:${measured}` : mine ? String(mine.id) : ""} aria-label=${`Groove of track ${l.track}`}
@@ -225,6 +242,7 @@ function LengthRow({ l, st, gs, max }) {
                 disabled=${!!gs.groove && !l.fits && !use.tracks.includes(l.track) || (!gs.groove && !!gs.blocked)}
                 onChange=${e => applyTrack(gs, l.track, e.target.checked)} />
               apply</label>`}
+        ${misfit && html`<span class="tag warn misfit" title=${misfitText}>doesn't fit</span>`}
       </span>
       <${FeelCell} l=${l} gs=${gs} st=${st} />
     </div>`;
@@ -291,7 +309,7 @@ function GrooveEditor({ st, gs }) {
   // the steps where some track has notes (folded onto the groove's length; a pool's groove: the tracks that play it)
   const notes = new Set();
   for (const t of st.tracks) {
-    if (pooled(gs) && !users.includes(t.track)) continue;
+    if (pooled(gs) && !users.includes(t.track) || stoppedTrack(st, t.track)) continue;
     const d = trackData.value[t.track];
     for (const e of (d && d.events) || []) if (e.step != null && e.notes.length && !e.muted) notes.add(e.step % n);
   }

@@ -1,24 +1,27 @@
 // Ostinato's browser UI: the start of the page. Talks only to the device server's /api/ui/* (the same session as
 // Claude's tools). ES modules, no build step; Preact and htm are in vendor/ (index.html maps their names).
 //   store.js   what the page knows (signals), polling, actions      api.js   the HTTP API, toasts
-//   header.js, tracks.js, groove.js (Preact components), roll.js (the piano roll as SVG)
+//   header.js, mainmenu.js, grid.js (the Session tab), clip.js (its parts), groove.js (Preact components), roll.js
+//   (the piano roll as SVG)
 //   settings.js, transfer.js, activity.js (build their DOM with dom.js)
 import { render } from "preact";
 import { computed, effect } from "@preact/signals";
 import { loadLog } from "./activity.js";
 import { $ } from "./dom.js";
+import { GridTab } from "./grid.js";
+import { MenuNotices } from "./mainmenu.js";
 import { Groove } from "./groove.js";
 import { Header } from "./header.js";
 import { html } from "./html.js";
 import { loadSetups } from "./settings.js";
 import { loadTransfer, refreshTransfer } from "./transfer.js";
 import { poll, state } from "./store.js";
-import { Tracks } from "./tracks.js";
 import { followPlayhead } from "./playhead.js";
 
 // the Preact parts of the page
 render(html`<${Header} />`, $("#header"));
-render(html`<${Tracks} />`, $("#tab-tracks"));
+render(html`<${MenuNotices} />`, $("#notices"));
+render(html`<${GridTab} />`, $("#tab-session"));
 render(html`<${Groove} />`, $("#tab-groove"));
 
 // the activity log follows the server's log
