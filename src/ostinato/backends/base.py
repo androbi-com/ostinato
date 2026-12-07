@@ -9,6 +9,7 @@ part names, without `writer` the writing tools are not offered at all.
 | connection    | Connection       | connect / disconnect / status (always present)             |
 | tracks        | Tracks           | the tracks, with their kind                                |
 | writer        | SequenceWriter   | write a Sequence (within the device's WriteLimits)         |
+| reader        | SequenceReader   | a track's sequence as edited on the device ("sequence")    |
 | instruments   | InstrumentInfo   | a track's sound name                                       |
 | tempo         | TempoInfo        | tempo and time signature                                   |
 | tempo_control | TempoControl     | set the tempo                                              |
@@ -18,7 +19,9 @@ part names, without `writer` the writing tools are not offered at all.
 | transport     | TransportControl | play / stop, and whether it plays                          |
 
 The device plays each of Ostinato's tracks on its track of the same number: it is given their kinds
-(`set_track_kinds`) before the sequence is written. Extra tools only one backend has come from `extra_tools()`.
+(`set_track_kinds`) before the sequence is written. A device that can be edited itself (Ableton Live) says so with a
+"sequence" event for the track, and `reader` gives what it has then. Extra tools only one backend has come from
+`extra_tools()`.
 (Capabilities a hardware device had once, and how it was found on the MIDI ports: see DeviceFM-1.md.)
 """
 from __future__ import annotations
@@ -45,6 +48,10 @@ class Tracks(Protocol):
 class SequenceWriter(Protocol):
     def limits(self, track: int) -> WriteLimits: ...
     def write(self, track: int, seq: Sequence, label: str = "") -> WriteReport: ...  # the whole track's sequence
+
+
+class SequenceReader(Protocol):
+    def read(self, track: int) -> Sequence | None: ...  # as the device has it now (grooves in); None: it has none
 
 
 class InstrumentInfo(Protocol):
@@ -102,6 +109,7 @@ class Backend:
     connection: Connection
     tracks: Tracks | None = None
     writer: SequenceWriter | None = None
+    reader: SequenceReader | None = None
     instruments: InstrumentInfo | None = None
     tempo: TempoInfo | None = None
     tempo_control: TempoControl | None = None
@@ -118,7 +126,7 @@ class Backend:
         raise NotImplementedError
 
     def capabilities(self) -> list[str]:
-        return [n for n in ("tracks", "writer", "instruments", "tempo", "tempo_control", "changes", "mixer", "sounds",
+        return [n for n in ("tracks", "writer", "reader", "instruments", "tempo", "tempo_control", "changes", "mixer", "sounds",
                             "transport") if getattr(self, n) is not None]
 
     def setups(self) -> list:

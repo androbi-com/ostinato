@@ -19,12 +19,12 @@ export function DeviceNotice({ st }) {
       <div class="notice">
         <p>${
           st.status.connected ? "The device is still being read."
-          : isVirtual(st) ? "The virtual device stopped. Restart starts it again; its patterns are kept."
-          : "The virtual device is closed; its patterns are kept."}</p>
+          : isVirtual(st) ? `The device is not ready (${st.status.sync || "stopped"}). Restart tries again; the patterns are kept.`
+          : "The device is closed; its patterns are kept."}</p>
         ${!st.status.connected && !isVirtual(st) && html`
-          <p>The virtual device plays any number of tracks (up to 1024 steps each) on this computer with General MIDI
-            sounds, or sends the notes to an instrument of yours.</p>
-          <button class="primary" onClick=${() => act("/api/ui/virtual", {}, "Virtual device")}>Start the virtual device</button>`}
+          <p>The device plays the project: the virtual device (General MIDI sounds on this computer, or the notes sent
+            to an instrument of yours), or Ableton Live (Settings, General: device).</p>
+          <button class="primary" onClick=${() => act("/api/ui/virtual", {}, "Device")}>Start the device</button>`}
       </div>`;
 }
 

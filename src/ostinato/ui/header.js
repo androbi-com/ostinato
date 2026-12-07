@@ -1,4 +1,4 @@
-// The header: the device, play / stop, the tempo, restart / close the virtual device.
+// The header: the device, play / stop, the tempo, restart / close the device.
 import { useRef } from "preact/hooks";
 import { useSignal } from "@preact/signals";
 import { html } from "./html.js";
@@ -12,7 +12,7 @@ function deviceText(st) {
   const s = st.status || {};
   if (s.connected) return `${st.backend} · ${s.firmware} · ${s.port}`;
   if (isVirtual(st)) return `${st.backend} · ${s.sync}`;
-  return "the virtual device is closed";
+  return "the device is closed";
 }
 
 // the whole header; drawn again with every poll
@@ -40,11 +40,11 @@ export function Header() {
           all tracks stopped</span>`}
       <!-- the tempo -->
       ${st && st.tempo && html`<${Tempo} st=${st} editable=${!!st.tempo_range && connected} />`}
-      <!-- the virtual device: start it again, or close it -->
+      <!-- the device: start it again, or close it -->
       ${st && (virtual && connected
-        ? html`<button class="ghost" title="Close the virtual device (its patterns are kept)"
+        ? html`<button class="ghost" title="Close the device (Ostinato's patterns are kept)"
             onClick=${() => act("/api/ui/disconnect", {}, "Close")}>Close</button>`
-        : html`<button class="ghost" title="Start the virtual device (again)"
+        : html`<button class="ghost" title="Start the device the settings choose (again)"
             onClick=${() => act("/api/ui/virtual", {}, "Start")}>${virtual ? "Restart" : "Start"}</button>`)}
     </div>`;
 }

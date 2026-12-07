@@ -1,0 +1,9 @@
+{
+  "_doc": "Ableton Live as Ostinato's device: Ostinato's track n plays on Live's n-th MIDI track, in its first clip slot (the first scene's row). Keys starting with _ are comments.",
+  "port": 9888,
+  "_port": "The port Ostinato's Remote Script listens on, inside Live (on this computer only). Live must read the script again after a change (start Live again).",
+  "create_tracks": true,
+  "_create_tracks": "Add MIDI tracks to Live's set where it has fewer than Ostinato's project.",
+  "user_library": "",
+  "_user_library": "Live's User Library folder, where the Remote Script is installed; empty: Live's default (Documents/Ableton/User Library; on a Mac Music/Ableton/User Library)."
+}

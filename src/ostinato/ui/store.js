@@ -16,7 +16,7 @@ export const lastOptions = signal(readStored("ostinato.options"));  // {algorith
 export function can(cap) { return !!state.value && state.value.capabilities.includes(cap); }
 
 // is the virtual device in use?
-export function isVirtual(st) { return !!st.status.virtual; }
+export function isVirtual(st) { return !!(st.status.started ?? st.status.virtual); }
 
 // a signal holding an object: change one key
 export function setKey(sig, key, value) { sig.value = { ...sig.value, [key]: value }; }

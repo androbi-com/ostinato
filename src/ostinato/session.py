@@ -113,6 +113,7 @@ class Session:
         import queue
 
         self._device_jobs: queue.Queue = queue.Queue()  # (the device's notices, taken on our own thread)
+        self._built = threading.Event()  # (notices wait for the session to be whole: a device may connect meanwhile)
         threading.Thread(target=self._device_worker, name="session-device", daemon=True).start()
         if backend.changes is not None:
             backend.changes.subscribe(self._on_device)
@@ -148,6 +149,7 @@ class Session:
                 self.loaded = self._scene_state(self.project.scene)
             except ValueError as e:
                 log.warning("the project's current scene: %s", e)
+        self._built.set()
 
     def close(self) -> None:
         """Another device is used from now on."""
@@ -168,6 +170,7 @@ class Session:
         self._device_jobs.put(ev)
 
     def _device_worker(self) -> None:
+        self._built.wait()
         while True:
             ev = self._device_jobs.get()
             if ev is None:
@@ -184,8 +187,54 @@ class Session:
         try:
             if ev.kind == "reload" or (ev.kind == "connection" and ev.text == "ready"):
                 self.attach()
+            elif self.link != "on" or (not ev.track and ev.kind != "parameter"):
+                return
+            elif ev.kind == "sequence" and self.backend.reader is not None:
+                self._take_edit(ev.track)
+            elif ev.kind == "mix" and self.backend.mixer is not None:
+                self._take_mix(ev.track)
+            elif ev.kind == "parameter" and not ev.track and "tempo" in (ev.detail or {}):
+                bpm = self.backend.tempo.tempo() if self.backend.tempo is not None else None
+                if bpm and abs(bpm - self.project.tempo) > 1e-6:
+                    with self._lock:
+                        self.project.tempo = float(bpm)
+                        self.project.save()
         except Exception:
             log.exception("the device's notice")
+
+    def _take_edit(self, track: int) -> None:
+        """The track's sequence was edited on the device (Ableton Live's clip): into the clip it plays, as a write (the
+        groove taken off; Ostinato's undo puts it back). A device that lost it is given it again."""
+        with self._lock:
+            if track not in self._on_device_tracks() or track in self._aside:
+                return
+            t = self.project.track(track)
+            dev = self.backend.reader.read(track)
+            if dev is None:
+                self._replay_tracks([track])
+                return
+            if t.stopped:  # (it plays an empty pattern: nothing of Ostinato's to change)
+                self.log("write", track, "an edit on the device to a stopped track was not taken", source="device")
+                return
+            seq = self._shifted(dev, self._rendered.get(track), -1)
+            seq.meter = None
+            self.write(track, seq, "edited on the device", source="device")
+
+    def _take_mix(self, track: int) -> None:
+        """The track's mute, level or pan changed on the device: into the project (solo is the device's own)."""
+        m = self.backend.mixer
+        with self._lock:
+            if track not in self._on_device_tracks():
+                return
+            t = self.project.track(track)
+            muted, level = bool(m.muted(track)), m.level(track)
+            pan = m.pan(track)
+            db = self._to_level(level) if not level.inactive else t.level_db
+            p = self._to_pan(pan) if pan is not None and not pan.inactive else t.pan
+            if (muted, db, p) == (t.muted, t.level_db, t.pan):
+                return
+            t.muted, t.level_db, t.pan = muted, db, p
+            self.project.save()
 
     def events_since(self, version: int) -> list[LogEntry]:
         with self._log_lock:

@@ -395,12 +395,13 @@ def register(mcp, manager) -> None:
     # ---- actions
     @mcp.custom_route("/api/ui/virtual", methods=["POST"])
     async def use_virtual(request: Request):
-        """Use the virtual device."""
+        """Start the device the settings choose (the virtual device, or Ableton Live)."""
         try:
-            await run(manager.use_virtual)
+            await run(manager.connect)
         except Exception as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        return JSONResponse({"text": "Using the virtual device (General MIDI sounds)"})
+        cls = manager.backend_cls
+        return JSONResponse({"text": f"Using {cls.title if cls else 'no device'}"})
 
     @mcp.custom_route("/api/ui/disconnect", methods=["POST"])
     async def disconnect(request: Request):
@@ -990,7 +991,8 @@ def register(mcp, manager) -> None:
             for cls in _setup_classes(manager):
                 d = cls.describe()
                 d["id"] = _setup_id(cls)
-                d["title"] = {":settings": "Ostinato", "virtual_gm:device": "Virtual device"}.get(d["id"], cls.name.replace("_", " "))
+                d["title"] = {":settings": "Ostinato", "virtual_gm:device": "Virtual device",
+                               "ableton_live:device": "Ableton Live"}.get(d["id"], cls.name.replace("_", " "))
                 if d["id"].startswith("controllers:"):
                     d["title"] = cls.title
                 d["group"] = ("General" if d["id"] == ":settings" else "Controllers" if d["id"].startswith("controllers:") else "Algorithms" if d["id"].startswith("generators:")
@@ -1016,6 +1018,13 @@ def register(mcp, manager) -> None:
         else:
             d = await body(request)
             conf = await run(cls.save, d.get("values") or {})
+        from .settings import Settings
+
+        if cls is Settings:  # (another device chosen: used at once)
+            try:
+                await run(manager.follow_settings)
+            except Exception as e:
+                conf.notes.append(f"the device: {e}")
         applied = getattr(manager.backend, "setup_changed", None)  # (a backend that uses its settings at once)
         if applied is not None:
             try:

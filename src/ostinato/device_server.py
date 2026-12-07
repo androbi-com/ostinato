@@ -44,7 +44,8 @@ DEFAULT_PORT = 5317
 
 INSTRUCTIONS = """\
 Ostinato: an Ableton-inspired session player for experimenting with generative algorithms, through the ostinato
-device server. Its project (tracks, clips, scenes) plays on the virtual device, a sequencer inside this computer.
+device server. Its project (tracks, clips, scenes) plays on the device the settings choose: the virtual device, a
+sequencer inside this computer, or Ableton Live (ostinato_connect switches).
 Start with ostinato_status: it says whether the device runs, and gives an overview (tracks are numbered from 1).
 ostinato_disconnect closes the device (the project stays); ostinato_connect starts it again.
 """
@@ -99,9 +100,9 @@ class DeviceManager:
     def start(self) -> None:
         self._idle()
         try:
-            self.use_virtual()
+            self.connect()
         except Exception:
-            log.exception("the virtual device could not be started")
+            log.exception("the device could not be started")
             self.closed = True
 
     def stop(self) -> None:
@@ -193,23 +194,38 @@ class DeviceManager:
                     + backend.connection.overview() + tools.status_lines(session))
         return "The device is closed (its patterns are kept): ostinato_connect starts it."
 
-    def connect(self, port: str | None = None) -> str:
-        """Start the device, or connect it again."""
-        return self.use_virtual()
+    def connect(self, device: str | None = None) -> str:
+        """Start the device the settings choose (device: choose this one first, "virtual" / "ableton live"), or
+        connect it again."""
+        from . import settings as S
+        from .backends import configured_class
+
+        if device is not None:
+            device = device.strip().lower()
+            if device not in S.DEVICES:
+                raise ValueError(f"no device {device!r} (devices: {', '.join(S.DEVICES)})")
+            if S.Settings.load_config().values["device"] != device:
+                S.Settings.save({**S.Settings.load_config().values, "device": device})
+        with self._lock:
+            self.closed = False
+            cls = configured_class()
+            if cls is None:
+                raise RuntimeError("no device is available")
+            if self.backend_cls is not cls:
+                self._load(cls)
+            return self.backend.connection.connect()
+
+    def follow_settings(self) -> None:
+        """The settings were saved: the device they choose, if another one is in use."""
+        from .backends import configured_class
+
+        with self._lock:
+            if not self.closed and self.backend_cls is not None and configured_class() is not self.backend_cls:
+                self.connect()
 
     def use_virtual(self) -> str:
         """Work with the virtual device from now on."""
-        from .backends import virtual_class
-
-        with self._lock:
-            self.closed = False
-            if self.is_virtual():
-                return self.backend.connection.connect()
-            cls = virtual_class()
-            if cls is None:
-                raise RuntimeError("the virtual device is not available")
-            self._load(cls)
-            return self.backend.connection.connect()
+        return self.connect("virtual")
 
     def disconnect(self) -> str:
         with self._lock:
@@ -223,7 +239,8 @@ class DeviceManager:
         backend, cls = self.backend, self.backend_cls
         d = {"backend": cls.name if cls else None,
              "capabilities": backend.capabilities() if backend else [],
-             "closed": self.closed, "virtual": bool(cls and cls.virtual), "tools_version": self.tools_version}
+             "closed": self.closed, "virtual": bool(cls and cls.virtual), "started": cls is not None,
+             "tools_version": self.tools_version}
         if backend is not None:
             d.update(backend.connection.status())
         else:
@@ -249,16 +266,19 @@ def build_mcp(manager_ref: dict):
         return await run(manager_ref["m"].status_text)
 
     @mcp.tool()
-    async def ostinato_connect() -> str:
-        """Start the device (the virtual device, a sequencer inside this computer that plays with General MIDI sounds,
-        or sends the notes to an instrument of yours: as many tracks as the project has, melodic or drums, up to 1024
-        steps each), or start it again. All other tools then work on it."""
+    async def ostinato_connect(device: str | None = None) -> str:
+        """Start the device, or start it again. All other tools then work on it.
+        device: choose it first (kept in the settings): "virtual" (a sequencer inside this computer that plays with
+        General MIDI sounds, or sends the notes to an instrument of yours: as many tracks as the project has, melodic
+        or drums, up to 1024 steps each) or "ableton live" (Ableton Live plays the project with its own tracks and
+        instruments, through Ostinato's Remote Script: Live's n-th MIDI track, its first clip slot). Without it: the
+        device the settings choose."""
         def use():
             try:
-                return manager_ref["m"].connect()
+                return manager_ref["m"].connect(device)
             except Exception as e:
-                log.exception("the virtual device")
-                return f"The virtual device could not be started: {e}"
+                log.exception("the device")
+                return f"The device could not be started: {e}"
         return await run(use)
 
     @mcp.tool()
@@ -359,7 +379,7 @@ def run(port: int) -> int:
     print(f"ostinato device server on {url}  (Ctrl+C or `ostinato-device stop` to stop)", flush=True)
     print(f"setup folder: {path.parent}", flush=True)
     print(f"browser UI: `ostinato-device ui` (or open {url}/ui/login?key=...)", flush=True)
-    print("virtual device (General MIDI)", flush=True)
+    print(f"device: {manager.backend_cls.title if manager.backend_cls else 'none'}", flush=True)
     try:
         server.run()
         if not server.started:
@@ -459,7 +479,7 @@ def status() -> int:
         return 1
     since = time.strftime("%H:%M", time.localtime(s.get("since", 0)))
     if s.get("connected"):
-        dev = f"virtual device ({s.get('port')})"
+        dev = f"{'virtual device' if s.get('virtual') else s.get('firmware')} ({s.get('port')})"
     elif s.get("backend"):
         dev = f"device not connected ({s.get('sync')})"
     else:
