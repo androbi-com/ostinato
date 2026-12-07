@@ -1,8 +1,8 @@
-// The header: the device, play / stop, the tempo, release / reconnect.
+// The header: the device, play / stop, the tempo, restart / close the virtual device.
 import { useRef } from "preact/hooks";
 import { useSignal } from "@preact/signals";
 import { html } from "./html.js";
-import { act, isVirtual, released, serverError, state } from "./store.js";
+import { act, isVirtual, serverError, state } from "./store.js";
 import { MainMenu } from "./mainmenu.js";
 
 // the line next to the dot: which device, or what the server is doing
@@ -12,9 +12,7 @@ function deviceText(st) {
   const s = st.status || {};
   if (s.connected) return `${st.backend} · ${s.firmware} · ${s.port}`;
   if (isVirtual(st)) return `${st.backend} · ${s.sync}`;
-  if (released(st)) return st.backend ? `${st.backend} · released` : "the device is released";
-  const why = st.backend ? s.sync : s.scan;
-  return `looking for a device… ${why ? `(${why})` : ""}`;
+  return "the virtual device is closed";
 }
 
 // the whole header; drawn again with every poll
@@ -23,14 +21,13 @@ export function Header() {
   const s = (st && st.status) || {};
   const connected = !!s.connected;
   const virtual = !!(st && isVirtual(st));
-  // green: connected, amber: released, grey: none
-  const dot = serverError.value || !st ? "" : connected ? "on" : released(st) ? "wait" : "";
+  // green: connected, amber: starting, grey: closed
+  const dot = serverError.value || !st ? "" : connected ? "on" : virtual ? "wait" : "";
   return html`
     <div class="brand"><span class="mark" aria-hidden="true">𝄆</span> Ostinato</div>
     <${MainMenu} />
     <div class="device"><span class="dot ${dot}"></span><span>${deviceText(st)}</span>
-      ${st && st.link && st.link.link === "waits" && html`<span class="tag warn link-tag" title=${st.link.why || ""}
-        onClick=${() => document.querySelector('.tabs button[data-tab="transfer"]').click()}>not linked</span>`}</div>
+      ${st && st.link && st.link.link === "waits" && html`<span class="tag warn link-tag" title=${st.link.why || ""}>not linked</span>`}</div>
     <div class="top-actions">
       <!-- play / stop -->
       ${st && st.playing != null && html`
@@ -43,21 +40,12 @@ export function Header() {
           all tracks stopped</span>`}
       <!-- the tempo -->
       ${st && st.tempo && html`<${Tempo} st=${st} editable=${!!st.tempo_range && connected} />`}
-      <!-- release, or take back; the virtual device: switch to a real one that is plugged in, or close it -->
-      ${st && virtual && s.hardware && s.hardware.length > 0 && html`
-        <button class="primary" title=${`Use the device on ${s.hardware.join(", ")} instead of the virtual device`}
-          onClick=${() => act("/api/ui/connect", {}, "Switch")}>Switch to ${s.hardware[0]}</button>`}
-      ${st && virtual && !connected && html`
-        <button class="ghost" title="Start the virtual device again"
-          onClick=${() => act("/api/ui/virtual", {}, "Restart")}>Restart</button>`}
-      ${st && (virtual
-        ? html`<button class="ghost" title="Close the virtual device (its patterns are kept; it does not come back by itself) and look for a real one"
+      <!-- the virtual device: start it again, or close it -->
+      ${st && (virtual && connected
+        ? html`<button class="ghost" title="Close the virtual device (its patterns are kept)"
             onClick=${() => act("/api/ui/disconnect", {}, "Close")}>Close</button>`
-        : connected
-        ? html`<button class="ghost" title="Release the device, e.g. for its own editor"
-            onClick=${() => act("/api/ui/disconnect", {}, "Release")}>Release</button>`
-        : html`<button class="ghost" title="Take the device back"
-            onClick=${() => act("/api/ui/connect", {}, "Reconnect")}>Reconnect</button>`)}
+        : html`<button class="ghost" title="Start the virtual device (again)"
+            onClick=${() => act("/api/ui/virtual", {}, "Start")}>${virtual ? "Restart" : "Start"}</button>`)}
     </div>`;
 }
 

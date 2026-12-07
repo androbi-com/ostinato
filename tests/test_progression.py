@@ -1,5 +1,5 @@
 """chord_progression: reading roman numerals, chord lengths by the pattern's length and meter, voicings, voice leading,
-the register and the device's note limit; and a run through the session (SLOOP, 4 notes a step)."""
+the register and the device's note limit; and a run through the session (the virtual device)."""
 import random
 from fractions import Fraction
 
@@ -178,14 +178,14 @@ def test_register(cfgdir, register, low, high):
 
 # ---------------------------------------------------------------- through the session
 
-def test_run_on_the_device(sloop):
-    b, sim = sloop
+def test_run_on_the_device(device):
+    b = device
     s = Session(b)
     r = s.engine.run_once(1, "chord_progression", {"progression": "I-IV-V-I", "voicing": "seventh",
                                                    "bass_octave": True})
     assert r["written"] and "I-IV-V-I" in r["changes"][0]
     seq = s.read(1)
-    assert seq.events and all(len(e.notes) <= 4 for e in seq.events)
+    assert seq.events and max(len(e.notes) for e in seq.events) == 5  # (a seventh and the bass an octave down)
     assert s.undo(1) == "chord_progression"
 
 
@@ -238,8 +238,8 @@ def test_plan(cfgdir):
     assert plan({"progression": "custom", "custom": "I Q"})["error"].startswith("custom: not a chord")
 
 
-def test_run_with_a_new_length_keeps_the_signature(sloop):
-    b, sim = sloop
+def test_run_with_a_new_length_keeps_the_signature(device):
+    b = device
     s = Session(b)
     s.set_signature(2, "3/4")  # (12 beats would then be guessed 3/4 on track 1)
     assert s.read(1).meter == Meter(4, 4) and s.signature_setting(1) == "auto"
@@ -252,4 +252,4 @@ def test_run_with_a_new_length_keeps_the_signature(sloop):
     assert len(seq.events) == 12
     assert s.undo(1) == "chord_progression" and s.read(1).grid.steps == 16  # (one undo: the length too)
     with pytest.raises(ValueError):
-        s.engine.run_once(1, "chord_progression", {}, steps=500)
+        s.engine.run_once(1, "chord_progression", {}, steps=5000)  # (more than the device takes)

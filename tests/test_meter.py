@@ -1,11 +1,12 @@
 """Time signatures (auto, fixed, kept) and pattern lengths: the rule, the staffs, the text views, writing, the session on
-SLOOP (simulated) and on a minimal backend, the tools."""
+the virtual device and on a minimal backend, the tools."""
 import asyncio
 from fractions import Fraction as F
 
 import mido
 import pytest
 
+from conftest import seed
 from ostinato import states as ST
 from ostinato import tools as T
 from ostinato.backends.base import Backend
@@ -192,9 +193,6 @@ class Mem:
     def list_tracks(self):
         return [TrackInfo(t, f"Track {t}", s.kind) for t, s in self.seqs.items()]
 
-    def read(self, track, refresh=False):
-        return self.seqs[track].copy()
-
     def limits(self, track):
         return LIMITS
 
@@ -207,12 +205,15 @@ class MemBackend(Backend):
     name, title = "memory", "memory"
 
     def __init__(self):
-        self.mem = self.connection = self.tracks = self.reader = self.writer = Mem()
+        self.mem = self.connection = self.tracks = self.writer = Mem()
 
 
 @pytest.fixture
 def mem(cfgdir):
-    s = Session(MemBackend())
+    b = MemBackend()
+    seqs = {t: q.copy() for t, q in b.mem.seqs.items()}  # (before the session gives it its project)
+    s = Session(b)
+    seed(s, seqs)
     yield s
     s.close()
 
@@ -342,8 +343,8 @@ def test_tools(mem, tmp_path):
     assert mem.signature_setting(2) == "auto"  # (auto says the same)
 
 
-def test_on_sloop(sloop):
-    b, sim = sloop
+def test_on_the_device(device):
+    b = device
     s = Session(b)
     before = s.read(1)
     s.set_length(1, 12)
@@ -356,6 +357,4 @@ def test_on_sloop(sloop):
     assert s.read(1) == before
     s.set_length(4, 24)
     assert s.read(4).grid.steps == 24 and s.read(4).kind == "drums"
-    s.engine.arm(1, "melodic_swapper", "keys")
-    with pytest.raises(ValueError, match="armed"):
-        s.set_length(1, 8)
+

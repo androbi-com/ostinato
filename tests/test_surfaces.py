@@ -54,7 +54,7 @@ def rig(cfgdir):
     (cfgdir / "virtual_gm" / "device.json").write_text('{"output": "none"}')
     four_tracks()
     b = VirtualBackend()
-    b.start(None)
+    b.start()
     s = Session(b)
     hub = Hub(Manager(s), Choices(cfgdir / "choices.json"))
     yield hub, s

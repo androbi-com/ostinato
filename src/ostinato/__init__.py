@@ -1,5 +1,5 @@
-"""ostinato: Claude and other clients working with music devices (today a virtual device, for
-standalone use, and an M-VAVE FM-1 running SLOOP).
+"""ostinato: an Ableton-inspired session player for experimenting with generative algorithms, with Claude and in
+the browser (today on a virtual device: General MIDI sounds, or the notes sent to an instrument of the user's).
 
 ostinato-device (device_server.py) is the one process that talks to the device: it detects which backend the device needs
 (ostinato.backends) and runs it with a session (ostinato.session); the generic levels (ostinato.model, ostinato.music, ostinato.generative,

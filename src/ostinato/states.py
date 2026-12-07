@@ -9,14 +9,12 @@ play in it). A file is JSON, anywhere:
     made_with        {backend, title, firmware}: the device it was made with (information only)
     project          (3) the project (ostinato.project.Project); sequence (2): the sequence
     keys             Ostinato's keys (ostinato.keys)
-    exact            optional: the device's own copy of its project (base64), byte for byte
 
 Opening a file (Session.load_state) takes what it plays into the project in use as a new scene. It does not depend on
 a device.
 """
 from __future__ import annotations
 
-import base64
 import json
 import re
 import time
@@ -123,11 +121,6 @@ class SavedState:
     def made_with(self) -> dict:
         return self.data.get("made_with") or self.data.get("device") or {}
 
-    @property
-    def exact(self) -> bytes | None:
-        x = self.data.get("exact")
-        return base64.b64decode(x["base64"]) if x and x.get("base64") else None
-
     def summary(self) -> str:
         d, m = self.data, self.made_with
         p = self.project
@@ -136,7 +129,7 @@ class SavedState:
         else:
             lines = [f"{'Project' if self.whole is not None else 'Sequence'} {self.name!r}: saved "
                      f"{d.get('saved_at', '?')}, made with {m.get('title') or '?'} ({m.get('firmware') or '?'}), tempo "
-                     f"{p.tempo:g}" + (" [the device's exact copy included]" if d.get("exact") else ""),
+                     f"{p.tempo:g}",
                      f"File: {self.path}"]
         if d.get("note"):
             lines.append(f"Note: {d['note']}")
@@ -155,25 +148,17 @@ class SavedState:
         return "\n".join(lines)
 
 
-def build(session, name: str, note: str | None, exact: bool) -> tuple[dict, list[str]]:
-    """The project in use into an export's data (exact: the device's own copy too, where it can give one).
-    -> (data, warnings)."""
+def build(session, name: str, note: str | None) -> tuple[dict, list[str]]:
+    """The project in use into an export's data. -> (data, warnings)."""
     b = session.backend
     warnings = []
-    ex = None
-    if exact and b.states and b.states.exact_supported():
-        try:
-            blob = b.states.capture_exact()
-            ex = {"format": b.name + "-project", "length": len(blob), "base64": base64.b64encode(blob).decode()}
-        except Exception as e:  # (the rest is still a complete project)
-            warnings.append(f"no exact copy: {e}")
     st = b.connection.status()
     p = session.project
     data = {"ostinato_state": FORMAT, "name": name, "note": note or "",
             "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "made_with": {"backend": b.name, "title": b.title, "firmware": st.get("firmware")},
             "project": {**p.to_dict(), "grooves": session._groove_data(), "keys": session.keys.to_dict()},
-            "keys": session.keys.to_dict(), "exact": ex}
+            "keys": session.keys.to_dict()}
     return data, warnings
 
 
@@ -286,7 +271,7 @@ def list_states(project=None) -> list[dict]:
             if c is not None and t.has(c):
                 tracks.append(f"{t.track}: {t.find(c).name}")
         out.append({"name": sc.name, "saved_at": None, "note": sc.note, "device": None, "firmware": None,
-                    "backend": None, "exact": False, "size": 0, "tracks": tracks})
+                    "backend": None, "size": 0, "tracks": tracks})
     return out
 
 

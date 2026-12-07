@@ -22,7 +22,7 @@ def project_file():
     return PJ.project_dir(PJ.current()) / "project.json"
 
 def q64(values) -> list[int]:
-    """Groove values (exact fractions of a step) in whole 1/64 of a step, rounded: as an FM-1 plays them."""
+    """Groove values (exact fractions of a step) in whole 1/64 of a step, rounded."""
     return [round(v * 64) for v in values]
 
 
@@ -488,7 +488,7 @@ def virtual(cfgdir):
     (cfgdir / "virtual_gm" / "device.json").write_text('{"output": "none"}')
     four_tracks()
     b = VirtualBackend()
-    b.start(None)
+    b.start()
     yield b
     b.stop()
 
@@ -508,7 +508,7 @@ def test_backend_basics(virtual, cfgdir):
     assert s.set_playing("play") is True and s.playing() and s.set_playing("toggle") is False
     b.stop()
     c = VirtualBackend()
-    c.start(None)
+    c.start()
     try:
         assert Session(c).instrument(1) == "Vibraphone" and Session(c).tempo() == 240  # (kept)
     finally:
@@ -545,7 +545,7 @@ def test_keys_are_ostinatos(virtual, cfgdir):
     """The project's key, or a clip's own (set through its track: the clip it plays); kept by Ostinato, not by the
     device."""
     s = Session(virtual)
-    assert virtual.keys is None and "keys" not in virtual.capabilities()
+    assert "keys" not in virtual.capabilities()
     assert (s.key(1).root, s.key(1).scale) == (0, "major") and s.key(4) is None
     assert "major" in s.engine.run_once(1, "chord_progression")["scale"]
     assert all(p % 12 in (0, 2, 4, 5, 7, 9, 11) for e in s.read(1).events for p in e.pitches)
@@ -604,33 +604,6 @@ def test_scenes(virtual):
     assert s.undo_depth(1) == 0  # (another sequence: its own undo)
     s.load_state("other")
     assert [e.pitches for e in s.read(1).sounding()] == [[64]]
-    with pytest.raises(ValueError):
-        s.restore_exact("sketch")
-
-
-def test_a_sketch_goes_to_the_fm1_and_back(virtual, sloop):
-    """A sequence made with one kind of device, loaded while another is connected: it is Ostinato's, and that device
-    plays it (the notes, the mix, the tempo; a sound it does not have is left as it is)."""
-    s, (b, sim) = Session(virtual), sloop
-    s.write(1, seq(ev(0, 60), ev(4, 62, 65, n=2)), "a")
-    s.write(4, seq(ev(0, 36), ev(4, 38), kind="drums"), "b")
-    s.set_sound(1, "Vibraphone")  # (a General MIDI sound: the FM-1 has none of that name)
-    s.set_track_level(2, "-20dB")
-    s.set_tempo(99)
-    s.save_state("from virtual", exact=False)
-    f = Session(b, previous=s)  # (as after a switch: Ostinato's sequence stays)
-    assert f.link == "waits" and "something else" in f.link_why  # (the FM-1 holds its own)
-    with pytest.raises(ST.StateError, match="no exact copy"):
-        f.restore_exact("from virtual")
-    out = "\n".join(f.load_state("from virtual", backup=False))
-    assert "linked" in out and f.link == "on"
-    assert [e.pitches for e in b.reader.read(1).sounding()] == [[60], [62, 65]]  # (on the FM-1)
-    assert [e.pitches for e in f.read(4).sounding()] == [[36], [38]]
-    assert f.track_level(2).text == "-20.0dB" and f.tempo() == 99 and b.tempo.tempo() == 99
-    assert any("not on the device" in e.text for e in f.log_entries if e.kind == "link")  # (no grand piano there)
-    f.save_state("from fm1")
-    s.load_state("from fm1", backup=False)
-    assert [e.pitches for e in s.read(2).sounding()] == [e.pitches for e in f.read(2).sounding()]
 
 
 def test_groove_is_kept_by_ostinato(virtual, cfgdir):
@@ -652,44 +625,6 @@ def test_groove_is_kept_by_ostinato(virtual, cfgdir):
     assert "groove" not in json.dumps(virtual.dev.state["project"])  # (the device knows only offsets)
 
 
-def test_groove_goes_to_the_fm1_and_back(virtual, sloop):
-    """A sequence with a groove, from the virtual device to the FM-1 (its nudges) and back."""
-    s, (b, sim) = Session(virtual), sloop
-    for t in (1, 2, 3):
-        s.write(t, seq(*[ev(i, 60 + t) for i in range(16)]), "sixteenths")
-    s.write(4, seq(*[ev(i, 42) for i in range(16)], kind="drums"), "hats")
-    s.set_groove_preset("samba")
-    s.save_state("samba sketch", exact=False)
-    f = Session(b, previous=s)
-    assert f.groove_supported()  # (SLOOP's nudges)
-    f.load_state("samba sketch", backup=False)
-    assert f.groove().name == "samba" and f.groove_tracks() == [1, 2, 3, 4]
-    with b.dev.state.lock:
-        micro = list(b.dev.state.tracks[0].micro[:4])
-    assert micro == [0, 0, -8, -6]  # (written into the FM-1's nudges)
-    assert all(e.offset == 0 for e in f.read(1).events)
-    # and back: the sequence saved with the FM-1, onto the virtual device
-    f.save_state("from fm1", exact=False)
-    s.load_state("from fm1", backup=False)
-    assert s.groove().name == "samba" and [round(e.offset * 4 * 64) for e in virtual.dev.seq(1).events[:4]] \
-        == [0, 0, -8, -6]
-    assert all(e.offset == 0 for e in s.read(1).events)
-
-
-def test_fm1_nudges_come_over_as_offsets(virtual, sloop):
-    """A nudge set on the FM-1 (no groove) arrives on the virtual device as the note's own offset."""
-    s, (b, sim) = Session(virtual), sloop
-    f = Session(b, previous=s)
-    f.write(1, seq(ev(0, 60), ev(4, 62)), "notes")
-    n = f.read(1)
-    n.events[1].offset = F(5, 64) / 4
-    f.write(1, n, "nudge")
-    assert f.read(1).events[1].offset == F(5, 256)
-    f.save_state("nudged", exact=False)
-    s.load_state("nudged", backup=False)
-    assert s.read(1).events[1].offset == F(5, 256) and virtual.dev.seq(1).events[1].offset == F(5, 256)
-
-
 def test_the_process_ends(virtual):
     b = virtual
     s = Session(b)
@@ -708,7 +643,7 @@ def test_the_process_ends(virtual):
 def test_never_started():
     """Its tools while no device is connected."""
     b = VirtualBackend()
-    assert "No device connected" in b.connection.not_ready() and b.tracks.list_tracks() == []
+    assert "not running" in b.connection.not_ready() and b.tracks.list_tracks() == []
     Session(b).close()
 
 
@@ -1061,7 +996,7 @@ def test_own_grooves_kept_before_the_pool_become_pool_grooves(virtual, cfgdir):
 
 def test_samba_band_presets():
     """Naveda et al.'s offsets per band, exactly (beats; a sixteenth is a quarter of a beat); their mean is the
-    Samba preset; on an FM-1 (1/64 of a step) they round to the figures GROOVES.md gives."""
+    Samba preset; in 1/64 of a step they round to the figures GROOVES.md gives."""
     from ostinato.music import grooves as GR
 
     bands = {"samba_low": ("-0.026", "-0.028"), "samba_mid": ("-0.031", "-0.018"), "samba_high": ("-0.032", "-0.027")}
@@ -1139,40 +1074,6 @@ def test_step_timing_for_the_groove_view(virtual, cfgdir):
     assert s.step_timing()[1][:3] == [0.0, 0.0, 6.2]
 
 
-def test_grooves_and_signatures_are_the_sequences_whatever_the_device(virtual, sloop):
-    """Grooves and time signatures belong to Ostinato's sequence: another device (here the FM-1, a session of its
-    own as after a restart) finds them as they were."""
-    s, (b, sim) = Session(virtual), sloop
-    for t in (1, 2, 3):
-        s.write(t, seq(*[ev(i, 60) for i in range(16)]), "sixteenths")
-    s.set_groove_preset("samba")
-    s.set_track_feel(2, -6)
-    s.set_signature(3, "6/8")
-    f = Session(b)
-    assert f.groove().name == "samba" and f.track_feels()[2].offset == -6 and f.signature_setting(3) == "6/8"
-
-
-def test_exact_grooves_are_rounded_only_on_the_fm1(sloop):
-    """Ostinato keeps a groove exactly; the FM-1 gets it rounded to its nudges (1/64 of a step). Read back, the
-    rounded steps are Ostinato's exact ones (the link stays on, the notes get no stray offsets); a nudge changed on
-    the device is the device's edit (its own timing, the groove taken off)."""
-    b, sim = sloop
-    s = Session(b)
-    s.write(1, seq(*[ev(i, 60) for i in range(16)]), "sixteenths")
-    s.set_groove_mode("per_track")
-    s.assign_groove(1, preset="samba_low")  # (-0.026 / -0.028 beats: -13/125, -14/125 of a sixteenth)
-    with b.dev.state.lock:
-        micro = list(b.dev.state.tracks[0].micro[:4])
-    assert micro == [0, 0, -7, -7]  # (rounded, on the device)
-    assert s.attach() == "on" and all(e.offset == 0 for e in s.read(1).events)
-    s._take_track(1)  # (as after an edit made on the device: read back)
-    assert all(e.offset == 0 for e in s.read(1).events)
-    nudged = [0, 0, -7, 5] + micro[4:] + [0] * (len(b.dev.state.tracks[0].micro) - len(micro) - 4)
-    b.dev.write_micro(0, nudged[:len(b.dev.state.tracks[0].micro)])
-    s._take_track(1)
-    assert s.read(1).events[3].offset == F(5, 64) / 4 + F(14, 125) / 4  # (the device's nudge, the exact groove off)
-
-
 def test_the_virtual_devices_old_patterns_without_its_grooves(cfgdir):
     """Before it was a player, the virtual device kept its patterns (virtual_gm/project.json) with the groove written
     into the notes' offsets (grooves.json's "rendered"): Ostinato's sequence takes them without it."""
@@ -1192,9 +1093,8 @@ def test_the_virtual_devices_old_patterns_without_its_grooves(cfgdir):
     assert [e.offset for e in p.track(2).seq.events] == [0, 0, F(-7, 256), F(-7, 256)]  # (none written: its own)
 
 
-def test_the_mix_is_in_db(virtual, sloop):
-    """A track's level is Ostinato's in dB (older files: 0..127 in half dB, 0 dB at 112); each device's scale is
-    converted when it is written there."""
+def test_the_mix_is_in_db(virtual):
+    """A track's level is Ostinato's in dB (older files: 0..127 in half dB, 0 dB at 112)."""
     from ostinato.project import Project
 
     from ostinato.project import empty_seq
@@ -1205,37 +1105,6 @@ def test_the_mix_is_in_db(virtual, sloop):
 
     old = Project.from_dict({"tempo": 120, "tracks": [t(1, level_db=0.0), t(2, level=104), t(3, level=0)]})
     assert old.track(2).level_db == -4.0 and old.track(3).level_db is None and old.track(1).level_db == 0.0
-    s, (b, sim) = Session(virtual), sloop
+    s = Session(virtual)
     s.set_track_level(2, "-6dB")
     assert s.project.track(2).level_db == -6.0 and s.track_level(2).text == "-6.0dB"
-    f = Session(b, previous=s)
-    f.send_to_device()
-    assert f.track_level(2).text == "-6.0dB"  # (on the FM-1's own scale)
-
-
-def test_transfer_report_and_tool(virtual, sloop):
-    """What transfer would do: on the virtual device everything fits and the timing is exact; a sequence longer than
-    the FM-1 takes waits there (said per track), and its timing is rounded to the FM-1's nudges."""
-    import asyncio
-
-    from mcp.server.mcpserver import MCPServer
-    from ostinato import tools as T
-
-    s, (b, sim) = Session(virtual), sloop
-    s.write(1, seq(*[ev(i, 60) for i in range(16)]), "sixteenths")
-    s.set_groove_mode("per_track")
-    s.assign_groove(1, preset="samba_low")
-    r = s.transfer_report()
-    assert r["link"] == "on" and not r["device"]["feedback"] and not r["can_take"] and r["can_send"]
-    assert r["tracks"][0]["timing"] is None and r["tracks"][0]["limits"]["offset_unit"] is None  # (exact)
-    s.write(2, seq(*[ev(i, 60) for i in range(0, 128, 4)], steps=128), "long")
-    f = Session(b, previous=s)
-    r = f.transfer_report()
-    assert r["link"] == "waits" and "128 steps" in r["tracks"][1]["fits"] and not r["can_send"]
-    assert 0 < r["tracks"][0]["timing"] < 100 / 128  # (samba low on 1/64 nudges: at most half a nudge off)
-    mcp = MCPServer("t")
-    assert "ostinato_transfer" in T.register(mcp, f)
-    out = asyncio.run(mcp.call_tool("ostinato_transfer", {})).content[0].text
-    assert "Link: waits" in out and "track 2 (melodic): 128 x 1/16; 128 steps, it takes 64 at most" in out
-    out = asyncio.run(mcp.call_tool("ostinato_transfer", {"action": "send"})).content[0].text
-    assert out.startswith("Not done:") and "does not fit" in out

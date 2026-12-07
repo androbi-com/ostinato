@@ -1,4 +1,5 @@
-"""The backends the device server knows. Hardware backends are found by probing the MIDI ports."""
+"""The backends the device server knows: the virtual device (hardware ones were found by probing the MIDI ports:
+see DeviceFM-1.md)."""
 from __future__ import annotations
 
 import importlib
@@ -10,7 +11,6 @@ log = logging.getLogger("ostinato.backends")
 
 # (module, class): imported only when needed
 BACKENDS: list[tuple[str, str]] = [
-    ("ostinato.backends.fm1_sloop.backend", "SloopBackend"),
     ("ostinato.backends.virtual_gm.backend", "VirtualBackend"),
 ]
 

@@ -8,12 +8,12 @@ def test_defaults_file_and_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("OSTINATO_CONFIG_DIR", str(tmp_path))
     for var in S.ENV.values():
         monkeypatch.delenv(var, raising=False)
-    assert S.get("staff_names") is False and S.get("http_port") == 5317 and S.get("auto_virtual") is True
+    assert S.get("staff_names") is False and S.get("http_port") == 5317
 
-    conf = S.Settings.save({"staff_names": True, "http_port": 80, "log_level": "debug", "midi_port": " FM-1 "})
+    conf = S.Settings.save({"staff_names": True, "http_port": 80, "log_level": "debug", "projects_folder": " C:/Music "})
     assert (tmp_path / "settings.json").exists()
     assert conf.values["http_port"] == 5317 and any("http_port" in n for n in conf.notes)  # (out of range)
-    assert S.get("staff_names") is True and S.get("log_level") == "DEBUG" and S.get("midi_port") == "FM-1"
+    assert S.get("staff_names") is True and S.get("log_level") == "DEBUG" and S.get("projects_folder") == "C:/Music"
     assert json.loads((tmp_path / "settings.json").read_text())["_doc"]  # (the comments kept)
 
     monkeypatch.setenv("OSTINATO_STAFF_NAMES", "0")

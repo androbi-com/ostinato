@@ -395,11 +395,3 @@ class DeviceEvent:
     track: int | None = None  # 1-based
     text: str = ""
     detail: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
-class ControlEvent:
-    """A control the user touched (from a control input): an encoder turn or a button press."""
-    kind: Literal["turn", "press"]
-    delta: int = 0  # turn: increments (+ clockwise)
-    value: int | None = None  # press: e.g. the MIDI note

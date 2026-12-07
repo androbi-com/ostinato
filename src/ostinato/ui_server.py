@@ -175,11 +175,10 @@ def hub_of(manager):
 
 def _setup_classes(manager) -> list:
     from . import generative as G
-    from .generative.engine import GestureSetup
     from .settings import Settings
     from .surfaces.hub import controller_classes
 
-    out = [Settings] + [G.REGISTRY[n] for n in G.names()] + [GestureSetup] + controller_classes()
+    out = [Settings] + [G.REGISTRY[n] for n in G.names()] + controller_classes()
     if manager.backend is not None:
         out += manager.backend.setups()
     return out
@@ -257,7 +256,7 @@ def register(mcp, manager) -> None:
         out = {"version": __version__, "status": st, "backend": cls.title if cls else None,
                "capabilities": st.get("capabilities", []), "log_version": 0, "tracks": [], "tempo": None,
                "tempo_range": None, "tempo_note": None, "signatures": list(MT.CHOICES),
-               "armed": [], "controls": [], "algorithms": [], "playing": None, "groove": None}
+               "algorithms": [], "playing": None, "groove": None}
         if s is not None and s is m.session:  # (else the device was changed just now: the next poll has it)
             out["log_version"] = s.version
             # (not connected: as without a device; the last known state is Claude's to ask for)
@@ -287,15 +286,9 @@ def register(mcp, manager) -> None:
                                        "level": _mix_json(s.track_level(t.track)) if s.backend.mixer else None,
                                        "pan": _mix_json(s.track_pan(t.track)) if s.backend.mixer else None,
                                        "selection": hub.selection(t.track)})
-                    eng = s.engine
-                    armed = [{"track": a.track, "algorithm": a.algorithm, "control": a.source, "kind": a.kind,
-                              "runs": a.runs, "depth": a.depth, "last": a.last, "warnings": a.warnings}
-                             for a in (eng.armed.values() if eng else [])]
                     algos = [{"name": n, "description": G.REGISTRY[n].description, "kinds": list(G.REGISTRY[n].kinds),
                               "initializes": G.REGISTRY[n].initializes, "asks": list(G.REGISTRY[n].asks)}
                              for n in G.names()]
-                    ctrls = ([{"name": n, "kind": k, "description": d} for n, k, d in s.backend.controls.sources()]
-                             if s.backend.controls else [])
                     r = s.tempo_range()
                     groove = None
                     if s.groove_supported():
@@ -347,7 +340,7 @@ def register(mcp, manager) -> None:
                             "roots": list(SC.NOTE_NAMES), "scales": list(SC.SCALES)}
                     link = {"link": s.link, "why": s.link_why}  # (the live link to the device: "on" / "waits" / "off")
                     return {"active_track": hub.choices.active, "choices_version": hub.choices.version,
-                            "project": s.project_info(), "tracks": tracks, "keys": keys, "groove": groove, "link": link, "armed": armed, "algorithms": algos, "controls": ctrls,
+                            "project": s.project_info(), "tracks": tracks, "keys": keys, "groove": groove, "link": link, "algorithms": algos,
                             "tempo": s.tempo(), "tempo_note": s.tempo_note(),
                             "tempo_range": {"min": r[0], "max": r[1], "step": r[2]} if r else None}
                 out.update(await run(collect))
@@ -400,11 +393,6 @@ def register(mcp, manager) -> None:
         return Response(svg, media_type="image/svg+xml")
 
     # ---- actions
-    @mcp.custom_route("/api/ui/connect", methods=["POST"])
-    async def connect(request: Request):
-        d = await body(request)
-        return JSONResponse({"text": await run(manager.connect, d.get("port") or None)})
-
     @mcp.custom_route("/api/ui/virtual", methods=["POST"])
     async def use_virtual(request: Request):
         """Use the virtual device."""
@@ -435,8 +423,6 @@ def register(mcp, manager) -> None:
             if d.get("algorithm"):
                 hub_of(manager).keep(t, d["algorithm"], d.get("options"))
             clip = clip_of(d.get("clip"))
-            if clip is not None and t in s.engine.armed:
-                raise ValueError(f"generative mode is armed on track {t}: disarm it first")
             r = await run(lambda: on_clip(s, t, clip, s.engine.run_once, t, d.get("algorithm") or "melodic_swapper",
                                           d.get("options") or None, steps=None if steps is None else int(steps)))
             return JSONResponse({"text": f"{r['algorithm']}: " + "; ".join(r["changes"]), "scale": r["scale"]})
@@ -828,40 +814,11 @@ def register(mcp, manager) -> None:
             needs(s, "writer")
             t = track_arg(request, s)
             clip = clip_of(d.get("clip"))
-            if clip is not None and t in s.engine.armed:
-                raise ValueError(f"generative mode is armed on track {t}: disarm it first")
             rep, removed, what = await run(on_clip, s, t, clip, s.clear, t, bool(d.get("keep_length", True)),
                                            d.get("note_only") or None)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse({"text": f"cleared {what}: {removed} note(s) removed"})
-
-    @mcp.custom_route("/api/ui/track/{track}/arm", methods=["POST"])
-    async def arm(request: Request):
-        s, err = session_or_error()
-        if err:
-            return err
-        d = await body(request)
-        try:
-            needs(s, "controls")
-            a = await run(s.engine.arm, track_arg(request, s), d.get("algorithm") or "melodic_swapper",
-                          d.get("control") or None, d.get("options") or None)
-            return JSONResponse({"text": f"armed: {a.algorithm} on {a.source}", "warnings": a.warnings})
-        except (KeyError, ValueError) as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
-
-    @mcp.custom_route("/api/ui/track/{track}/disarm", methods=["POST"])
-    async def disarm(request: Request):
-        s, err = session_or_error()
-        if err:
-            return err
-        d = await body(request)
-        try:
-            a = await run(s.engine.disarm, track_arg(request, s), bool(d.get("restore")))
-        except ValueError as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
-        return JSONResponse({"text": "not armed" if a is None else
-                             f"disarmed after {a.runs} run(s)" + (", restored" if d.get("restore") else "")})
 
     # ---- settings
     # ---- saved sequences
@@ -869,7 +826,7 @@ def register(mcp, manager) -> None:
         x = s.loaded
         if x is None:
             return None
-        return {"name": x.name, "path": str(x.path), "summary": x.summary(), "exact": x.exact is not None}
+        return {"name": x.name, "path": str(x.path), "summary": x.summary()}
 
     @mcp.custom_route("/api/ui/states", methods=["GET"])
     async def states_list(request: Request):
@@ -879,12 +836,11 @@ def register(mcp, manager) -> None:
         xs = await run(ST.list_states, s.project if s is not None else None)
         return JSONResponse({"dir": str(ST.states_dir()), "states": xs,
                              "project": await run(s.project_info) if s is not None else None,
-                             "loaded": await run(loaded_json, s) if s is not None else None,
-                             "exact": bool(s is not None and s.backend.states and s.backend.states.exact_supported())})
+                             "loaded": await run(loaded_json, s) if s is not None else None})
 
     @mcp.custom_route("/api/ui/states/{op}", methods=["POST"])
     async def states_op(request: Request):
-        """save {name, note, exact, overwrite} (a scene; a file path: an export of the project), load {name} (a scene
+        """save {name, note, overwrite} (a scene; a file path: an export of the project), load {name} (a scene
         is started; a file is taken in as a scene first), show {name} (what it holds, against what plays now),
         delete {name} (a scene, or a file)."""
         from . import states as ST
@@ -897,8 +853,7 @@ def register(mcp, manager) -> None:
         name = str(d.get("name") or "")
         try:
             if op == "save":
-                x, w = await run(s.save_state, name, d.get("note") or None, bool(d.get("exact")),
-                                 bool(d.get("overwrite")))
+                x, w = await run(s.save_state, name, d.get("note") or None, bool(d.get("overwrite")))
                 return JSONResponse({"text": f"saved {x.name!r}" + (f" ({'; '.join(w)})" if w else "")})
             if op == "load":
                 out = await run(s.load_state, name)
@@ -952,7 +907,7 @@ def register(mcp, manager) -> None:
                 out = await run(s.new_sequence, name)
                 return JSONResponse({"text": out[0], "lines": out})
             if op == "save":
-                x, w = await run(s.save_state, None, None, bool(d.get("exact")), True)
+                x, w = await run(s.save_state, None, None, True)
                 return JSONResponse({"text": f"{x.name!r} saved"})
             if op == "rename":
                 return JSONResponse({"text": await run(s.rename_sequence, name or "", str(d.get("new") or ""))})
@@ -960,7 +915,7 @@ def register(mcp, manager) -> None:
                 new = PJ.check_name(str(d.get("new")), "scene") if d.get("new") else None
                 if new and s.project.has_scene(new):
                     raise ST.StateError(f"a scene {new!r} exists")
-                x, _ = await run(s.save_state, new, None, False, False)
+                x, _ = await run(s.save_state, new, None, False)
                 return JSONResponse({"text": f"saved as {x.name!r}"})
             if op == "move_sequence":
                 return JSONResponse({"text": await run(s.move_sequence, name or "", int(d.get("to") or 0), "ui")})
@@ -1028,42 +983,6 @@ def register(mcp, manager) -> None:
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse({"error": f"no such operation: {op}"}, status_code=404)
 
-    # ---- transfer: Ostinato's sequence and the device
-    @mcp.custom_route("/api/ui/transfer", methods=["GET"])
-    async def transfer_report(request: Request):
-        s, err = session_or_error()
-        if err:
-            return err
-        return JSONResponse(await run(s.transfer_report))
-
-    @mcp.custom_route("/api/ui/transfer/{op}", methods=["POST"])
-    async def transfer_op(request: Request):
-        """send (Ostinato's sequence onto the device, linked), take (the device's into Ostinato, linked), restore
-        {name} (the exact copy of the device kept in a file, an export, back onto it, then taken), tracks {tracks: [n...] or
-        null} (the tracks a device with tracks of its own plays; null: the default)."""
-        from . import states as ST
-
-        s, err = session_or_error()
-        if err:
-            return err
-        d = await body(request)
-        op = request.path_params["op"]
-        try:
-            if op == "send":
-                return JSONResponse({"text": await run(s.send_to_device)})
-            if op == "take":
-                return JSONResponse({"text": await run(s.take_from_device)})
-            if op == "restore":
-                out = await run(s.restore_exact, str(d.get("name") or ""))
-                return JSONResponse({"text": "; ".join(out)})
-            if op == "tracks":
-                tracks = d.get("tracks")
-                return JSONResponse({"text": await run(s.set_device_tracks,
-                                                       None if tracks is None else [int(x) for x in tracks], "ui")})
-        except (ST.StateError, ValueError, RuntimeError, TypeError) as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
-        return JSONResponse({"error": f"no such operation: {op}"}, status_code=404)
-
     @mcp.custom_route("/api/ui/setups", methods=["GET"])
     async def setups(request: Request):
         def collect():
@@ -1071,12 +990,11 @@ def register(mcp, manager) -> None:
             for cls in _setup_classes(manager):
                 d = cls.describe()
                 d["id"] = _setup_id(cls)
-                d["title"] = {":settings": "Ostinato", "generators:gesture": "Gestures (generative mode)",
-                              "virtual_gm:device": "Virtual device"}.get(d["id"], cls.name.replace("_", " "))
+                d["title"] = {":settings": "Ostinato", "virtual_gm:device": "Virtual device"}.get(d["id"], cls.name.replace("_", " "))
                 if d["id"].startswith("controllers:"):
                     d["title"] = cls.title
-                d["group"] = ("General" if d["id"] == ":settings" else "Controllers" if d["id"].startswith("controllers:") else "Algorithms" if d["id"].startswith("generators:") and d["id"] != "generators:gesture"
-                              else "Generative mode" if d["id"] == "generators:gesture" else "Device")
+                d["group"] = ("General" if d["id"] == ":settings" else "Controllers" if d["id"].startswith("controllers:") else "Algorithms" if d["id"].startswith("generators:")
+                              else "Device")
                 out.append(d)
             return out
         return JSONResponse({"setups": await run(collect)})

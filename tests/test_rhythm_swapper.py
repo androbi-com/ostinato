@@ -142,8 +142,8 @@ def test_plan_and_names(cfgdir):
     assert r.anchored(seq.events[0]) and not r.anchored(seq.events[2])
 
 
-def test_chains_with_the_melodic_swapper(sloop):
-    b, _ = sloop
+def test_chains_with_the_melodic_swapper(device):
+    b = device
     s = Session(b)
     before = s.read(1)
     if len(before.sounding()) < 4:

@@ -3,14 +3,12 @@
 - Ostinato's sequence is what is read and written here (the tools, the page, generative mode), with undo: before each
   write the track's pattern is kept (up to 30 a track), and undo writes it back;
 - the live link: what Ostinato's sequence holds is written to the device (its patterns with the grooves applied, its
-  sounds, mix and tempo), at once, while the sequence fits the device; a device that can be read and tells of its own
-  edits gives those edits back while linked. The device's limits are Ostinato's while it is connected. Where
-  the device holds something else when it is connected, the link waits: send Ostinato's sequence to it, or take the
-  device's (send_to_device / take_from_device);
+  sounds, mix and tempo), at once, while the sequence fits the device and the device is ready. The device plays
+  each of Ostinato's tracks on its track of the same number (it is given their kinds: set_track_kinds);
 - the change log: the device's own notices (changes capability) and this session's writes, generative runs ...;
 - the generative engine (ostinato.generative.engine), when the backend can write;
-- the keys of the tracks (ostinato.keys), kept in step with a device that has keys of its own (its keys win when it
-  is read or changed there; a key changed here is written to it).
+- the keys of the tracks (ostinato.keys): Ostinato's own.
+(A device that could be read, with keys and tracks of its own, was linked both ways once: see DeviceFM-1.md.)
 """
 from __future__ import annotations
 
@@ -19,7 +17,7 @@ import logging
 import math
 import threading
 import time
-from collections import Counter, deque
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -101,10 +99,7 @@ class Session:
     def __init__(self, backend, previous: "Session | None" = None):
         """previous: the session of the device used before: its log goes on (so does its numbering, which the page
         and ostinato_changes follow), and the state loaded from a file stays loaded. Undo does not."""
-        from .devicemap import MappedBackend
-
-        self.backend = MappedBackend(backend, self)  # (Ostinato's track numbers: ostinato.devicemap)
-        backend = self.backend
+        self.backend = backend
         self.history: dict[int, list[tuple[str, Sequence]]] = {}  # a sequence's id -> its undo (newest last)
         self._aside: set[int] = set()  # tracks edited on a clip they do not play (on_clip): kept off the device
         self.log_entries: deque[LogEntry] = deque(maxlen=500)
@@ -141,11 +136,7 @@ class Session:
         from .keys import KeyStore
 
         self.keys = KeyStore(holder=self.project)
-        if backend.keys is not None and not backend.connection.not_ready():
-            self.take_device_keys()  # (the device's keys win)
         self._load_grooves()  # the groove (Ostinato's: written into the tracks as timing offsets)
-        # the first start (no sequence of Ostinato's yet): what the device holds, once it can be read; else empty
-        self._fresh = first and backend.reader is not None
         if first:
             self.project.save()
         self.attach()
@@ -191,30 +182,10 @@ class Session:
             self.cued_name = None
             return
         try:
-            if ev.kind == "reload" or (ev.kind == "connection" and ev.text in ("everything read", "ready")):
+            if ev.kind == "reload" or (ev.kind == "connection" and ev.text == "ready"):
                 self.attach()
-            elif self.link == "on" and self.backend.reader is not None and ev.kind in ("sequence", "parameter") \
-                    and ev.track:  # (an edit made on the device: into Ostinato's sequence)
-                with self._lock:
-                    self._take_track(ev.track)
-                    self.project.save()
-            elif self.link == "on" and ev.kind == "parameter" and not ev.track and self.backend.tempo is not None:
-                bpm = self.backend.tempo.tempo()  # (a global: the tempo may have been turned there)
-                if bpm and bpm != self.project.tempo:
-                    self.project.tempo = float(bpm)
-                    self.project.save()
         except Exception:
-            log.exception("taking the device's edit")
-        if self.backend.keys is None:
-            return
-        try:  # (a device's own keys: theirs win)
-            params = getattr(self.backend.keys, "params", ())  # (the device's parameters that change its keys)
-            if ev.kind == "parameter" and ev.track and (ev.detail or {}).get("label") in params:
-                self.take_device_keys([ev.track])
-            elif ev.kind == "reload" or (ev.kind == "connection" and ev.text == "everything read"):
-                self.take_device_keys()
-        except Exception:
-            log.exception("the device's keys")
+            log.exception("the device's notice")
 
     def events_since(self, version: int) -> list[LogEntry]:
         with self._log_lock:
@@ -256,7 +227,6 @@ class Session:
         """Take a track out of the project (its pattern, sound, mix, key, groove); the ones after it move up
         one, with all that is theirs. Not the last one. -> what was done."""
         self.track_info(track)
-        self._check_disarmed()
         if len(self.project.tracks) < 2:
             raise ValueError("a project has at least one track")
         with self._lock:
@@ -273,7 +243,6 @@ class Session:
         """Track `track` becomes track `to` (e.g. one up: to = track - 1), with all that is its own (pattern, sound,
         mix, key, groove, undo); the ones between move one place to make room. -> what was done."""
         self.track_info(track)
-        self._check_disarmed()
         n = len(self.project.tracks)
         if not 1 <= to <= n:
             raise ValueError(f"track {track} cannot move to {to} (the sequence has tracks 1-{n})")
@@ -340,134 +309,28 @@ class Session:
         project = getattr(self, "project", None)
         return [t.kind for t in project.tracks] if project is not None else []
 
-    def device_choice(self, device_tracks: list | None = None) -> list[int]:
-        """The tracks a device with tracks of its own plays (Project.device_tracks; by default the first melodic
-        tracks and the first drum track: ostinato.devicemap)."""
-        from . import devicemap as DM
-
-        dev = device_tracks if device_tracks is not None else self.backend.device_tracks()
-        kinds = self.track_kinds()
-        chosen = self.project.device_tracks.get(self.backend.name)
-        if chosen is None:
-            return DM.default_choice(kinds, dev)
-        try:
-            return DM.check_choice(chosen, kinds, dev)
-        except ValueError:
-            return DM.default_choice(kinds, dev)
-
     def plays_on_device(self, track: int) -> bool:
-        return self.backend.device_track(track) is not None
-
-    def device_choice_info(self) -> dict | None:
-        """For a device with tracks of its own (not one that takes any number): its tracks, how many of each kind
-        it plays, the tracks of Ostinato's it plays (chosen or by default) and on which of its tracks. None: it plays
-        them all."""
-        b = self.backend
-        if b.tracks is None or getattr(b.real, "flexible_tracks", False):
-            return None
-        dev = b.device_tracks()
-        return {"device": [{"track": t.track, "kind": t.kind} for t in dev],
-                "max": {"melodic": sum(1 for t in dev if t.kind != "drums"),
-                        "drums": sum(1 for t in dev if t.kind == "drums")},
-                "chosen": self.device_choice(dev), "default": self.project.device_tracks.get(b.name) is None,
-                "map": {str(o): d for o, d in b.to_device().items()}}
-
-    def set_device_tracks(self, tracks: list[int] | None, source: str = "server") -> str:
-        """The tracks of Ostinato's sequence a device with tracks of its own plays (e.g. the FM-1: three melodic
-        and one drum track), on its tracks of their kind in order; None: the default (the first melodic tracks, the
-        first drum track). While linked, the device gets them at once. -> in words."""
-        from . import devicemap as DM
-
-        b = self.backend
-        if b.tracks is None or getattr(b.real, "flexible_tracks", False):
-            raise ValueError("this device plays every track of the sequence: there is nothing to choose")
-        with self._lock:
-            if tracks is None:
-                self.project.device_tracks.pop(b.name, None)
-            else:
-                self.project.device_tracks[b.name] = DM.check_choice(list(tracks), self.track_kinds(),
-                                                                     b.device_tracks())
-            self.project.save()
-            self._after_tracks_changed()
-        m = b.to_device()
-        what = ("the device plays " + (", ".join(f"track {o} (on its track {d})" for o, d in sorted(m.items()))
-                                       or "no track"))
-        self.log("link", None, what, source=source)
-        return what
+        return track in self._on_device_tracks()
 
     def limits(self, track: int) -> WriteLimits:
         """What a track's pattern can be: the connected device's limits (they are Ostinato's while it is connected),
         or Ostinato's own (model.ostinato_limits)."""
-        if self.backend.writer is not None:
+        if self.backend.writer is not None and track in self._on_device_tracks():
             return self.backend.writer.limits(track)
         return ostinato_limits(self.track_info(track).kind == "drums")
 
     # ---------------------------------------------------------- the live link
     # Ostinato's sequence is written to the device as it changes, while linked ("on"). The link waits where the
-    # sequence does not fit the device, where the device is not ready, or where a device that can be read holds
-    # something else (send_to_device / take_from_device then). A device that cannot be read (the virtual device) holds
-    # nothing of its own: it is given the sequence when it connects.
-    def link_state(self) -> dict:
-        return {"link": self.link, "why": self.link_why, "fits": self.fit_report()}
-
-    def transfer_report(self) -> dict:
-        """For the Transfer section: the device and what it gives back, the link, and per track whether Ostinato's
-        pattern fits the device (its limits), and how far the device rounds the timing (grooves, the notes' own
-        offsets: the largest difference, in % of a step; None where it plays them exactly)."""
-        from . import states as S
-        from .music import fit as FIT
-
-        b = self.backend
-        st = b.connection.status()
-        ready = not b.connection.not_ready()
-        fits = self.fit_report()
-        grids = self._raw_grids()
-        on = self._on_device_tracks()
-        tracks = []
-        for t in self.project.tracks:
-            lim = b.writer.limits(t.track) if b.writer is not None and t.track in on else None
-            timing = None
-            if lim is not None and lim.offset and lim.offset_unit is not None and t.seq.grid is not None:
-                want = self._wanted(t.track, grids) if self.groove_supported() else None
-                q = t.seq.grid.step
-                worst = Fraction(0)
-                for e in t.seq.events:
-                    exact = e.offset + (want.lag(e.start) if want is not None else 0)
-                    worst = max(worst, abs(FIT.device_offset(exact, q, lim) - exact))
-                timing = round(float(worst / q) * 100, 2)
-            tracks.append({
-                "track": t.track, "kind": t.kind, "sound": self.instrument(t.track),
-                "steps": t.seq.grid.steps if t.seq.grid else None, "grid": t.seq.grid.name if t.seq.grid else None,
-                "notes_max": max((len(e.notes) for e in t.seq.events), default=0),
-                "on_device": t.track in on, "device_track": b.device_track(t.track), "fits": fits.get(t.track),
-                "timing": timing,
-                "limits": None if lim is None else {
-                    "max_steps": lim.max_steps, "grids": list(lim.grids), "max_notes": lim.max_notes,
-                    "offset_unit": None if lim.offset_unit is None else float(lim.offset_unit * 100)}})
-        exact = bool(b.states and b.states.exact_supported())
-        backups = []  # (the device's exact copies are in exports: files, not listed)
-        return {"device": {"title": b.title, "firmware": st.get("firmware"), "virtual": bool(getattr(b, "virtual", False)),
-                           "ready": ready, "why_not": b.connection.not_ready(), "writes": b.writer is not None,
-                           "reads": b.reader is not None, "feedback": b.reader is not None and b.changes is not None,
-                           "exact": exact},
-                "link": self.link, "why": self.link_why, "tracks": tracks, "choice": self.device_choice_info(),
-                "can_send": ready and b.writer is not None and not any(fits.values()),
-                "can_take": ready and b.reader is not None, "backups": backups}
-
+    # sequence does not fit the device, or where the device is not ready. The device holds nothing of its own: it is
+    # given the sequence when it connects.
     def fit_report(self) -> dict[int, str | None]:
         """Per track: why its pattern does not fit the device (None: it does)."""
         b = self.backend
         if b.writer is None:
             return {t.track: "this device cannot be written to" for t in self.project.tracks}
-        dev = {t.track: t.kind for t in b.tracks.list_tracks()} if b.tracks else {}
         out = {}
-        for t in self.project.tracks:
-            if dev and t.track not in dev:
-                out[t.track] = None  # (not played on the device: chosen on the Transfer tab)
-            elif dev and (dev[t.track] == "drums") != (t.kind == "drums"):
-                out[t.track] = f"the device's track {t.track} is a {'drum' if dev[t.track] == 'drums' else 'melodic'} track"
-            else:
-                out[t.track] = FIT.fits(t.seq, b.writer.limits(t.track))
+        for t in self.project.tracks:  # (a track the device has not been given yet: it gets the tracks' kinds first)
+            out[t.track] = FIT.fits(t.seq, self.limits(t.track))
         return out
 
     def attach(self) -> str:
@@ -475,10 +338,6 @@ class Session:
         b = self.backend
         with self._lock:
             self.link, self.link_why = "off", None
-            if self._fresh and not b.connection.not_ready():  # (the first start: the device's sequence is Ostinato's)
-                self._fresh = False
-                self._take_all()
-                self.project.save()
             if b.writer is None:
                 self.link_why = "this device cannot be written to"
             elif b.connection.not_ready():
@@ -487,146 +346,26 @@ class Session:
                 bad = {t: w for t, w in self.fit_report().items() if w}
                 self.link, self.link_why = "waits", "Ostinato's sequence does not fit the device: " + "; ".join(
                     f"track {t}: {w}" for t, w in bad.items())
-            elif b.reader is not None and not self._device_same():
-                self.link, self.link_why = "waits", ("the device holds something else: send Ostinato's sequence to it, "
-                                                     "or take the device's")
             else:
                 self.link = "on"
-                if b.reader is None:
-                    self._push_all()
-                else:
-                    self._push_settings()
+                self._push_all()
         return self.link
 
-    def _device_same(self) -> bool:
-        """Does the device (one that can be read) hold Ostinato's patterns?"""
-        from .states import same_notes
-
-        b = self.backend
-        if getattr(b.real, "flexible_tracks", False) and [t.kind for t in b.device_tracks()] != self.track_kinds():
-            return False
-        on = self._on_device_tracks()
-        for t in self.project.tracks:
-            if t.track not in on:
-                continue
-            dev = self._from_device(t.track, b.reader.read(t.track))
-            if not same_notes(dev, t.device_seq()) or dev.grid != t.seq.grid:
-                return False
-        real = b.real
-        for d in self._unused_device_tracks():
-            if real.reader.read(d).sounding():
-                return False
-        return True
-
-    def _unused_device_tracks(self) -> list[int]:
-        """The device's tracks that play none of Ostinato's (its numbers)."""
-        used = set(self.backend.to_device().values())
-        return [t.track for t in self.backend.device_tracks() if t.track not in used]
-
-    def _fit_tracks_to_device(self) -> None:
-        """Before taking the device's sequence: enough tracks of each kind for all of the device's (a device that
-        takes any number of tracks: its tracks, as many and of the kinds it has)."""
-        b = self.backend
-        dev = b.device_tracks()
-        if not dev:
-            return
-        if getattr(b.real, "flexible_tracks", False):
-            kinds = ["drums" if t.kind == "drums" else "melodic" for t in dev]
-            while len(self.project.tracks) > len(kinds):
-                self._drop_track(len(self.project.tracks))
-            for t, k in zip(self.project.tracks, kinds):
-                t.kind = k
-            for k in kinds[len(self.project.tracks):]:
-                self.project.add_track(k)
-            return
-        if self.project.device_tracks.get(b.name) is not None:
-            return  # (the tracks chosen for it)
-        for want in ("melodic", "drums"):
-            need = sum(1 for t in dev if (t.kind == "drums") == (want == "drums"))
-            have = sum(1 for k in self.track_kinds() if k == want)
-            for _ in range(need - have):
-                self.project.add_track(want)
-
-    def send_to_device(self, source: str = "server") -> str:
-        """Ostinato's sequence onto the device (what it held is replaced), and the link on. ValueError where the
-        sequence does not fit it. -> what was done."""
-        bad = {t: w for t, w in self.fit_report().items() if w}
-        if bad:
-            raise ValueError("Ostinato's sequence does not fit the device: "
-                             + "; ".join(f"track {t}: {w}" for t, w in bad.items()))
-        with self._lock:
-            self._push_all()
-            self.link, self.link_why = "on", None
-        self.log("link", None, "Ostinato's sequence sent to the device; linked", source=source)
-        return "sent to the device; linked"
-
-    def take_from_device(self, source: str = "server") -> str:
-        """The device's patterns, sounds, mix and tempo into Ostinato's sequence (undo per track brings the notes
-        back), and the link on. -> what was done."""
-        if self.backend.reader is None:
-            raise NotSupported("this device has nothing to take: it holds no sequence of its own")
-        with self._lock:
-            for t in self.project.tracks:
-                h = self.history.setdefault(t.active, [])
-                h.append(("take from the device", t.seq.copy()))
-                del h[:-MAX_UNDO]
-            self._take_all()
-            self.project.save()
-            self.link, self.link_why = "on", None
-            self._sync()
-        self.log("link", None, "the device's sequence taken into Ostinato; linked", source=source)
-        return "taken from the device; linked"
-
     def _on_device_tracks(self) -> list[int]:
-        """The tracks of Ostinato's sequence the device has."""
+        """The tracks of Ostinato's sequence the device has (as many, and of the kinds, once it was given them)."""
         b = self.backend
-        dev = {t.track for t in b.tracks.list_tracks()} if b.tracks else None
-        return [t.track for t in self.project.tracks if dev is None or t.track in dev]
-
-    def _take_all(self) -> None:
-        b = self.backend
-        self._fit_tracks_to_device()
-        for t in self._on_device_tracks():
-            self._take_track(t)
-        if b.tempo is not None and b.tempo.tempo():
-            self.project.tempo = float(b.tempo.tempo())
-
-    def _take_track(self, track: int) -> None:
-        """The device's pattern (without the groove on it), sound and mix of a track into Ostinato's sequence."""
-        b = self.backend
-        t = self.project.track(track)
-        kind = next((x.kind for x in b.tracks.list_tracks() if x.track == track), None) if b.tracks else None
-        if kind is not None:  # (the device's kind of track)
-            t.kind = "drums" if kind == "drums" else "melodic"
-        if b.reader is not None and not t.stopped:  # (stopped: the device's is empty, the sequence stays)
-            seq = self._from_device(track, b.reader.read(track))
-            seq.meter = None
-            t.seq = seq
-        if b.instruments is not None and not self._sound_fixed(track):
-            old = t.clip_base()
-            t.sound = b.instruments.instrument(track) or t.sound
-            if t.clip_base() != old:
-                self.project.rename_auto_clips(t, was=old)  # (named after its sound: the device's)
-        if b.mixer is not None:
-            t.muted = bool(b.mixer.muted(track))
-            t.level_db = self._to_level(b.mixer.level(track))
-            pan = b.mixer.pan(track)
-            t.pan = self._to_pan(pan) if pan is not None else t.pan
+        dev = {t.track: t.kind for t in b.tracks.list_tracks()} if b.tracks else None
+        return [t.track for t in self.project.tracks
+                if dev is None or (t.track in dev and (dev[t.track] == "drums") == (t.kind == "drums"))]
 
     def _push_all(self) -> None:
         """Everything of Ostinato's sequence onto the device: patterns (grooves applied), sounds, mix, tempo."""
         b = self.backend
-        set_kinds = getattr(b.real, "set_track_kinds", None)
+        set_kinds = getattr(b, "set_track_kinds", None)
         if set_kinds is not None:
             set_kinds(self.track_kinds())
         grids = self._raw_grids()
         on = self._on_device_tracks()
-        if b.writer is not None:
-            from .project import empty_seq
-
-            kinds = {t.track: t.kind for t in b.device_tracks()}
-            for d in self._unused_device_tracks():
-                b.real.writer.write(d, empty_seq(kinds.get(d) == "drums"), "not used by Ostinato's sequence")
         for t in self.project.tracks:
             if t.track not in on:
                 continue
@@ -819,8 +558,6 @@ class Session:
         """The pattern's number of steps and / or step length (a name of the device's, "1/16"). The notes stay on
         their steps (another step length makes them faster or slower); those past the new end go (undo brings them
         back). -> (the write report, the notes removed)."""
-        if self.engine is not None and track in self.engine.armed:
-            raise ValueError(f"generative mode is armed on track {track}: disarm it first")
         with self._lock:
             seq = self.read(track)
             lim = self.limits(track)
@@ -854,15 +591,10 @@ class Session:
         return [t.track for t in self.tracks() if t.kind != "drums"]
 
     def key(self, track: int) -> Key | None:
-        """The track's key (None: drums). Where the device has the same key, as it says it (e.g. how CHORD mode
-        made it natural minor)."""
+        """The track's key (None: drums)."""
         if track not in self._melodic():
             return None
-        k = self._key_in_force(track)
-        dk = self.backend.keys.key(track) if self.backend.keys else None
-        if dk is not None and (dk.root % 12, dk.scale) == (k.root, k.scale):
-            return dk
-        return k
+        return self._key_in_force(track)
 
     def _key_in_force(self, track: int) -> Key:
         """The key of the clip the track has active, where it has one of its own; else the project's."""
@@ -876,8 +608,7 @@ class Session:
     def set_clip_key(self, track: int, clip: int | str, root=None, scale: str | None = None, own: bool = True,
                      source: str = "server") -> tuple[str, list[str]]:
         """A clip's own key (root, scale; one of them alone keeps the other), or own=False: it has the project's key
-        again. A device with keys gets it while the track has the clip active. -> (what it is now, notes: what the
-        device could not take)."""
+        again. -> (what it is now, notes)."""
         from . import keys as KY
 
         if track not in self._melodic():
@@ -897,9 +628,8 @@ class Session:
                 return what, []
             c.key = new
             self.project.save()
-            notes = self._push_keys([track]) if c.id == t.active and track not in self._aside else []
         self.log("key", track, what, source=source)
-        return what, notes
+        return what, []
 
     def all_keys(self) -> dict[int, Key]:
         return {t: self.key(t) for t in self._melodic()}
@@ -915,8 +645,7 @@ class Session:
                 source: str = "server") -> tuple[str, list[str]]:
         """track None: the project's key (root, scale), for every clip without a key of its own. A track: the key of
         the clip it plays (set_clip_key: root, scale; one of them alone keeps the other), or shared=True: that clip
-        has the project's key again. A device with keys gets them. -> (what the key is now, notes: what the device
-        could not take)."""
+        has the project's key again. -> (what the key is now, notes)."""
         from . import keys as KY
 
         if track is not None:
@@ -928,12 +657,10 @@ class Session:
         with self._lock:
             k = KY.parse(cur[0] if root is None else root, cur[1] if scale is None else scale)
             changed = self.keys.set_shared(k)
-            affected = [t for t in self._melodic() if self.project.track(t).clip.key is None]
             what = f"the project's key: {KY.text(k)}"
-            notes = self._push_keys(affected) if changed else []
         if changed:
             self.log("key", None, what, source=source)
-        return what, notes
+        return what, []
 
     def set_key_text(self) -> str:
         """The keys in words: the project's, and the playing clips' own."""
@@ -942,56 +669,14 @@ class Session:
         own = [f"track {t} {KY.text(self.project.track(t).clip.key)}" for t in self._melodic() if self.own_key(t)]
         return f"{KY.text(self.keys.shared)}" + (f"; clips with their own: {', '.join(own)}" if own else "")
 
-    def _push_keys(self, tracks: list[int]) -> list[str]:
-        """Ostinato's keys onto a device that has keys. -> what it could not take."""
-        put = getattr(self.backend.keys, "set_key", None)
-        if put is None:
-            return []
-        notes = []
-        for t in tracks:
-            try:
-                n = put(t, self._key_in_force(t))
-            except (ValueError, RuntimeError) as e:
-                n = f"not written to the device: {e}"
-            if n:
-                notes.append(f"track {t}: {n}")
-        return notes
-
-    def take_device_keys(self, tracks: list[int] | None = None) -> bool:
-        """The keys of a device that has its own (all its melodic tracks, or these): they win. -> changed."""
-        if self.backend.keys is None:
-            return False
-        got = {}
-        for t in (tracks or self._melodic()):
-            k = self.backend.keys.key(t)
-            if k is not None:
-                got[t] = (k.root % 12, k.scale)
-        if not got:
-            return False
-        # all its tracks: the most common key is the project's (the first track's on a tie); a key that differs from
-        # the project's goes to the clip the track plays, as its own (one with a key of its own takes the device's)
-        changed = False
-        if tracks is None:
-            count = Counter(k for t, k in got.items() if self.project.track(t).clip.key is None)
-            if count:
-                top = max(count.values())
-                changed |= self.keys.set_shared(next(k for _, k in sorted(got.items()) if count.get(k) == top))
-        for t, k in got.items():
-            c = self.project.track(t).clip
-            new = c.key if c.key == k else (None if c.key is None and k == self.keys.shared else k)
-            if new != c.key:
-                c.key, changed = new, True
-        if changed:
-            self.project.save()
-            self.log("key", None if tracks is None else tracks[0], "keys from the device", source="device")
-        return changed
-
     def instrument(self, track: int) -> str | None:
         """The track's sound by name: Ostinato's sequence's, or else what the device has."""
         t = self.project.track(track)
         if t.sound and not self._sound_fixed(track):
             return t.sound
-        return self.backend.instruments.instrument(track) if self.backend.instruments else None
+        if self.backend.instruments is None or track not in self._on_device_tracks():
+            return None
+        return self.backend.instruments.instrument(track)
 
     def _sound_fixed(self, track: int) -> str | None:
         """Why the device's sound is not chosen from here (e.g. an external instrument), else None."""
@@ -1209,26 +894,6 @@ class Session:
                                        indent=1), encoding="utf-8")
         except OSError as e:
             log.warning("saving %s: %s", path, e)
-
-    def _from_device(self, track: int, dev: Sequence) -> Sequence:
-        """A track as the device holds it, back in Ostinato's terms: the groove written into it taken off, and where
-        a step's timing is what Ostinato's exact timing rounds to on this device (its offset_unit), Ostinato's exact
-        timing (an edit made on the device: its own timing, the groove taken off)."""
-        from .music import fit as FIT
-
-        want = self._rendered.get(track)
-        lim = self.backend.writer.limits(track) if self.backend.writer is not None else None
-        mine = {e.start: e for e in self.project.track(track).seq.events}
-        out = dev.copy()
-        q = dev.grid.step if dev.grid is not None else Fraction(1, 4)
-        for e in out.events:
-            lag = want.lag(e.start) if want is not None else Fraction(0)
-            p = mine.get(e.start)
-            if p is not None and lim is not None and FIT.device_offset(p.offset + lag, q, lim) == e.offset:
-                e.offset = p.offset
-            else:
-                e.offset = e.offset - lag
-        return out
 
     @staticmethod
     def _shifted(seq: Sequence, groove: Groove | None, sign: int) -> Sequence:
@@ -2045,9 +1710,6 @@ class Session:
                 dev = self.backend.writer.write(track, self._shifted(seq, want, 1), label)
                 report.notes += [n for n in dev.notes if n not in report.notes]
                 self._rendered[track] = want
-                if self.backend.reader is not None:  # (as the device took it)
-                    self._take_track(track)
-                    self.project.save()
             if grooved or (self._rendered.get(track) is not None and not aside):
                 self._sync(skip=track)
             if record and (report.changed or report.length_changed or report.grid_changed):
@@ -2079,8 +1741,6 @@ class Session:
         from .music import notes_io as NIO
         from .music.scales import note_name
 
-        if self.engine is not None and track in self.engine.armed:
-            raise ValueError(f"generative mode is armed on track {track}: disarm it first")
         with self._lock:
             seq = self.read(track)
             new = seq.copy()
@@ -2163,15 +1823,13 @@ class Session:
 
         return S.read(name, self.project)
 
-    def save_state(self, name: str | None = None, note: str | None = None, exact: bool = False,
-                   overwrite: bool = True) -> tuple["object", list[str]]:
+    def save_state(self, name: str | None = None, note: str | None = None, overwrite: bool = True) -> tuple["object", list[str]]:
         """name: None (or the current scene's): the tracks play the current scene's clips: it is as it plays (the
         project itself is kept as it changes anyway); else what they play is kept as a new scene under it, of copies
         (a clip is in one row only); a scene's name: what the tracks play now, as copies, as that scene (a new one
         under the current one; an existing one only with overwrite: its clips are replaced), which becomes the
         current one (the copies are played and edited from now on); a file path (.json): an export of the whole
-        project, anywhere (exact: with the device's own copy, where it can give one). -> (the SavedState,
-        warnings)."""
+        project, anywhere. -> (the SavedState, warnings)."""
         from . import projects as PJ
         from . import states as S
 
@@ -2180,13 +1838,10 @@ class Session:
             if path.exists() and not overwrite:
                 raise S.StateError(f"{path} exists (overwrite replaces it)")
             with self._lock:
-                data, warnings = S.build(self, path.stem, note, exact)
+                data, warnings = S.build(self, path.stem, note)
             S.write(path, data)
-            self.log("state", None, f"project exported to {path}" + (" (with the device's exact copy)"
-                                                                     if data.get("exact") else ""))
+            self.log("state", None, f"project exported to {path}")
             return S.read(str(path)), warnings
-        if exact:
-            raise S.StateError("the device's exact copy is kept only in an export of the project (a file path)")
         with self._lock:
             p = self.project
             name = PJ.check_name(name, "scene") if name else None
@@ -2318,7 +1973,6 @@ class Session:
         from . import projects as PJ
         from . import states as S
 
-        self._check_disarmed()
         with self._lock:
             name = PJ.check_name(name, "scene") if name else self.project.unique_scene_name()
             if any(n.lower() == name.lower() for n in self.project.scene_names()):
@@ -2333,7 +1987,6 @@ class Session:
         from . import projects as PJ
         from .project import Project
 
-        self._check_disarmed()
         p = Project.default()
         p.signatures_unset = False
         p.keys = {"shared": [0, "chromatic"], "tracks": {}}
@@ -2355,7 +2008,6 @@ class Session:
         (sound, mix, key and groove with them). -> what was done."""
         from . import projects as PJ
 
-        self._check_disarmed()
         with self._lock:
             p = self.project.copy()
         if scenes is not None:
@@ -2391,7 +2043,6 @@ class Session:
             raise PJ.ProjectError(f"no project {name!r}")
         if name == (self.project.name or PJ.current()):
             return [f"{name!r} is the project in use"]
-        self._check_disarmed()
         p = PJ.load(name)
         self.keep_current()
         PJ.set_current(name)
@@ -2412,7 +2063,7 @@ class Session:
                 p.save()
             self._signatures = self._load_signatures()
             self.keys = KeyStore(holder=p)
-            out.append("keys: " + "; ".join([self.set_key_text()] + self._push_keys(self._melodic())))
+            out.append("keys: " + self.set_key_text())
             self._groove_from(p.grooves or {})
             self._bypass = bool((p.grooves or {}).get("bypass"))
             self._rendered = {}
@@ -2433,15 +2084,11 @@ class Session:
         import re
 
         try:
-            options = self.backend.kind_sounds(kind)
+            options = self.backend.sounds.sounds_of_kind(kind)
         except Exception:
             return None
         want = r"standard|std" if kind == "drums" else r"\bpiano\b|\bpno\b"
         return next(((g, n) for g, n in options if re.search(want, n, re.I)), None)
-
-    def _check_disarmed(self) -> None:
-        if self.engine is not None and self.engine.armed:
-            raise ValueError("generative mode is armed: disarm it first")
 
     def load_state(self, name: str, backup: bool = True, source: str = "server") -> list[str]:
         """Start a scene of the project: its tracks play its sequences (the others go on; the sounds, mix, tempo,
@@ -2453,7 +2100,6 @@ class Session:
         from . import projects as PJ
         from . import states as S
 
-        self._check_disarmed()
         out = []
         with self._lock:
             if S.is_file(name):
@@ -2486,7 +2132,7 @@ class Session:
         sequence_switch; gapless where the device can hold what changes until then). -> what was done."""
         out = []
         push = self._replay if tracks is None else (lambda: self._replay_tracks(tracks))
-        held = getattr(self.backend.real, "held", None)
+        held = getattr(self.backend, "held", None)
         if held is not None and self.link == "on" and self.playing():  # (gapless: at the switch's beat)
             from . import settings as SE
 
@@ -2495,11 +2141,11 @@ class Session:
             except (ValueError, IndexError):
                 m = None
             dev = None
-            if tracks is not None:  # (only these switch, at the end of their own patterns: the device's numbers)
-                dev = [d for d in (self.backend.device_track(t) for t in tracks) if d is not None]
+            if tracks is not None:  # (only these switch, at the end of their own patterns)
+                dev = [t for t in tracks if t in self._on_device_tracks()]
             with held(SE.get("sequence_switch"), float(m.bar) if m else 4.0, dev) as h:
                 out.append(push())
-            cue = self.backend.real.cue() if h else None
+            cue = self.backend.cue() if h else None
             if cue is not None:
                 self.cued_name, self.cued_tracks = cue_name, None if tracks is None else list(tracks)
                 out.append(f"it starts in {cue['in_s']:.1f} s (at the {SE.get('sequence_switch')} switch)")
@@ -2533,15 +2179,12 @@ class Session:
         self._signatures = self._load_signatures()
         self._lengths_changed(before)
         self.project.save()
-        t = self.project.track(track)
-        notes = self._push_keys([track]) if track in self._melodic() and any(c.key for c in t.clips) else []
-        return self._switch([track], cue) + notes
+        return self._switch([track], cue)
 
     def play_sequence(self, track: int, name: str, source: str = "server") -> list[str]:
         """A track plays one of its sequences (by name): it becomes the active one, which the tools edit; while it
         plays, from the switch on. The other tracks go on. -> what was done."""
         self.track_info(track)
-        self._check_disarmed()
         with self._lock:
             t = self.project.track(track)
             c = t.find(name)
@@ -2558,7 +2201,6 @@ class Session:
         """A track plays none of its sequences (its active one is kept, and still the one the tools edit); while it
         plays, from the switch on. play_sequence starts it again. -> what was done."""
         self.track_info(track)
-        self._check_disarmed()
         with self._lock:
             t = self.project.track(track)
             if t.stopped:
@@ -2574,7 +2216,6 @@ class Session:
         """A new sequence in a track: empty (as long as the active one), or a copy of the active one (copy); it
         becomes the active one (it plays, unless the track is stopped). -> what was done."""
         self.track_info(track)
-        self._check_disarmed()
         with self._lock:
             before = self._live_grids()
             c = self.project.add_sequence(track, self._clip_name(name), copy)
@@ -2600,7 +2241,6 @@ class Session:
         """Take a clip out of a track (not its only one): its cell is empty (its row stops the track); the active
         one: the track stops (the one next to it is the one edited). -> what was done."""
         self.track_info(track)
-        self._check_disarmed()
         with self._lock:
             t = self.project.track(track)
             active = t.find(name).id == t.active
@@ -2660,7 +2300,6 @@ class Session:
         if action not in self.CELL_ACTIONS:
             raise ValueError(f"action: one of {', '.join(self.CELL_ACTIONS)}, not {action!r}")
         self.track_info(track)
-        self._check_disarmed()
         with self._lock:
             p = self.project
             if not p.has_scene(scene):
@@ -2775,7 +2414,7 @@ class Session:
         loop from it), "origins" (each track's own, where its sequence was started: {track: beat}), "tempo",
         "switch_at" (a switch's beat: the origin of its tracks from then on), "switch_tracks" (they; None: all)};
         None: not playing, or the device does not say."""
-        fn = getattr(self.backend.real, "position", None)
+        fn = getattr(self.backend, "position", None)
         try:
             p = fn() if fn is not None else None
         except Exception:  # (the device went away meanwhile)
@@ -2783,19 +2422,19 @@ class Session:
         if not p:
             return None
         beat = p["beat"] + (time.monotonic() - p["at"]) * p["tempo"] / 60
-        to_dev = self.backend.to_device()
+        on = self._on_device_tracks()
         dev_origins = p.get("origins") or []
-        origins = {o: dev_origins[d - 1] for o, d in to_dev.items() if 1 <= d <= len(dev_origins)}
+        origins = {t: dev_origins[t - 1] for t in on if t <= len(dev_origins)}
         sw = p.get("switch_tracks")
         if sw is not None:
-            sw = sorted(o for o, d in to_dev.items() if d in sw)
+            sw = sorted(t for t in on if t in sw)
         return {"beat": beat, "origin": p["origin"], "origins": origins, "tempo": p["tempo"],
                 "switch_at": p.get("switch_at"), "switch_tracks": sw}
 
     def cued(self) -> dict | None:
         """A switch on its way: {"name" (the scene; a track's: "track n: <sequence>"), "tracks" (that switch;
         None: all), "in_s" (from now)}, else None."""
-        fn = getattr(self.backend.real, "cue", None)
+        fn = getattr(self.backend, "cue", None)
         cue = fn() if fn is not None else None
         if cue is None or self.cued_name is None:
             return None
@@ -2861,23 +2500,4 @@ class Session:
                 out.append(f"track {t.track}: {now}, as in {name!r}")
             else:
                 out.append(f"track {t.track}: {now} ({name!r} has {t.find(c).name!r})")
-        return out
-
-    def restore_exact(self, name: str, source: str = "server") -> list[str]:
-        """The device's own copy kept in a saved sequence, back onto the device byte for byte (the song must be
-        stopped), then taken into Ostinato. -> what was done."""
-        from . import states as S
-
-        s = S.read(name)
-        b = self.backend
-        if s.exact is None:
-            raise S.StateError(f"{s.name!r} has no exact copy of a device")
-        if not (b.states and b.states.exact_supported()):
-            raise NotSupported("this device cannot take an exact copy")
-        if (s.made_with or {}).get("backend") != b.name:
-            raise S.StateError(f"the exact copy is of another kind of device ({s.made_with.get('title')})")
-        if self.playing(fresh=True):
-            raise ValueError("stop the song first: the exact copy can only be loaded while it is stopped")
-        b.states.apply_exact(s.exact)
-        out = [f"the device's exact copy of {s.name!r} is back on the device", self.take_from_device(source)]
         return out

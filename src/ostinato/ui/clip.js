@@ -1,5 +1,5 @@
 // The clip parts of the page: the Session tab's (grid.js) and the main menu's: a clip's pattern, notes (piano roll,
-// staff), algorithms and generative mode; a track's sound and mix; adding, moving and removing tracks; the
+// staff), algorithms; a track's sound and mix; adding, moving and removing tracks; the
 // project's Save as and folder offer; key fields.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { signal, useSignal } from "@preact/signals";
@@ -8,7 +8,7 @@ import { clone, fields, getPath, setPath, showIf } from "./form.js";
 import { NumberField, html } from "./html.js";
 import { drawRoll } from "./roll.js";
 import {
-  act, algoChoice, can, controlChoice, isVirtual, keepOptions, lastOptions, notesVersion, released, rememberOptions,
+  act, algoChoice, can, isVirtual, keepOptions, lastOptions, notesVersion, rememberOptions,
   setKey, state,
 } from "./store.js";
 
@@ -20,13 +20,11 @@ export function DeviceNotice({ st }) {
         <p>${
           st.status.connected ? "The device is still being read."
           : isVirtual(st) ? "The virtual device stopped. Restart starts it again; its patterns are kept."
-          : released(st) ? "The device is released. Reconnect takes it back (e.g. after its own editor)."
-          : "No device detected yet. Plug it in by USB; the device server looks for it every few seconds."}</p>
+          : "The virtual device is closed; its patterns are kept."}</p>
         ${!st.status.connected && !isVirtual(st) && html`
-          <p>No device at hand? The virtual device plays any number of tracks (up to 1024 steps each) on this computer with
-            General MIDI sounds.</p>
-          <button class="primary" onClick=${() => act("/api/ui/virtual", {}, "Virtual device")}>Use the virtual device</button>`}
-        ${released(st) && html`<button class="primary" onClick=${() => act("/api/ui/connect", {}, "Reconnect")}>Reconnect</button>`}
+          <p>The virtual device plays any number of tracks (up to 1024 steps each) on this computer with General MIDI
+            sounds, or sends the notes to an instrument of yours.</p>
+          <button class="primary" onClick=${() => act("/api/ui/virtual", {}, "Virtual device")}>Start the virtual device</button>`}
       </div>`;
 }
 
@@ -34,8 +32,8 @@ export function DeviceNotice({ st }) {
 // ---------------------------------------------------------------- adding and removing tracks
 export const MAX_TRACKS = 256;
 
-// what this page keeps per track number (algorithm, control, options), renumbered: where(old) -> new, or null (gone)
-const PER_TRACK = () => [algoChoice, controlChoice, lastOptions];
+// what this page keeps per track number (algorithm, options), renumbered: where(old) -> new, or null (gone)
+const PER_TRACK = () => [algoChoice, lastOptions];
 function remap(sig, where) {
   const next = {};
   for (const [k, v] of Object.entries(sig.value)) {
@@ -145,7 +143,6 @@ export function KeyFields({ keys, root, scale, label, onChange }) {
 // The pattern's length (steps, step length) where the device can be written to, and its time signature.
 // clip (the grid's dialog): those of this clip ({id}), which the track need not play
 export function Pattern({ t, st, data, clip }) {
-  const armed = st.armed.some(a => a.track === t.track);
   const set = (what, body, label) => act(`/api/ui/track/${t.track}/${what}`, clip ? { ...body, clip: clip.id } : body, label);
   const [steps, , commitSteps] = usePending(data.grid ? data.grid.steps : 0, v => set("length", { steps: v }, "Steps"));
   const [div, , commitDiv] = usePending(data.grid ? data.grid.name : "", v => set("length", { div: v }, "Step length"));
@@ -162,11 +159,11 @@ export function Pattern({ t, st, data, clip }) {
     ${!data.grid ? html`<span class="tag">${data.length} beats</span>`
       : !can("writer") || !lim ? html`<span class="tag">${`${data.grid.steps} × ${data.grid.name}`}</span>`
       : html`<span class="pattern">
-          <${NumberField} inputmode="numeric" min="1" max=${lim.max_steps} step="1" value=${steps} disabled=${armed}
+          <${NumberField} inputmode="numeric" min="1" max=${lim.max_steps} step="1" value=${steps}
             aria-label=${`Steps of track ${t.track}`} title="Steps in the pattern (shorter: the notes past the end go; Undo brings them back)"
             onCommit=${onSteps} />
           <span>×</span>
-          <select value=${div} disabled=${armed} aria-label=${`Step length of track ${t.track}`}
+          <select value=${div} aria-label=${`Step length of track ${t.track}`}
             title="Step length (the notes stay on their steps)"
             onChange=${e => commitDiv(e.target.value)}>
             ${divs.map(x => html`<option key=${x} value=${x}>${x}</option>`)}</select></span>`}
@@ -352,8 +349,8 @@ function chooseAlgo(t, name) {
 
 // The algorithms of the Edit view, on a clip ({id, name, undo}) the track need not play: one line with Apply, the
 // algorithm (those that create a sequence, those that vary it), its options, Undo, Clear, Save as default; under it
-// what a run would do and, on the clip the track plays (plays), generative mode
-export function Algorithms({ t, st, data, armed, clip, plays = false }) {
+// what a run would do
+export function Algorithms({ t, st, data, clip }) {
   const post = (what, body, label) => act(`/api/ui/track/${t.track}/${what}`, { ...body, clip: clip.id }, label);
   const algos = st.algorithms.filter(a => a.kinds.includes(t.kind));
   const algo = chosenAlgo(t, st);
@@ -364,7 +361,7 @@ export function Algorithms({ t, st, data, armed, clip, plays = false }) {
   const edits = html`
     <button class="ghost small" disabled=${!undo} title="Undo the last change to this clip"
       onClick=${() => post("undo", {}, "Undo")}>${undo ? `Undo (${undo})` : "Undo"}</button>
-    <button class="ghost small" disabled=${!!armed} title="Remove all notes of this clip (Undo brings them back)"
+    <button class="ghost small" title="Remove all notes of this clip (Undo brings them back)"
       onClick=${() => confirm(`Clear all notes of ${clip.name}?`) && post("clear", {}, "Clear")}>Clear</button>`;
   if (!algo) return html`<div class="track-line"><span class="spacer"></span>${edits}</div>`;
   const selector = html`
@@ -373,16 +370,15 @@ export function Algorithms({ t, st, data, armed, clip, plays = false }) {
         ${group("Create (replaces the notes)", algos.filter(a => a.initializes))}
         ${group("Vary (changes the notes)", algos.filter(a => !a.initializes))}
       </select>`;
-  return html`<${GenOptions} key=${algo.name} t=${t} st=${st} algo=${algo} data=${data} armed=${armed}
-      post=${post} clip=${clip} plays=${plays} selector=${selector} edits=${edits} />`;
+  return html`<${GenOptions} key=${algo.name} t=${t} st=${st} algo=${algo} data=${data}
+      post=${post} clip=${clip} selector=${selector} edits=${edits} />`;
 }
 
 // The algorithm's options: the few it asks for (the rest are in the Settings tab), as it last ran on this track,
 // else as set in the Settings tab. Apply runs it (change, apply again); Save as default puts them in the Settings
 // tab. An algorithm with a plan says what a run would do as the options change, and when
-// the pattern's length does not suit it, offers the lengths that would (the length and the notes: one undo). Last,
-// generative mode where the device has controls: a control drives this algorithm (or what is armed, and its state).
-function GenOptions({ t, st, algo, data, armed, post, clip, plays = false, selector = null, edits: editButtons = null }) {
+// the pattern's length does not suit it, offers the lengths that would (the length and the notes: one undo).
+function GenOptions({ t, st, algo, data, post, clip, selector = null, edits: editButtons = null }) {
   const box = useRef(null);
   const draft = useRef(null);
   const [setup, setSetup] = useState(null);
@@ -464,14 +460,9 @@ function GenOptions({ t, st, algo, data, armed, post, clip, plays = false, selec
   const blocked = !!(plan && plan.error);
   const misfit = plan && plan.fits === false;
   const apply = html`
-        <button class="primary" disabled=${!setup || blocked || !!armed} onClick=${() => generate()}
-          title=${armed ? "Disarm the generative mode first"
-            : (algo.initializes ? "Replace the notes with generated ones" : "Run the algorithm once on the notes")}>
+        <button class="primary" disabled=${!setup || blocked} onClick=${() => generate()}
+          title=${algo.initializes ? "Replace the notes with generated ones" : "Run the algorithm once on the notes"}>
           ${misfit ? `Apply at ${steps} steps` : "Apply"}</button>`;
-    // generative mode drives what the track plays: only on that clip (armed: shown whatever the clip)
-    const drive = can("controls") && st.controls.length > 0 && (armed || plays);
-    // (arm and disarm are the track's, not a clip's)
-    const trackPost = (what, body, label) => act(`/api/ui/track/${t.track}/${what}`, body, label);
     const text = plan && !plan.error && plan.text;
     return html`
     <div class="track-line algo-line gen-compact" role="group" aria-label=${`${spaced(algo.name)} and its options`}>
@@ -483,44 +474,10 @@ function GenOptions({ t, st, algo, data, armed, post, clip, plays = false, selec
         title=${`Make the pattern ${x.steps} steps long, then apply (one Undo reverts both)`}>${x.text}</button>`)}
       <span class="gen-edits">${editButtons}
         ${asks && html`<button class="ghost small" disabled=${!setup} onClick=${save}
-          title="Keep these choices as the algorithm's defaults (Settings tab → Algorithms; also for generative mode)">Save as default</button>`}</span>
+          title="Keep these choices as the algorithm's defaults (Settings tab → Algorithms)">Save as default</button>`}</span>
     </div>
-    ${(text || drive) && html`
+    ${text && html`
       <div class="track-line gen-compact-foot">
         <span class="gen-plan ${misfit ? "misfit" : ""}" title=${text || ""}>${text || ""}</span>
-        ${drive && html`<span class="spacer"></span>
-          ${armed ? html`<${Armed} armed=${armed} post=${trackPost} />`
-                  : html`<${Arm} t=${t} st=${st} algo=${algo.name} post=${trackPost} />`}`}
       </div>`}`;
-}
-
-// generative mode: not armed
-function Arm({ t, st, algo, post }) {
-  const ctrls = st.controls;
-  // the control chosen here, else the first knob
-  const preferred = ctrls.find(c => c.name === controlChoice.value[t.track]) || ctrls.find(c => c.kind === "encoder") || ctrls[0];
-  const control = (preferred || {}).name;
-  return html`
-    <div class="group">
-      <span class="hint">Drive from</span>
-      <select aria-label="Control" value=${control} onChange=${e => setKey(controlChoice, t.track, e.target.value)}>
-        ${ctrls.map(c => html`<option key=${c.name} value=${c.name} title=${c.description}>${`${c.name} (${c.kind})`}</option>`)}
-      </select>
-      <button class="ghost" title="Generative mode: the control drives the algorithm on the device"
-        onClick=${() => post("arm", { algorithm: algo, control }, "Arm")}>Arm</button>
-    </div>`;
-}
-
-// generative mode: armed
-function Armed({ armed, post }) {
-  // how to use the control, and what the last run changed
-  const how = armed.kind === "encoder" ? "turn it clockwise to vary, back to undo" : "each press runs once";
-  const last = armed.last && armed.last.length ? ` · last: ${armed.last.join("; ")}` : "";
-  return html`
-    <span class="armed-chip"><span class="pulse"></span>${`${spaced(armed.algorithm)} on ${armed.control}`}</span>
-    <button class="small" title="Stop; keep the pattern as it is" onClick=${() => post("disarm", {}, "Disarm")}>Disarm</button>
-    <button class="small" title="Stop and bring back the pattern from before arming"
-      onClick=${() => post("disarm", { restore: true }, "Restore")}>Restore</button>
-    <span class="armed-info hint" title=${`${armed.runs} run(s), ${armed.depth} undoable · ${how}${last}`}>
-      ${`${armed.runs} run(s), ${armed.depth} undoable`}</span>`;
 }

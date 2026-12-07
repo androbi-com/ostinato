@@ -10,18 +10,12 @@ export const notesVersion = signal(0);   // the log version the notes were loade
 
 // the user's choices on this page, by track number
 export const algoChoice = signal({});
-export const controlChoice = signal({});
 export const lastOptions = signal(readStored("ostinato.options"));  // {algorithm: the options of its last run}
 
 // does the device have this capability ("mixer", "writer"...)?
 export function can(cap) { return !!state.value && state.value.capabilities.includes(cap); }
 
-// was the device given away on purpose (Release)? Else it is being looked for.
-export function released(st) {
-  return st.backend ? st.status.sync === "disconnected" : !!st.status.released;
-}
-
-// is the virtual device (no hardware) in use?
+// is the virtual device in use?
 export function isVirtual(st) { return !!st.status.virtual; }
 
 // a signal holding an object: change one key

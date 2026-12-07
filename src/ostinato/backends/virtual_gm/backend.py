@@ -3,7 +3,7 @@
 A player of Ostinato's sequence: the session writes the sequence to it over the live link (the patterns with the
 grooves applied, the sounds, the mix, the tempo), and it plays them. It keeps nothing of its own (no file, nothing to
 read back): it starts empty and is given the sequence when it connects. Here is a mirror of what it was given, kept by
-the replies to our own requests. It takes any number of tracks (flexible_tracks: the session gives it their kinds,
+the replies to our own requests. It takes any number of tracks (the session gives it their kinds:
 set_track_kinds), each on a channel of an output port (player.routes); its limits are Ostinato's own
 (model.ostinato_limits: model.MAX_STEPS steps, the step lengths model.GRIDS).
 """
@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ...config import backend_dir
-from ...midi import Transport
 from ...model import DeviceEvent, MixValue, Sequence, TrackInfo, WriteLimits, WriteReport, ostinato_limits
 from ...music import fit as FIT
 from ...setup import Setup
@@ -32,7 +31,7 @@ from .link import PlayerGone, PlayerLink
 
 log = logging.getLogger("ostinato.virtual")
 
-NOT_OPEN = "No device connected. Plug one in by USB, or use the virtual device (ostinato_use_virtual_device)."
+NOT_OPEN = "The virtual device is not running: ostinato_connect starts it."
 
 
 class DeviceSetup(Setup):
@@ -621,7 +620,6 @@ The virtual device is in use: no hardware, this computer plays it with General M
 sound, sends the notes to an instrument of the user's: a DAW, a sampler, a synth). It plays Ostinato's sequence
 as it is: any number of tracks (melodic or drums, as Ostinato's sequence has them), every pattern up to 1024 steps on
 a grid (1/16 by default), a step up to 4 notes started together (16 drum hits)."""
-    flexible_tracks = True  # (it takes the sequence's tracks: set_track_kinds)
 
     def __init__(self):
         d = self.dev = _Device()
@@ -635,7 +633,7 @@ a grid (1/16 by default), a step up to 4 notes started together (16 drum hits)."
         self.transport = _Transport(d)
         self.changes = _Changes(d)
 
-    def start(self, port_hint: str | None, transport_factory: Callable[[], Transport] | None = None) -> None:
+    def start(self) -> None:
         self.dev.open()
 
     def stop(self) -> None:

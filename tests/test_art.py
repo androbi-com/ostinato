@@ -1,4 +1,4 @@
-"""art_mutate, art_spice, art_dice (mutate, spice, dice) on Sequences and on the simulated FM-1."""
+"""art_mutate, art_spice, art_dice (mutate, spice, dice) on Sequences and on the virtual device."""
 import random
 from fractions import Fraction
 
@@ -120,9 +120,9 @@ def test_mutate_goes_under_spice(cfgdir):
     assert len(z.events) == len(base.events)
 
 
-def test_on_the_simulated_fm1(sloop):
+def test_on_the_device(device):
     from ostinato.session import Session
-    s = Session(sloop[0])
+    s = Session(device)
     before = s.read(1)
     r = s.engine.run_once(1, "art_spice", {"amount": 0.8})
     assert r["written"]

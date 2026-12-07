@@ -2,8 +2,8 @@
 """Ostinato in the Windows tray (the bundle's `Ostinato.exe`): no terminal needed.
 
 It starts the device server in the background (or uses one that already runs), shows in its icon and tooltip
-whether the device is connected, and offers: Open Ostinato (the browser page; also a double click), Release /
-Reconnect the device, the settings folder, the log, and Quit (which stops the device server it started).
+whether the device runs, and offers: Open Ostinato (the browser page; also a double click), Start / Close
+the virtual device, the settings folder, the log, and Quit (which stops the device server it started).
 
 The device server it starts writes its output to <setup folder>\\logs\\device.log. Only one tray runs at a time:
 starting it again opens the page.
@@ -104,13 +104,8 @@ class Tray:
                 return "off", "Ostinato stopped (see the log)"
             return "off", "Starting Ostinato..."
         if s.get("virtual"):
-            return "ok" if s.get("connected") else "wait", "Virtual device (no hardware)"
-        if s.get("connected"):
-            return "ok", f"Connected: {s.get('firmware') or 'device'}"
-        if s.get("backend"):
-            return "wait", "Device released" if s.get("sync") in ("released", "disconnected") else \
-                f"Device not connected ({s.get('sync') or 'waiting'})"
-        return "wait", "Looking for the device (plug it in by USB)"
+            return "ok" if s.get("connected") else "wait", "Virtual device"
+        return "wait", "The virtual device is closed"
 
     def status_text(self, _item=None) -> str:
         return self.state()[1]
@@ -135,9 +130,8 @@ class Tray:
     def use_virtual(self, *_):
         threading.Thread(target=self._post, args=("/api/ui/virtual",), daemon=True).start()
 
-    def release_or_reconnect(self, *_):
-        path = "/api/ui/disconnect" if self.connected() or self.virtual() else "/api/ui/connect"
-        threading.Thread(target=self._post, args=(path,), daemon=True).start()
+    def close_virtual(self, *_):
+        threading.Thread(target=self._post, args=("/api/ui/disconnect",), daemon=True).start()
 
     def _post(self, path: str):
         try:
@@ -200,11 +194,9 @@ class Tray:
             Item("Open Ostinato", self.open_page, default=True, enabled=self.running),
             Item(self.status_text, None, enabled=False),
             Menu.SEPARATOR,
-            Item("Use the virtual device", self.use_virtual,
-                 visible=lambda _: self.running() and not self.connected() and not self.virtual()),
-            Item(lambda _: "Close the virtual device" if self.virtual() else
-                 "Release the device" if self.connected() else "Reconnect the device",
-                 self.release_or_reconnect, enabled=self.running),
+            Item("Start the virtual device", self.use_virtual,
+                 visible=lambda _: self.running() and not self.virtual()),
+            Item("Close the virtual device", self.close_virtual, visible=lambda _: self.running() and self.virtual()),
             Item("Open the settings folder", self.open_folder),
             Item("Show the log", self.open_log),
             Menu.SEPARATOR,

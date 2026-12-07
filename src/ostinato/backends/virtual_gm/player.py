@@ -44,7 +44,7 @@ from ...model import MAX_STEPS, MAX_TRACKS  # (Ostinato's: the player plays any 
 DRUM_CHANNEL = 9  # General MIDI's drums (0-based)
 MAX_OUTPUTS = 15  # more output ports than the first
 TEMPO_RANGE = (40.0, 240.0)
-LEVEL_0DB = 112  # level 0..127 in half dB steps, as SLOOP's; 0: off
+LEVEL_0DB = 112  # level 0..127 in half dB steps; 0: off
 VELOCITY = 100  # of a note that has none
 LEVEL_SCALE = {"ghost": 0.45, "soft": 0.7, "normal": 1.0, "hard": 1.25}
 ACCENT_SCALE = 1.2

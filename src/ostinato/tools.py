@@ -4,15 +4,13 @@ plus the backend's own extra tools. Device-independent: they work on ostinato.mo
 knows a firmware.
 
     the project:           ostinato_show_track, ostinato_show_all_tracks, ostinato_show_staff, ostinato_export_musicxml,
-                           ostinato_track_data, ostinato_refresh, ostinato_changes, ostinato_set_signature,
+                           ostinato_track_data, ostinato_changes, ostinato_set_signature,
                            ostinato_scales, ostinato_set_key, ostinato_mute_track, ostinato_set_level,
                            ostinato_set_tempo, ostinato_set_groove, the project, clips and scenes (ostinato_project ...),
                            ostinato_write_notes, ostinato_write_midi, ostinato_set_length, ostinato_clear_track,
                            ostinato_undo, ostinato_generators, ostinato_generate
-    parameters:            ostinato_parameters
     sounds:                ostinato_instruments, ostinato_set_instrument
     transport:             ostinato_play
-    + controls:            ostinato_generative_mode
 The device server's own tools (ostinato_status, ostinato_connect, ostinato_disconnect, ostinato_list_midi_ports) are in device_server.
 """
 from __future__ import annotations
@@ -212,20 +210,10 @@ def register(mcp, session) -> list[str]:
                     "events": evs}
 
         @tool(RO)
-        async def ostinato_refresh(track: int | None = None) -> str:
-            """Re-read from the device: one track or every track (for changes the device does not report)."""
-            if (e := ready(track)):
-                return e
-            tracks = [track] if track else [t.track for t in session.tracks()]
-            for t in tracks:
-                await _run(session.read, t, True)
-            return "Refreshed.\n\n" + "\n\n".join([await _run(show, t) for t in tracks])
-
-        @tool(RO)
         async def ostinato_changes(since_version: int = 0, limit: int = 50) -> dict:
-            """What changed since a version (from a previous call): edits made on the device (steps, parameters,
-            track selection, loads), and this session's writes, generative runs, undos. Use it to follow what the
-            user does on the device."""
+            """What changed since a version (from a previous call): this session's writes (Claude's, the page's, a
+            controller's), generative runs, undos, sounds, mix, scenes, and the device's notices. Use it to follow what
+            the user does on the page."""
             evs = session.events_since(since_version)[-max(1, min(500, limit)):]
             return {"version": session.version,
                     "events": [{"version": e.version, "at": time.strftime("%H:%M:%S", time.localtime(e.at)),
@@ -280,8 +268,6 @@ def register(mcp, session) -> list[str]:
                     lines.append(f"  Key: {SC.key_name(key)}" + (f" ({key.note})" if key.note else "")
                                  + ("" if key.scale == "chromatic" else f": {SC.scale_notes(key)}")
                                  + (" (its clip's own)" if session.own_key(t) else " (the project's)"))
-                if b.keys is not None:
-                    lines += ["  " + x for x in b.keys.describe(t).splitlines()]
                 used = sorted({n.pitch for e in seq.sounding() for n in e.notes})
                 if used:
                     nm = SC.namer(key)
@@ -301,15 +287,12 @@ def register(mcp, session) -> list[str]:
             if list_scales:
                 k0 = session.key(track) if track else session.shared_key()
                 root = k0.root if k0 else 0
-                offered = b.keys.offered_scales() if b.keys is not None else [(n, n) for n in SC.SCALES]
-                rows = [f"Scales{' the device offers' if b.keys is not None else ''}, notes from "
-                        f"{SC.NOTE_NAMES[root]}:"]
+                rows = [f"Scales, notes from {SC.NOTE_NAMES[root]}:"]
                 from .model import Key
 
-                for code, generic in offered:
-                    k = Key(root, generic)
-                    rows.append(f"  {code:<6} {generic:<26} {SC.intervals_text(SC.mask_of(generic)):<16} "
-                                f"{SC.scale_notes(k)}")
+                for name in SC.SCALES:
+                    k = Key(root, name)
+                    rows.append(f"  {name:<26} {SC.intervals_text(SC.mask_of(name)):<16} {SC.scale_notes(k)}")
                 text += "\n\n" + "\n".join(rows)
             return text
 
@@ -321,7 +304,7 @@ def register(mcp, session) -> list[str]:
             own key of the clip it plays (in force while it plays it), or shared=true for that clip to have the
             project's key again.
             root: "C", "F#", "Bb"...; scale: "major", "natural minor", "dorian"... ("chromatic": no key); either one
-            alone keeps the other. A device with keys of its own gets them too."""
+            alone keeps the other."""
             if (e := ready(track)):
                 return e
             if root is None and scale is None and not shared:
@@ -331,16 +314,6 @@ def register(mcp, session) -> list[str]:
             except ValueError as ex:
                 return f"Not changed: {ex}"
             return what[0].upper() + what[1:] + "." + "".join(f" Note: {n}." for n in notes)
-
-    # ------------------------------------------------------------------ parameters
-    if b.parameters is not None:
-        @tool(RO)
-        async def ostinato_parameters(track: int | None = None, only_changed: bool = False) -> str:
-            """The device's parameters with names and values: a track's (sound, sequencer...) or, with track
-            omitted, the global settings. only_changed: only those that differ from their defaults."""
-            if (e := ready(track)):
-                return e
-            return await _run(b.parameters.parameters, track, only_changed)
 
     # ------------------------------------------------------------------ mixer
     if True:  # (Ostinato's sequence: whatever the device)
@@ -682,64 +655,6 @@ def register(mcp, session) -> list[str]:
                 return "\n".join(out + [f"Not changed: {ex}."])
             return "\n".join(out + [await _run(now)])
 
-    # ------------------------------------------------------------------ transfer
-    if True:  # (Ostinato's sequence and the device)
-        @tool(WRITE)
-        async def ostinato_transfer(action: Literal["status", "send", "take", "restore", "tracks"] = "status",
-                                    name: str | None = None, tracks: list[int] | None = None) -> str:
-            """Ostinato's project and the device. Ostinato holds the project; the device plays the clips its tracks
-            play. While linked, every change is written to the device at once; the link waits where a clip does not
-            fit the device
-            (its limits: steps, step lengths, notes on a step), where the device is not ready, or where a device that
-            can be read holds something else. action: "status" (the device, the link, and per track whether it
-            fits and how far the device rounds the timing), "send" (what the tracks play onto the device: what it
-            held is replaced; linked), "take" (the device's patterns into the clips the tracks play: what they held
-            is replaced, undo per track; linked; only a device that can be read), "restore" with name (the exact
-            copy of the device, from a file: an export of the project (ostinato_save_scene with a file path and exact), back
-            onto it byte for byte, then taken; the song must be stopped), "tracks" (a
-            device with tracks of its own, e.g. the FM-1 with three melodic tracks and one drum track: which tracks
-            of the project it plays; tracks: their numbers, at most as many of each kind as it has; none: the
-            default, the first melodic tracks and the first drum track)."""
-            from . import states as ST
-
-            try:
-                if action == "send":
-                    out = await _run(session.send_to_device)
-                elif action == "take":
-                    out = await _run(session.take_from_device)
-                elif action == "restore":
-                    if not name:
-                        return "restore needs the file (an export of the project) with the device's exact copy"
-                    out = "; ".join(await _run(session.restore_exact, name))
-                elif action == "tracks":
-                    out = await _run(session.set_device_tracks, tracks)
-                else:
-                    out = None
-            except (ST.StateError, ValueError, RuntimeError) as ex:
-                return f"Not done: {ex}"
-            r = await _run(session.transfer_report)
-            dv = r["device"]
-            lines = ([out] if out else []) + [
-                f"Device: {dv['title']} ({dv['firmware'] or '?'})" + ("" if dv["ready"] else f", not ready: {dv['why_not']}")
-                + "; " + ("gives its edits back" if dv["feedback"] else "plays what it is given (gives nothing back)"),
-                "Link: " + {"on": "on (changes are written at once)", "waits": f"waits: {r['why']}",
-                            "off": f"off: {r['why']}"}.get(r["link"], r["link"])]
-            ch = r.get("choice")
-            if ch:
-                lines.append(f"The device has {ch['max']['melodic']} melodic and {ch['max']['drums']} drum track(s); "
-                             "it plays " + (", ".join(f"track {o} (on its track {d})" for o, d in ch["map"].items())
-                                            or "none of the project's tracks")
-                             + (" (the default)" if ch["default"] else " (chosen)") + "; action tracks chooses them")
-            for t in r["tracks"]:
-                lim = t["limits"]
-                lines.append(f"  track {t['track']} ({t['kind']}): {t['steps']} x {t['grid']}"
-                             + (f"; {t['fits']}" if t["fits"] else "; fits" if lim else "; not played on this device")
-                             + (f" (the device takes {lim['max_steps']} steps, {lim['max_notes']} notes a step)" if lim else "")
-                             + (f"; timing rounded by up to {t['timing']}% of a step" if t["timing"] else ""))
-            if r["backups"]:
-                lines.append("Files with this device's exact copy: " + ", ".join(r["backups"]))
-            return "\n".join(lines)
-
     # ------------------------------------------------------------------ the project: tracks, clips, scenes
     if True:  # (Ostinato's sequence: whatever the device)
         from . import states as ST
@@ -812,8 +727,7 @@ def register(mcp, session) -> list[str]:
         @tool(WRITE)
         async def ostinato_remove_track(track: int) -> str:
             """Remove a track from the project: its clips, sound, mix, key and groove go; the tracks after
-            it move up one (track 5 becomes track 4...), with all that is theirs. Not the last track; not while the
-            generative mode is armed. Undo does not bring it back."""
+            it move up one (track 5 becomes track 4...), with all that is theirs. Not the last track. Undo does not bring it back."""
             try:
                 return await _run(session.remove_track, track)
             except ValueError as ex:
@@ -866,7 +780,7 @@ def register(mcp, session) -> list[str]:
         async def ostinato_move_track(track: int, to: int) -> str:
             """Move a track to another place in the project (e.g. the drums from 3 to 4): it becomes track
             `to` with all that is its own (clips, sound, mix, key, groove, undo); the tracks between move one place
-            to make room. Not while the generative mode is armed."""
+            to make room."""
             try:
                 return await _run(session.move_track, track, to)
             except ValueError as ex:
@@ -925,18 +839,17 @@ def register(mcp, session) -> list[str]:
             return "\n".join(out)
 
         @tool(FILE)
-        async def ostinato_save_scene(name: str | None = None, note: str | None = None, exact: bool = False,
+        async def ostinato_save_scene(name: str | None = None, note: str | None = None,
                                       overwrite: bool = False) -> str:
             """The project is kept as it changes. This keeps what the tracks play now as a scene of it (a row of
             copies of the clips they play, which they play and the tools edit from now on: a clip is in one row
             only). name: none: nothing to do if they play the current scene's clips, else a new scene under it;
             another name: a new scene of that name (overwrite: replace that scene's clips); or a file path (.json): an
-            export of the whole project, anywhere (exact: with the device's own copy of its project, byte for byte,
-            where the device can give one). note: a description. overwrite: replace a scene or file of that name."""
+            export of the whole project, anywhere. note: a description. overwrite: replace a scene or file of that name."""
             if not name:
                 overwrite = True
             try:
-                s, warnings = await _run(session.save_state, name, note, exact, overwrite)
+                s, warnings = await _run(session.save_state, name, note, overwrite)
             except (ST.StateError, ValueError, OSError) as ex:
                 return f"Not saved: {ex}"
             return "Saved.\n" + s.summary() + "".join(f"\nnote: {w}" for w in warnings)
@@ -1103,8 +1016,7 @@ def register(mcp, session) -> list[str]:
         async def ostinato_set_length(track: int, steps: int | None = None, div: str | None = None) -> str:
             """The pattern's number of steps and / or step length (div, as the device names it: 1/16, 1/8, 8T);
             ostinato_undo reverts. E.g. 12 or 24 steps of 1/16 for 3/4 or 6/8 (see ostinato_set_signature). The notes
-            stay on their steps: another div makes them faster or slower. Notes past the new end are removed.
-            Refused while generative mode is armed on the track (disarm it first)."""
+            stay on their steps: another div makes them faster or slower. Notes past the new end are removed."""
             if (e := ready(track)):
                 return e
             if steps is None and div is None:
@@ -1127,8 +1039,7 @@ def register(mcp, session) -> list[str]:
               the time signature set).
             note_only: remove only this note, wherever it occurs (e.g. "A3", "F#2", "57"); in chords only that note
               goes. On a drum track it names the lane to empty: "HAT", "KICK", "SNARE", "OPEN HAT", "CLAP"... (or a
-              GM note). With note_only the length is always kept.
-            Refused while generative mode is armed on the track (disarm it first)."""
+              GM note). With note_only the length is always kept."""
             if (e := ready(track)):
                 return e
             try:
@@ -1153,11 +1064,9 @@ def register(mcp, session) -> list[str]:
 
         @tool(RO)
         async def ostinato_generators(algorithm: str | None = None, create_config: bool = False) -> str:
-            """The generative algorithms, their setup files and the values in force; the gestures of generative
-            mode; the controls this device offers. create_config: write the setup files from the defaults (if they
+            """The generative algorithms, their setup files and the values in force. create_config: write the setup files from the defaults (if they
             do not exist yet) to edit them; a missing or broken file means the defaults, a wrong value its default."""
             from . import generative as G
-            from .generative.engine import GestureSetup
 
             names = [algorithm] if algorithm else G.names()
             out = []
@@ -1185,16 +1094,6 @@ def register(mcp, session) -> list[str]:
                                + "; ".join(offered(p) for p in cls.asks))
                 if algorithm:
                     out.append("  values: " + json.dumps(conf.values, indent=2).replace("\n", "\n  "))
-            if create_config:
-                await _run(GestureSetup.write_user_config)
-            g = GestureSetup.load_config()
-            out.append(f"\ngestures (generative mode): {g.path} "
-                       f"({'exists' if g.path.exists() else 'defaults in use'}): {json.dumps(g.values)}")
-            if b.controls is not None:
-                out.append("controls of this device: " + "; ".join(f"{n} ({k}): {d}" for n, k, d in b.controls.sources()))
-            armed = ", ".join(f"track {a.track}: {a.algorithm} on {a.source} ({a.runs} runs)"
-                              for a in session.engine.armed.values())
-            out.append("armed: " + (armed or "none"))
             return "\n".join(out)
 
         @tool(WRITE)
@@ -1233,40 +1132,6 @@ def register(mcp, session) -> list[str]:
                 return f"Not run: {ex}"
             return "\n".join(lines) + "\n\n" + await _run(show, track, "list")
 
-        if b.controls is not None:
-            @tool(WRITE)
-            async def ostinato_generative_mode(track: int, on: bool, algorithm: str = "melodic_swapper",
-                                          control: str | None = None, restore: bool = False,
-                                          options: dict | None = None) -> str:
-                """Arm (on=true) or disarm a track for generative mode: a control on the device runs the algorithm
-                over the track's current pattern and writes the changes, while it plays.
-                control: which of the device's controls (ostinato_generators lists them; default: its encoder, e.g. a
-                knob). An encoder: turn clockwise to vary (a longer turn changes more), counter-clockwise to undo the
-                runs. A button: each press runs once.
-                Disarm (on=false) keeps the pattern as it is; restore=true brings back the one from before arming.
-                options: setup overrides for this session (as ostinato_generate)."""
-                if (e := ready(track)):
-                    return e
-                eng = session.engine
-                if not on:
-                    a = await _run(eng.disarm, track, restore)
-                    if a is None:
-                        return f"Track {track} was not armed."
-                    return (f"Track {track} disarmed after {a.runs} run(s) of {a.algorithm}; "
-                            + ("the pattern from before arming is back." if restore else "the pattern stays as it is.")
-                            + "\n\n" + await _run(show, track, "list"))
-                try:
-                    a = await _run(eng.arm, track, algorithm, control, options)
-                except (KeyError, ValueError) as ex:
-                    return f"Not armed: {ex}"
-                desc = next((d for n, k, d in b.controls.sources() if n == a.source), a.source)
-                how = (f"turn {desc}: clockwise varies (longer turn = more notes), counter-clockwise "
-                       + ("undoes runs." if a.gesture["left"] == "undo" else "varies too.")
-                       if a.kind == "encoder" else f"press {desc}: one run per press.")
-                return (f"Track {track} armed with {algorithm}: {how}\n" + "".join(f"! {w}\n" for w in a.warnings)
-                        + f"Disarm with ostinato_generative_mode(track={track}, on=false); restore=true brings back the "
-                          "original.")
-
     # ------------------------------------------------------------------ the backend's own
     for fn, meta in b.extra_tools():
         mcp.add_tool(fn, name=meta.get("name", fn.__name__), description=meta.get("description", fn.__doc__),
@@ -1276,7 +1141,7 @@ def register(mcp, session) -> list[str]:
 
 
 def status_lines(session) -> str:
-    """Generic additions to ostinato_status: the keys, what the session runs (generative mode)."""
+    """Generic additions to ostinato_status: the keys."""
     text = ""
     try:
         melodic = session._melodic()
@@ -1284,12 +1149,4 @@ def status_lines(session) -> str:
             text = f"\nKey: {session.set_key_text()}"
     except Exception as e:  # (not read yet)
         log.debug("keys: %s", e)
-    eng = session.engine
-    if not eng or not eng.armed:
-        return text
-    text += "\n\nGenerative mode: " + "; ".join(
-        f"track {a.track} {a.algorithm} on {a.source} ({a.runs} runs, {a.depth} undoable)"
-        + (f", last: {'; '.join(a.last)}" if a.last else "") for a in eng.armed.values())
-    if eng.errors:
-        text += "\nGenerative errors: " + "; ".join(eng.errors[-3:])
     return text
