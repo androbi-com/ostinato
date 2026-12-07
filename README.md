@@ -33,7 +33,7 @@ sounds, mix, and keep every version on your computer.
 | **You need** | a computer; for sound, a General MIDI synth (Windows has one) | the FM-1, connected by USB |
 | **Tracks** | 3 melodic + drums, up to 64 steps each | 3 synth + drums, up to 64 steps each |
 | **Sounds** | 128 General MIDI sounds, 8 drum kits | the FM-1's own presets and kits |
-| **Key and scale** | one shared key, or a key per track, set in Ostinato | the same, kept in step with each track's key on the FM-1 |
+| **Key and scale** | the project's key, or a key per clip, set in Ostinato | the same, kept in step with each track's key on the FM-1 |
 | **Time signatures** | per track | per track |
 | **Staffs, writing, algorithms, undo, mix, tempo** | yes | yes |
 | **Generative mode** (a knob drives an algorithm) | no: press **Apply** | yes |
@@ -65,8 +65,8 @@ on the page, in the tray menu, or ask Claude. It never switches away from it by 
   progression reads at a glance; exported MusicXML carries them as chord symbols.
 - **Key signatures**: staffs show the track's key and spell its notes accordingly (Db, not C#, where the key says so), and
   the algorithms stay in the scale. Choose among 12 roots and 15 scales, from major and the modes to blues and
-  diminished: one **shared key** above the tracks, which every track follows unless you give it **its own**. It starts
-  in C major. With the FM-1 the keys stay in step: the FM-1's keys come over when it is read or you change them there,
+  diminished: the **project's key**, which every clip has unless you give the clip **its own** (in the Edit view under
+  the grid). It starts in C major. Projects of before with a key per track give that key to the track's clips. With the FM-1 the keys stay in step: the FM-1's keys come over when it is read or you change them there,
   and a key you set in Ostinato is set on the FM-1 too.
 - **Time signatures**: each track has its own: 2/4 to 7/4, 3/8, 6/8, 7/8, 9/8 or 12/8. *auto* goes by the pattern's length
   (12 steps of 1/16 are 3/4, 16 are 4/4); 6/8 you choose, as it is as long as 3/4. Bars, beams, rests and the roll's bar
@@ -111,20 +111,53 @@ Any other controller, such as an **Akai MPC One** in its controller mode, works 
 Controllers, press Learn next to what a control should do, then touch the control. The page and the controller stay
 in step: a knob turned on the controller moves the option on the page.
 
-### ▶️ Switch sequences while it plays
-The buttons **1-8** next to the Sequence list (and a controller's sequence buttons) start the project's first eight
-sequences. While it plays, the next one starts at the end of the pattern, without a gap: the button blinks yellow until
-then (or at the next bar, beat, or at once: Settings → Ostinato). Mutes stay as they are: they belong to the track.
-Gapless on the virtual device; a hardware device switches at once. The **←** / **→** buttons after them move the current sequence one place
-earlier or later, onto another button (on the Tracks tab, **↑** / **↓** move a track the same way).
+### ▶️ Clips and scenes: switch while it plays
+Like Ableton's session view, each track has **clips** of its own (patterns) and plays one of them at a time; its
+sound, mix, key and groove stay the same whatever it plays. A **scene** is a row of the grid: it starts the clips in
+it together. The **Session** tab, the page's first, shows them: a column per track, a row per scene, 8 × 8 at a time.
+- A cell holds a clip of its own (a clip is in one cell only): filled when it has notes, outlined when it is empty;
+  an empty cell (■) stops the track when its scene starts.
+- Click a cell to play its clip in its track (the others go on), an empty cell to stop the track; **▶** on the right
+  starts the whole scene. **⋯** in a track's header: Delete, Move left, Move right.
+- **Play** at the top starts every track's chosen clip from the first beat; **Stop** stops them all and keeps them
+  chosen. While nothing plays, clicking a clip or a scene starts the playback too (Settings → Ostinato: off, and it
+  is only chosen: outlined until Play). "all tracks stopped" next to Stop: it plays, but no track has a clip on.
+- A cell's menu (**⋯**, a right click, or keys on it: Ctrl+C, Ctrl+V, Delete): play, copy, paste into it,
+  **Edit** (in the active track's column), clear, rename, delete; an empty cell: new empty clip, paste. Pasting into
+  the row under the last scene makes that row a new scene.
+- **R** under a track makes it the active track (a controller's knobs work on it; its column is lighter). The
+  **Edit** view under the grid then shows a clip of it: the one it plays, or the one chosen with Edit (outlined,
+  playing or not): its pattern length, step, time signature, its own scale, the algorithms (Apply, the algorithm,
+  its options in one line; Undo, Clear, Save as default), what a run would do and its notes. On the clip the track
+  plays, a controller's knob or pad can drive the algorithm (**Arm**; Disarm, Restore).
+- Under the grid, each track's solo, mute, level and pan; its instrument in the column's header. **+ Track** in the
+  header after the last track adds a melodic or a drum track. New clips are
+  named after the instrument ("Piano 1", "Piano 2"...).
+- **+ Scene** adds an empty row to fill cell by cell; a scene's menu renames, moves or deletes it (with its clips).
+- Claude works with them too: `ostinato_clips` (a track's clips), `ostinato_scene_clip` (a cell),
+  `ostinato_start_scene`, `ostinato_new_scene`... A controller's buttons start scenes 1-8.
+
+While it plays, the next clip or scene starts at the end of the pattern (a track's own: at the end of its own pattern),
+without a gap: the cell or scene blinks yellow until then (or at the next bar, beat, or at once: Settings →
+Ostinato). Gapless on the virtual device; a hardware device switches at once. A controller's sequence buttons 1-8
+start the first eight scenes ("scene 1" to "scene 8" in its settings).
 
 ### 💾 Keep your work
-Ostinato saves the **whole state** (every note, sound, mix and setting) to a file on your computer, as often as you like.
-- **Load** a saved state to look at it and compare it with the device before anything changes.
-- **Apply** all of it, or only part: one track, or only its notes, its sound or its mix, also while the song plays.
-- On the FM-1, which has room for very few songs, you can also put back an **exact copy** of its project, byte for byte
-  (with the song stopped).
-- Before every apply, the device as it was is saved as *"before apply"*, so nothing is ever lost.
+Ostinato keeps the **whole project** (every track and its sequences, the scenes, sounds, mix and settings) in its
+folder on your computer (Documents\Ostinato) as it changes: nothing to save, and undo per track.
+- **Save as** keeps what the tracks play as a new scene (a row under the current one), of copies: the original
+  clips stay as they are. When they play the current scene's clips, there is nothing to save.
+- **☰ and the project's name** at the top open the main menu: New project…, Save as…, Open (the other projects), and
+  the project's Key. **Save as…** makes a new project of it: all of it, or only the scenes you tick, with
+  their clips (tracks with no clip in them are left out). That way one project holding several songs (the
+  Demo of before) becomes a project per song; the project you left stays as it was.
+- **Export** the whole project to a file anywhere; opening such a file (or a sequence file of an older version) takes
+  what it plays into the project as a new scene.
+- On the FM-1, which has room for very few songs, an export can also keep an **exact copy** of its project, byte for
+  byte, to put back later (with the song stopped).
+- A project of an older version (a folder of sequences) becomes one of these the first time it is opened: each
+  sequence a scene; the tracks' sounds and mix are its current sequence's (`converted.txt` in its folder lists what
+  the others had otherwise; their files are kept in `sequences.old`).
 
 ### 🖥️ A page in your browser
 Tracks with live step rolls and staffs, folded to their sound and mix (**S**olo, **M**ute, level, pan) or open to the key, the

@@ -233,14 +233,16 @@ def compile_hits(seq: Sequence) -> list[tuple[float, float, int, int]]:
 
 
 class Sequencer:
-    """Beats in, MIDI messages out. Every track loops over its own length, all counted from the origin (the start,
-    or where the last sequence switch was): a pattern changed while it plays is heard from here on, in its place."""
+    """Beats in, MIDI messages out. Every track loops over its own length, counted from its own origin: the start,
+    or where the last switch of its sequence was (a scene's switch: every track's, the origin). A pattern changed while
+    it plays is heard from here on, in its place."""
 
     def __init__(self, send: Callable[[int, list[int]], None]):
         self.send = send  # (port, message)
         self.drum_map: dict[int, int] = {}  # (the drum tracks' notes: played -> sent, -1: not sent)
         self.pos = 0.0  # beats played so far (what starts before this is done)
-        self.origin = 0.0  # the beat the patterns start from (0, or where the sequence was switched)
+        self.origin = 0.0  # the beat the patterns start from (0, or where a scene was switched)
+        self.origins: list[float] = []  # per track: where its pattern starts from (its own switch, else the origin)
         self._due: list = []  # heap: (beat, 0 off / 1 on, order, (port, channel), pitch, velocity or id, length)
         self._on: dict[tuple, int] = {}  # sounding ((port, channel), pitch) -> the id of its note-on
         self._n = itertools.count()
@@ -257,6 +259,7 @@ class Sequencer:
         self.loop = (getattr(self, "loop", []) + [4.0] * n)[:n]
         self.muted = (getattr(self, "muted", []) + [False] * n)[:n]
         self.solo = {t for t in getattr(self, "solo", set()) if t < n}  # (soloed tracks: only they sound)
+        self.origins = (self.origins + [self.origin] * n)[:n]
 
     def silent(self, t: int) -> bool:
         """Muted, or another track is soloed."""
@@ -270,14 +273,33 @@ class Sequencer:
         self.loop[t] = float(seq.length)
 
     def rewind(self) -> None:
-        self.origin = 0.0
+        self.set_origin(0.0)
         self.seek(0.0)
 
-    def boundary(self, how: str, bar: float) -> float:
-        """The next beat (from here on) a sequence switch may happen at: "pattern" the end of the longest pattern
-        (counted from the origin), "bar" (`bar` beats long), "beat", "now"."""
+    def set_origin(self, beat: float, tracks: set[int] | None = None) -> None:
+        """The patterns of these tracks (None: all; 0-based) start from this beat."""
+        if tracks is None:
+            self.origin = beat
+            self.origins = [beat] * len(self.origins)
+        else:
+            for t in tracks:
+                if 0 <= t < len(self.origins):
+                    self.origins[t] = beat
+
+    def boundary(self, how: str, bar: float, tracks: set[int] | None = None) -> float:
+        """The next beat (from here on) a switch may happen at: "pattern" the end of the longest pattern (counted
+        from the origin); for some tracks (0-based), the end of their own patterns (each from its own origin; the
+        latest of them), "bar" (`bar` beats long, from the origin), "beat", "now"."""
         if how == "now":
             return self.pos
+        if how == "pattern" and tracks:
+            ends = []
+            for t in tracks:
+                if 0 <= t < len(self.loop):
+                    L, o = (self.loop[t] if self.loop[t] > 0 else 1.0), self.origins[t]
+                    ends.append(o + math.ceil((self.pos - o) / L - 1e-9) * L)
+            if ends:
+                return max(ends)
         if how == "pattern":
             L = max((self.loop[t] for t in range(len(self.hits)) if self.hits[t]), default=bar)
         else:
@@ -292,7 +314,7 @@ class Sequencer:
 
     def _between(self, t: int, a: float, b: float):
         """The track's hits with a <= beat < b."""
-        L, o = self.loop[t], self.origin
+        L, o = self.loop[t], self.origins[t]
         for start, dur, pitch, vel in self.hits[t]:
             k = max(0, math.floor((a - o - start) / L) - 1)
             while (beat := o + k * L + start) < b:
@@ -673,7 +695,7 @@ class Player:
             elif st in (0xFA, 0xFB):
                 if st == 0xFA:
                     self._start_at = 0.0
-                    self.seq.origin = 0.0
+                    self.seq.set_origin(0.0)
                 self._begin()
             elif st == 0xFC:
                 self._start_at = self.seq.pos
@@ -812,7 +834,7 @@ class Player:
         for fn in p["acts"]:
             fn()
         if p["at"] is not None:
-            self.seq.origin = p["at"]
+            self.seq.set_origin(p["at"], p.get("only"))
         if self.project["tempo"] != tempo and not self.follows and self.playing:
             self._anchor(self.seq.pos)
         self.emit({"event": "switched", "at": p["at"]})
@@ -820,11 +842,16 @@ class Player:
 
     def cmd_hold(self, d):
         """What comes next (patterns, sounds, mix, tempo, tracks) is held back until the switch (cmd release).
+        d["tracks"]: only these tracks (1-based) switch (they start from there; the others go on); none: all.
         Not playing: nothing is held (it is all done at once)."""
         if not self.playing:
             return {"held": False}
+        only = d.get("tracks")
+        only = None if only is None else {int(t) - 1 for t in only}
         if self.pending is None:
-            self.pending = {"at": None, "acts": [], "tracks": False}
+            self.pending = {"at": None, "acts": [], "tracks": False, "only": only}
+        elif self.pending.get("only") is not None:  # (a switch on its way: these join it)
+            self.pending["only"] = None if only is None else self.pending["only"] | only
         return {"held": True}
 
     def cmd_release(self, d):
@@ -841,7 +868,7 @@ class Player:
             raise ValueError(f"at: pattern, bar, beat or now, not {how!r}")
         if p["at"] is None:
             bar = float(d.get("bar") or 4.0)
-            p["at"] = self.seq.boundary(how, bar if math.isfinite(bar) and bar > 0 else 4.0)
+            p["at"] = self.seq.boundary(how, bar if math.isfinite(bar) and bar > 0 else 4.0, p.get("only"))
         self.cv.notify_all()
         left = max(0.0, p["at"] - self.seq.pos) * 60 / self.project["tempo"]
         self.emit({"event": "cued", "at": p["at"], "in_s": left})
@@ -1087,12 +1114,16 @@ class Player:
 
     def cmd_position(self, d):
         """Where it plays now (for the page's playhead): the beat (from the start), the origin the patterns start
-        from (they loop over their own length from there), the tempo, the beat of a sequence switch on its way."""
+        from (they loop over their own length from there) and each track's own (origins), the tempo, the beat of a
+        switch on its way and its tracks (switch_tracks, 1-based; None: all)."""
         if not self.playing:
             return {"playing": False}
         tempo = (self.clock_tempo() if self.follows else None) or self.project["tempo"]
+        p = self.pending
+        only = p.get("only") if p is not None else None
         return {"playing": True, "beat": self._beat(self._clock()), "origin": self.seq.origin, "tempo": tempo,
-                "switch_at": self._switch_at()}
+                "origins": list(self.seq.origins), "switch_at": self._switch_at(),
+                "switch_tracks": None if only is None else sorted(t + 1 for t in only)}
 
     def cmd_stats(self, d):
         """How late the notes were sent (ms)."""

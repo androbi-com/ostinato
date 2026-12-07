@@ -165,18 +165,26 @@ def test_choices_kept_and_tracks_removed(cfgdir):
 
 
 def test_sequence_buttons_and_mutes_carry_over(rig):
-    from ostinato import projects as PJ
-
     hub, s = rig
     s.new_sequence("one")
     s.new_sequence("two")
-    first, second = PJ.sequences()[0], PJ.sequences()[1]
+    first, second = s.project.scene_names()[0], s.project.scene_names()[1]
     s.load_state(first)
     s.set_track_muted(1, True)
     d = lc3(hub)
     feed(hub, d, [0xB6, 0x1E, 2])
-    assert [0xB0, 37 + 3, L.GREEN] in d.out and [0xB0, 37 + 4, L.DIM] in d.out  # (sequence 1 plays, 2 is there)
-    feed(hub, d, [0xB0, 37 + 4, 127])  # (button 5: sequence 2; not playing: at once)
-    assert PJ.current_sequence() == second and s.track_muted(1)  # (the mute: a track's, it carries over)
-    feed(hub, d, [0xB6, 0x3F, 127], [0xB0, 37 + 3, 127], [0xB6, 0x3F, 0])  # (Shift + 4: sequence 6)
-    assert "no sequence 6" in hub.message
+    assert [0xB0, 37 + 3, L.GREEN] in d.out and [0xB0, 37 + 4, L.DIM] in d.out  # (scene 1 plays, 2 is there)
+    feed(hub, d, [0xB0, 37 + 4, 127])  # (button 5: scene 2; not playing: at once)
+    assert s.project.scene == second and s.track_muted(1)  # (the mute: a track's, it carries over)
+    feed(hub, d, [0xB6, 0x3F, 127], [0xB0, 37 + 3, 127], [0xB6, 0x3F, 0])  # (Shift + 4: scene 6)
+    assert "no scene 6" in hub.message
+
+
+def test_actions_of_before_are_scenes():
+    """A setup file of before says "sequence N": it is "scene N" now (keys and values of its tables)."""
+    from ostinato.surfaces.base import Controller, canonical
+
+    assert canonical("sequence 3") == "scene 3" and canonical("scene 3") == "scene 3" and canonical("undo") == "undo"
+    cfg = Controller.check({"control_buttons": {"1": "sequence 2", "2": "undo"}, "mapping": {"sequence 1": "cc 1/20"},
+                            "enabled": True}, [])
+    assert cfg == {"control_buttons": {"1": "scene 2", "2": "undo"}, "mapping": {"scene 1": "cc 1/20"}, "enabled": True}

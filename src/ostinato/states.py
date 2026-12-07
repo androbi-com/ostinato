@@ -1,19 +1,18 @@
-"""Saved sequences: Ostinato's sequence in a file on this computer, and back into Ostinato.
+"""Scenes as files, and files as scenes: an export of the project in use, and the sequence files of before.
 
-A file is JSON, in the current project's folder (ostinato.projects: <config>/projects/<project>/sequences/<name>.json),
-or any path:
+A scene of the project in use is shown as such a file would be (read with its name: a SavedState of what its tracks
+play in it). A file is JSON, anywhere:
 
-    ostinato_state   2 (this format; 1: older files, read as well)
+    ostinato_state   3 (an export: the whole project); 2 or 1: a sequence as kept before tracks had sequences of
+                     their own (all the tracks' patterns, sounds and mix; 1: a device's state, saved before that)
     name, note, saved_at
     made_with        {backend, title, firmware}: the device it was made with (information only)
-    sequence         Ostinato's sequence (ostinato.project.Project): per track its pattern, sound by name, level, pan
-                     and mute; the tempo; the time signatures; the grooves (both modes, the pool, the tracks' push /
-                     lay back)
+    project          (3) the project (ostinato.project.Project); sequence (2): the sequence
     keys             Ostinato's keys (ostinato.keys)
     exact            optional: the device's own copy of its project (base64), byte for byte
 
-A sequence does not depend on a device: loading one makes it Ostinato's sequence (the session then plays it on the
-device as far as it fits). Format 1 files (the device's state, saved before) are read as the sequence they hold.
+Opening a file (Session.load_state) takes what it plays into the project in use as a new scene. It does not depend on
+a device.
 """
 from __future__ import annotations
 
@@ -21,15 +20,14 @@ import base64
 import json
 import re
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from .model import Event, Grid, Key, Note, Sequence
-from .music import meter as MT
 
-FORMAT = 2
+FORMAT = 3
 
 
 class StateError(ValueError):
@@ -37,23 +35,25 @@ class StateError(ValueError):
 
 
 def states_dir() -> Path:
-    """The current project's sequences."""
+    """The folder of the project in use."""
     from . import projects as PJ
 
-    return PJ.sequences_dir()
+    return PJ.project_dir(PJ.current())
+
+
+def is_file(name: str) -> bool:
+    """A file path (with a folder, or .json), not the name of a scene."""
+    name = (name or "").strip()
+    return "/" in name or "\\" in name or name.lower().endswith(".json")
 
 
 def path_for(name: str) -> Path:
-    """A name ("before gig") -> <config>/states/before gig.json; a path (with a folder or .json) as it is."""
+    """A file path, as a .json file."""
     name = (name or "").strip()
     if not name:
-        raise StateError("give the sequence a name")
-    if "/" in name or "\\" in name or name.lower().endswith(".json"):
-        p = Path(name).expanduser()
-        return p if p.suffix.lower() == ".json" else p.with_suffix(".json")
-    if not re.fullmatch(r"[\w .,+()\-]{1,80}", name):
-        raise StateError(f"not a usable name: {name!r} (letters, digits, spaces, . , - _ + ( ))")
-    return states_dir() / f"{name}.json"
+        raise StateError("give the file a name")
+    p = Path(name).expanduser()
+    return p if p.suffix.lower() == ".json" else p.with_suffix(".json")
 
 
 # ---------------------------------------------------------------- Sequence <-> JSON
@@ -96,7 +96,8 @@ def same_notes(a: Sequence, b: Sequence) -> bool:
 class SavedState:
     path: Path
     data: dict[str, Any]
-    project: Any = None  # ostinato.project.Project: the sequence (its time signatures and grooves too)
+    project: Any = None  # ostinato.project.Project: one scene, what its tracks play in it
+    whole: Any = None  # an export: the whole project
 
     @property
     def name(self) -> str:
@@ -130,15 +131,19 @@ class SavedState:
     def summary(self) -> str:
         d, m = self.data, self.made_with
         p = self.project
-        lines = [f"Sequence {self.name!r}: saved {d.get('saved_at', '?')}, made with {m.get('title') or '?'} "
-                 f"({m.get('firmware') or '?'}), tempo {p.tempo:g}" + (" [the device's exact copy included]" if d.get("exact") else ""),
-                 f"File: {self.path}"]
+        if self.whole is None and not d.get("ostinato_state"):  # (a scene of the project in use)
+            lines = [f"Scene {self.name!r}, tempo {p.tempo:g}"]
+        else:
+            lines = [f"{'Project' if self.whole is not None else 'Sequence'} {self.name!r}: saved "
+                     f"{d.get('saved_at', '?')}, made with {m.get('title') or '?'} ({m.get('firmware') or '?'}), tempo "
+                     f"{p.tempo:g}" + (" [the device's exact copy included]" if d.get("exact") else ""),
+                     f"File: {self.path}"]
         if d.get("note"):
             lines.append(f"Note: {d['note']}")
         from .project import db_text
 
         for t in p.tracks:
-            lines.append(f"  track {t.track} ({t.kind}): {t.sound or 'the device sound'}; level "
+            lines.append(f"  track {t.track} ({t.kind}): {t.clip.name!r}; {t.sound or 'the device sound'}; level "
                          + db_text(t.level_db) + (f", pan {'L' if t.pan < 0 else 'R'}{abs(t.pan)}" if t.pan else "")
                          + (" (muted)" if t.muted else "") + f"; {len(t.seq.sounding())} notes/hits over "
                          + f"{t.seq.grid.steps if t.seq.grid else '?'} steps"
@@ -151,7 +156,7 @@ class SavedState:
 
 
 def build(session, name: str, note: str | None, exact: bool) -> tuple[dict, list[str]]:
-    """Ostinato's sequence into a file's data (exact: the device's own copy too, where it can give one).
+    """The project in use into an export's data (exact: the device's own copy too, where it can give one).
     -> (data, warnings)."""
     b = session.backend
     warnings = []
@@ -160,29 +165,16 @@ def build(session, name: str, note: str | None, exact: bool) -> tuple[dict, list
         try:
             blob = b.states.capture_exact()
             ex = {"format": b.name + "-project", "length": len(blob), "base64": base64.b64encode(blob).decode()}
-        except Exception as e:  # (the rest is still a complete sequence)
+        except Exception as e:  # (the rest is still a complete project)
             warnings.append(f"no exact copy: {e}")
     st = b.connection.status()
+    p = session.project
     data = {"ostinato_state": FORMAT, "name": name, "note": note or "",
             "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "made_with": {"backend": b.name, "title": b.title, "firmware": st.get("firmware")},
-            "sequence": {**session.project.to_dict(), "grooves": session._groove_data()},  # (not "straight for now")
+            "project": {**p.to_dict(), "grooves": session._groove_data(), "keys": session.keys.to_dict()},
             "keys": session.keys.to_dict(), "exact": ex}
     return data, warnings
-
-
-def empty_data(name: str, tempo: float = 120.0, sounds: dict[int, tuple[str | None, str]] | None = None) -> dict:
-    """A sequence with as little in it as can be: empty patterns, the default mix, no key (chromatic), no grooves;
-    sounds: track -> (group, name) to set (a piano, the standard kit), the others as the device has them."""
-    from .project import Project
-
-    p = Project.default()
-    p.tempo = float(tempo)
-    for t, (group, sound) in (sounds or {}).items():
-        p.track(t).sound, p.track(t).sound_group = sound, group
-    return {"ostinato_state": FORMAT, "name": name, "note": "", "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "made_with": {}, "sequence": p.to_dict(), "keys": {"shared": [0, "chromatic"], "tracks": {}},
-            "exact": None}
 
 
 def write(path: Path, data: dict, overwrite: bool = True) -> None:
@@ -194,31 +186,49 @@ def write(path: Path, data: dict, overwrite: bool = True) -> None:
     tmp.replace(path)
 
 
-def read(name: str) -> SavedState:
+def read(name: str, project=None) -> SavedState:
+    """A scene of the project (by name: the project in use, unless given), or a file (a path)."""
+    if not is_file(name):
+        if project is None:
+            from . import projects as PJ
+
+            project = PJ.load()
+        if not project.has_scene(name):
+            raise StateError(f"no scene {name!r} in the project")
+        sc = project.find_scene(name)
+        from . import projects as PJ
+
+        return SavedState(PJ.project_dir(project.name or PJ.current()) / "project.json",
+                          {"name": name, "note": sc.note, "keys": project.keys}, project.scene_project(name))
     path = path_for(name)
     if not path.exists():
-        raise StateError(f"no saved sequence {name!r} ({path})")
+        raise StateError(f"no file {path}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise StateError(f"cannot read {path}: {e}") from e
-    if not isinstance(data, dict) or data.get("ostinato_state") not in (1, FORMAT):
-        raise StateError(f"{path} is not an Ostinato sequence file")
+    if not isinstance(data, dict) or data.get("ostinato_state") not in (1, 2, FORMAT):
+        raise StateError(f"{path} is not an Ostinato file")
     from .project import Project
 
+    whole = None
     try:
         if data["ostinato_state"] == FORMAT:
-            project = Project.from_dict(data["sequence"])
+            whole = Project.from_dict(data["project"])
+            scene = whole.scene if whole.scene else (whole.scene_names() or [None])[0]
+            project = whole.scene_project(scene) if scene else whole.copy()
+        elif data["ostinato_state"] == 2:
+            project = Project.from_sequence_dict(data["sequence"], path.stem)
         else:
-            project, sigs = _from_format1(data)
-            project.signatures = sigs
-        if project.signatures is None:  # (kept beside the sequence by the first files of this format)
+            project = _from_format1(data)
+            project.rename_scene(project.scene, path.stem)
+        if project.signatures_unset:  # (kept beside the sequence by the first files of format 2)
             project.signatures = {int(t): str(v) for t, v in (data.get("signatures") or {}).items()}
         if project.grooves is None:
             project.grooves = data.get("groove")
     except (KeyError, TypeError, ValueError) as e:
-        raise StateError(f"{path}: the sequence cannot be read ({e})") from e
-    return SavedState(path, data, project)
+        raise StateError(f"{path}: it cannot be read ({e})") from e
+    return SavedState(path, data, project, whole)
 
 
 def _from_format1(data: dict):
@@ -228,6 +238,7 @@ def _from_format1(data: dict):
     from .project import DRUMS, NTRK, Project, clamp_db, empty_seq
 
     p = Project.legacy()
+    p.signatures_unset = False
     p.tempo = float(data.get("tempo") or 120.0)
     sigs = {}
     vproj = (data.get("backend") or {}).get("project") if (data.get("device") or {}).get("backend") == "virtual_gm" else None
@@ -255,46 +266,38 @@ def _from_format1(data: dict):
             t.level_db, t.pan, t.muted = old_level_db(v["level"]), int(v["pan"]), bool(v["muted"])
         if x.get("signature"):
             sigs[n] = str(x["signature"])
-    return p, sigs
+    p.signatures = sigs
+    return p
 
 
-def list_states() -> list[dict]:
-    """The current project's sequences, in its order (format 1 files too)."""
-    from . import projects as PJ
+def list_states(project=None) -> list[dict]:
+    """The scenes of the project (the one in use, unless given), in its order."""
+    if project is None:
+        from . import projects as PJ
 
+        project = PJ.load()
     out = []
-    d = states_dir()
-    for p in [d / f"{n}.json" for n in PJ.sequences()]:
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict) or data.get("ostinato_state") not in (1, FORMAT):
-            continue
-        made = data.get("made_with") or data.get("device") or {}
-        if data["ostinato_state"] == FORMAT:
-            tracks = [f"{t['track']}: {t.get('sound') or t.get('kind')}" for t in (data.get("sequence") or {}).get("tracks", [])]
-        else:
-            tracks = [f"{t['track']}: {t.get('instrument') or t['kind']}" for t in data.get("tracks", [])]
-        out.append({"name": p.stem, "saved_at": data.get("saved_at"), "note": data.get("note") or "",
-                    "device": made.get("title"), "firmware": made.get("firmware"), "backend": made.get("backend"),
-                    "exact": bool(data.get("exact")), "size": p.stat().st_size, "tracks": tracks})
+    for sc in project.scenes:
+        tracks = []
+        for t in project.tracks:
+            if t.id in sc.slots and sc.slots[t.id] is None:
+                tracks.append(f"{t.track}: stops")
+            c = sc.slots.get(t.id)
+            if c is not None and t.has(c):
+                tracks.append(f"{t.track}: {t.find(c).name}")
+        out.append({"name": sc.name, "saved_at": None, "note": sc.note, "device": None, "firmware": None,
+                    "backend": None, "exact": False, "size": 0, "tracks": tracks})
     return out
 
 
 def delete(name: str) -> Path:
-    """A sequence of the current project (not its current one), or a file."""
-    from . import projects as PJ
-
+    """A file (an export, a sequence of before); a scene is deleted by the session (Session.delete_sequence)."""
+    if not is_file(name):
+        raise StateError(f"{name!r} is not a file: a scene is deleted with the project's own operations")
     path = path_for(name)
     if not path.exists():
-        raise StateError(f"no saved sequence {name!r}")
-    inside = path.parent == states_dir()
-    if inside and path.stem == PJ.current_sequence():
-        raise StateError(f"{path.stem!r} is the current sequence: open another one first")
+        raise StateError(f"no file {path}")
     path.unlink()
-    if inside:
-        PJ.forget_sequence(path.stem)
     return path
 
 

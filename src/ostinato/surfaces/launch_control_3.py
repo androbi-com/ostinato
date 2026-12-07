@@ -3,11 +3,11 @@
 DAW Mixer mode: upper row of encoders = pan of the bank's 8 tracks, lower row = level, the 8 buttons = mute (or solo,
 or the active track: one at a time, by the buttons' function chosen with the side buttons; Shift + a button: that track
 active). DAW Control mode: the first encoder = the active track's algorithm, the others its options (upper row 1-7, lower
-row 8-15), the buttons = actions (settings: control_buttons; with Shift held: shift_buttons), e.g. sequences 1-8. The screen names what the encoders do and shows each value as it
+row 8-15), the buttons = actions (settings: control_buttons; with Shift held: shift_buttons), e.g. scenes 1-8. The screen names what the encoders do and shows each value as it
 turns; an action's result comes up on it."""
 from __future__ import annotations
 
-from .base import Controller, View, parse_spec, relative, spec_of
+from .base import Controller, View, canonical, parse_spec, relative, spec_of
 
 HDR = [0xF0, 0x00, 0x20, 0x29, 0x02, 0x16]
 ROW1, ROW2 = range(13, 21), range(21, 29)  # absolute encoder CCs (ch 16); also the encoder lights' indices
@@ -137,8 +137,8 @@ class LaunchControl3(Controller):
         if self.shift:
             a = self.cfg.get("shift_buttons", {}).get(str(i + 1), "none")
             if a != "none":
-                return a
-        return self.cfg["control_buttons"].get(str(i + 1), "none")
+                return canonical(a)
+        return canonical(self.cfg["control_buttons"].get(str(i + 1), "none"))
 
     # ------------------------------------------------------------ to the controller
     def put(self, key, msg: list[int]) -> None:
@@ -199,11 +199,11 @@ class LaunchControl3(Controller):
             for i in range(8):
                 a = self.action(i)
                 c = ACTION_COLOUR.get(a, OFF)
-                if a.startswith("sequence "):  # (green: it plays; yellow: it starts at the switch; dim: there)
+                if a.startswith("scene "):  # (green: it plays; yellow: it starts at the switch; dim: there)
                     n = int(a.split()[1])
-                    name = view.sequences[n - 1] if n <= len(view.sequences) else None
+                    name = view.scenes[n - 1] if n <= len(view.scenes) else None
                     c = (OFF if name is None else YELLOW if name == view.cued else
-                         GREEN if name == view.sequence and not view.cued else DIM)
+                         GREEN if name == view.scene and not view.cued else DIM)
                 if a == "undo" and not view.undo:
                     c = DIM
                 if a in ("generate", "undo", "clear", "algorithm_prev", "algorithm_next", "save_default") \

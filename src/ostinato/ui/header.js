@@ -3,6 +3,7 @@ import { useRef } from "preact/hooks";
 import { useSignal } from "@preact/signals";
 import { html } from "./html.js";
 import { act, isVirtual, released, serverError, state } from "./store.js";
+import { MainMenu } from "./mainmenu.js";
 
 // the line next to the dot: which device, or what the server is doing
 function deviceText(st) {
@@ -26,6 +27,7 @@ export function Header() {
   const dot = serverError.value || !st ? "" : connected ? "on" : released(st) ? "wait" : "";
   return html`
     <div class="brand"><span class="mark" aria-hidden="true">𝄆</span> Ostinato</div>
+    <${MainMenu} />
     <div class="device"><span class="dot ${dot}"></span><span>${deviceText(st)}</span>
       ${st && st.link && st.link.link === "waits" && html`<span class="tag warn link-tag" title=${st.link.why || ""}
         onClick=${() => document.querySelector('.tabs button[data-tab="transfer"]').click()}>not linked</span>`}</div>
@@ -33,9 +35,12 @@ export function Header() {
       <!-- play / stop -->
       ${st && st.playing != null && html`
         <button class="ghost play ${st.playing ? "on" : ""}" aria-pressed=${!!st.playing}
-          title="Start / stop the device's playback"
+          title="Start / stop the playback: every track plays its chosen clip, from the first beat (Stop keeps them chosen)"
           onClick=${() => act("/api/ui/transport", { action: st.playing ? "stop" : "play" }, "Play / stop")}>
           ${st.playing ? "■ Stop" : "▶ Play"}</button>`}
+      ${!!(st && st.playing && st.project && st.project.tracks.length && st.project.tracks.every(t => t.stopped)) && html`
+        <span class="silent-note" title="Every track is stopped: start a clip or a scene (Session tab), or Stop">
+          all tracks stopped</span>`}
       <!-- the tempo -->
       ${st && st.tempo && html`<${Tempo} st=${st} editable=${!!st.tempo_range && connected} />`}
       <!-- release, or take back; the virtual device: switch to a real one that is plugged in, or close it -->

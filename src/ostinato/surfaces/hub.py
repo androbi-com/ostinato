@@ -316,12 +316,11 @@ class Hub:
         params, values = ([], [])
         if algo:
             params, values, _ = self.options(active, algo)
-        from .. import projects as PJ
-        from .base import SEQUENCES
+        from .base import SCENES
 
         cued = s.cued()
         return View(tracks, self.bank, active, algo, params, values, s.playing(), s.undo_depth(active) if active else 0,
-                    self.message, PJ.sequences()[:SEQUENCES], PJ.current_sequence(), cued["name"] if cued else None)
+                    self.message, s.project.scene_names()[:SCENES], s.project.scene, cued["name"] if cued else None)
 
     def _show(self) -> None:
         if not self.controllers or self.manager.session is None:
@@ -367,28 +366,28 @@ class Hub:
             s.set_track_muted(track, not s.track_muted(track))
         elif what == "solo":
             if s.track_soloed(track) is not None:
-                s.set_track_solo(track, not s.track_soloed(track))
+                s.set_track_solo(track, not s.track_soloed(track), exclusive=True)  # (one at a time, as on a DAW)
         elif what == "active":
             self.choices.set_active(None if self.choices.active == track else track)
             self.message = f"track {track} active" if self.choices.active == track else "no track active"
 
-    def start_sequence(self, n: int) -> None:
-        """The project's n-th sequence (1-based): while playing, from the switch on (the settings' sequence_switch:
+    def start_scene(self, n: int) -> None:
+        """The project's n-th scene (1-based): while playing, from the switch on (the settings' sequence_switch:
         the end of the pattern...), gapless on the virtual device."""
-        from .. import projects as PJ
-
-        names = PJ.sequences()
+        names = self.session.project.scene_names()
         if not 1 <= n <= len(names):
-            self.message = f"no sequence {n} (the project has {len(names)})"
+            self.message = f"no scene {n} (the project has {len(names)})"
             return
         name = names[n - 1]
         cued = self.session.cued()
-        if name == PJ.current_sequence() and not cued:
+        if name == self.session.project.scene and not cued:
             self.message = f"{name} plays already"
             return
         self.session.load_state(name, source="controller")
+        started = self.session.launch_playback("controller")
         cued = self.session.cued()
-        self.message = f"next: {name} in {cued['in_s']:.1f}s" if cued else f"sequence {name}"
+        self.message = (f"next: {name} in {cued['in_s']:.1f}s" if cued else f"scene {name}"
+                        + (" (playing)" if started == "the playback starts" else ""))
 
     def turn_algorithm(self, delta: int = 0, position: float | None = None) -> None:
         """The active track's algorithm: `delta` on in its list (creating ones first, then varying; no wrap), or
@@ -423,6 +422,9 @@ class Hub:
         self.message = f"{p.label}: {p.text(v)}"
 
     def act(self, name: str) -> None:
+        from .base import canonical
+
+        name = canonical(name)
         s = self.session
         track = self.choices.active
         if name in ("active_next", "active_prev"):
@@ -441,8 +443,8 @@ class Hub:
         if name == "play":
             self.message = "playing" if s.set_playing("toggle") else "stopped"
             return
-        if name.startswith("sequence "):
-            self.start_sequence(int(name.split()[1]))
+        if name.startswith("scene "):
+            self.start_scene(int(name.split()[1]))
             return
         if track is None:
             self.message = "no track active: press R on a track"

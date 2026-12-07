@@ -1,12 +1,12 @@
-"""The generic MCP tools: on Ostinato's sequence (ostinato.project), whatever the device; those on the device itself
+"""The generic MCP tools: on Ostinato's project (ostinato.project: tracks, their clips, scenes), whatever the device; those on the device itself
 are registered according to the active backend's capabilities (a tool is offered only when the device can do it),
 plus the backend's own extra tools. Device-independent: they work on ostinato.model through the session; nothing here
 knows a firmware.
 
-    Ostinato's sequence:   ostinato_show_track, ostinato_show_all_tracks, ostinato_show_staff, ostinato_export_musicxml,
+    the project:           ostinato_show_track, ostinato_show_all_tracks, ostinato_show_staff, ostinato_export_musicxml,
                            ostinato_track_data, ostinato_refresh, ostinato_changes, ostinato_set_signature,
                            ostinato_scales, ostinato_set_key, ostinato_mute_track, ostinato_set_level,
-                           ostinato_set_tempo, ostinato_set_groove, the saved sequences (ostinato_save_state ...),
+                           ostinato_set_tempo, ostinato_set_groove, the project, clips and scenes (ostinato_project ...),
                            ostinato_write_notes, ostinato_write_midi, ostinato_set_length, ostinato_clear_track,
                            ostinato_undo, ostinato_generators, ostinato_generate
     parameters:            ostinato_parameters
@@ -93,7 +93,7 @@ def register(mcp, session) -> list[str]:
         @tool(RO)
         async def ostinato_show_track(track: int, view: Literal["grid", "list", "roll"] = "grid",
                                  steps: int | None = None) -> str:
-            """Show a track's sequence as text. view: "grid" (compact: 16 steps a row; drums: a voice x step grid),
+            """Show a track's clip (the one it plays, or edits while stopped) as text. view: "grid" (compact: 16 steps a row; drums: a voice x step grid),
             "list" (one line per note / chord with every detail: length, muted, accent, slide, velocity, per-note
             level and ratchet, timing offset, and a device's own data about the step), "roll" (piano roll).
             steps: how many steps to show (default: the pattern's length)."""
@@ -103,7 +103,7 @@ def register(mcp, session) -> list[str]:
 
         @tool(RO)
         async def ostinato_show_all_tracks(view: Literal["grid", "list", "roll"] = "grid") -> str:
-            """Show the sequences of every track (see ostinato_show_track for the views)."""
+            """Show the clip of every track (the ones they play; see ostinato_show_track for the views)."""
             if (e := ready()):
                 return e
             return "\n\n".join([await _run(show, t.track, view) for t in session.tracks()])
@@ -170,7 +170,7 @@ def register(mcp, session) -> list[str]:
 
         @tool(RO)
         async def ostinato_track_data(track: int) -> dict:
-            """A track's sequence as structured data (for analysis or transformation): its kind, length and grid,
+            """A track's clip (the one it plays) as structured data (for analysis or transformation): its kind, length and grid,
             and per event its start and length (in beats and steps), notes (MIDI number, name spelled in the
             track's key, velocity, level, ratchet), accent, slide, muted, timing offset and a device's own data."""
             if (e := ready(track)):
@@ -262,8 +262,8 @@ def register(mcp, session) -> list[str]:
     if True:  # (Ostinato's sequence: whatever the device)
         @tool(RO)
         async def ostinato_scales(track: int | None = None, list_scales: bool = False) -> str:
-            """The key and scale of the tracks (the scale's notes spelled; whether a track follows the shared key or
-            has its own; a device's own settings such as quantise or chord mode), and which notes of the pattern fall
+            """The key and scale of the tracks (the scale's notes spelled; the project's key, or the own key of
+            the clip a track plays; a device's own settings such as quantise or chord mode), and which notes of the pattern fall
             outside the scale. track: one, or omit for all. list_scales: also every scale there is, with its notes
             (on a device with keys of its own: those it offers)."""
             if (e := ready(track)):
@@ -279,7 +279,7 @@ def register(mcp, session) -> list[str]:
                 if key is not None:
                     lines.append(f"  Key: {SC.key_name(key)}" + (f" ({key.note})" if key.note else "")
                                  + ("" if key.scale == "chromatic" else f": {SC.scale_notes(key)}")
-                                 + (" (the shared key)" if session.follows_shared(t) else " (its own)"))
+                                 + (" (its clip's own)" if session.own_key(t) else " (the project's)"))
                 if b.keys is not None:
                     lines += ["  " + x for x in b.keys.describe(t).splitlines()]
                 used = sorted({n.pitch for e in seq.sounding() for n in e.notes})
@@ -296,7 +296,7 @@ def register(mcp, session) -> list[str]:
                 return "\n".join(lines)
 
             tracks = [track] if track else [x.track for x in session.tracks()]
-            text = f"Shared key: {SC.key_name(session.shared_key())}\n\n" + \
+            text = f"The project's key: {SC.key_name(session.shared_key())}\n\n" + \
                 "\n\n".join([await _run(one, t) for t in tracks])
             if list_scales:
                 k0 = session.key(track) if track else session.shared_key()
@@ -317,8 +317,9 @@ def register(mcp, session) -> list[str]:
         async def ostinato_set_key(root: str | None = None, scale: str | None = None, track: int | None = None,
                                    shared: bool = False) -> str:
             """Set a key: the algorithms keep to it and staffs get its key signature; notes already there do not
-            change. Without track: the shared key, which every melodic track follows unless it has its own. With a
-            track: that track's own key, or shared=true to make it follow the shared key again.
+            change. Without track: the project's key, which every clip has unless it has its own. With a track: the
+            own key of the clip it plays (in force while it plays it), or shared=true for that clip to have the
+            project's key again.
             root: "C", "F#", "Bb"...; scale: "major", "natural minor", "dorian"... ("chromatic": no key); either one
             alone keeps the other. A device with keys of its own gets them too."""
             if (e := ready(track)):
@@ -686,16 +687,18 @@ def register(mcp, session) -> list[str]:
         @tool(WRITE)
         async def ostinato_transfer(action: Literal["status", "send", "take", "restore", "tracks"] = "status",
                                     name: str | None = None, tracks: list[int] | None = None) -> str:
-            """Ostinato's sequence and the device. Ostinato holds the sequence; the device plays it. While linked,
-            every change is written to the device at once; the link waits where the sequence does not fit the device
+            """Ostinato's project and the device. Ostinato holds the project; the device plays the clips its tracks
+            play. While linked, every change is written to the device at once; the link waits where a clip does not
+            fit the device
             (its limits: steps, step lengths, notes on a step), where the device is not ready, or where a device that
             can be read holds something else. action: "status" (the device, the link, and per track whether it
-            fits and how far the device rounds the timing), "send" (Ostinato's sequence onto the device: what it
-            held is replaced; linked), "take" (the device's sequence into Ostinato: what Ostinato held is replaced,
-            undo per track; linked; only a device that can be read), "restore" with name (a saved sequence's exact
-            copy of the device, back onto it byte for byte, then taken; the song must be stopped), "tracks" (a
+            fits and how far the device rounds the timing), "send" (what the tracks play onto the device: what it
+            held is replaced; linked), "take" (the device's patterns into the clips the tracks play: what they held
+            is replaced, undo per track; linked; only a device that can be read), "restore" with name (the exact
+            copy of the device, from a file: an export of the project (ostinato_save_scene with a file path and exact), back
+            onto it byte for byte, then taken; the song must be stopped), "tracks" (a
             device with tracks of its own, e.g. the FM-1 with three melodic tracks and one drum track: which tracks
-            of the sequence it plays; tracks: their numbers, at most as many of each kind as it has; none: the
+            of the project it plays; tracks: their numbers, at most as many of each kind as it has; none: the
             default, the first melodic tracks and the first drum track)."""
             from . import states as ST
 
@@ -706,7 +709,7 @@ def register(mcp, session) -> list[str]:
                     out = await _run(session.take_from_device)
                 elif action == "restore":
                     if not name:
-                        return "restore needs the name of a saved sequence with the device's exact copy"
+                        return "restore needs the file (an export of the project) with the device's exact copy"
                     out = "; ".join(await _run(session.restore_exact, name))
                 elif action == "tracks":
                     out = await _run(session.set_device_tracks, tracks)
@@ -725,7 +728,7 @@ def register(mcp, session) -> list[str]:
             if ch:
                 lines.append(f"The device has {ch['max']['melodic']} melodic and {ch['max']['drums']} drum track(s); "
                              "it plays " + (", ".join(f"track {o} (on its track {d})" for o, d in ch["map"].items())
-                                            or "none of the sequence's tracks")
+                                            or "none of the project's tracks")
                              + (" (the default)" if ch["default"] else " (chosen)") + "; action tracks chooses them")
             for t in r["tracks"]:
                 lim = t["limits"]
@@ -734,32 +737,34 @@ def register(mcp, session) -> list[str]:
                              + (f" (the device takes {lim['max_steps']} steps, {lim['max_notes']} notes a step)" if lim else "")
                              + (f"; timing rounded by up to {t['timing']}% of a step" if t["timing"] else ""))
             if r["backups"]:
-                lines.append("Saved sequences with this device's exact copy: " + ", ".join(r["backups"]))
+                lines.append("Files with this device's exact copy: " + ", ".join(r["backups"]))
             return "\n".join(lines)
 
-    # ------------------------------------------------------------------ saved sequences
+    # ------------------------------------------------------------------ the project: tracks, clips, scenes
     if True:  # (Ostinato's sequence: whatever the device)
         from . import states as ST
 
         @tool(RO)
         async def ostinato_project() -> str:
-            """The project in use and its sequences (one is the current sequence: Ostinato's sequence, which the
-            other tools play and edit), and the other projects. A project holds sequences; sequences will be put
-            together into a song (not yet). See ostinato_open_project, ostinato_new_project, ostinato_new_sequence,
-            ostinato_load_state (open a sequence of the project)."""
+            """The project in use: its tracks, each with clips of its own (patterns; one of them active: the one it
+            plays and the other tools edit), and its scenes (a row of the page's grid: at most one clip of each
+            track, started together; the current one: the one started last); and the other projects. See
+            ostinato_clips (a track's clips), ostinato_scene_clip (a scene's clip in a track), ostinato_start_scene,
+            ostinato_new_scene, ostinato_open_project, ostinato_new_project, ostinato_save_project_as."""
             from . import projects as PJ
 
             info = await _run(session.project_info)
-            lines = [f"Project {info['name']!r} ({PJ.project_dir(info['name'])}), current sequence: "
-                     f"{info['sequence']!r}", "Sequences: " + ", ".join(
+            lines = [f"Project {info['name']!r} ({PJ.project_dir(info['name'])}), current scene: "
+                     f"{info['sequence']!r}", "Scenes: " + ", ".join(
                          f"{n} (current)" if n == info["sequence"] else n for n in info["sequences"]),
+                     *[f"Track {t['track']}: " + ("stopped" if t["stopped"] else f"plays {t['active']!r}")
+                       + "; its clips: " + ", ".join(t["sequences"]) for t in info["tracks"]],
                      "Other projects: " + (", ".join(n for n in info["projects"] if n != info["name"]) or "none")]
             return "\n".join(lines)
 
         @tool(WRITE)
         async def ostinato_open_project(name: str) -> str:
-            """Use another project: its current sequence becomes Ostinato's sequence (the sequence left is kept in
-            its project first)."""
+            """Use another project: its tracks play what they played when it was left (the project left is kept)."""
             from . import projects as PJ
 
             try:
@@ -770,8 +775,8 @@ def register(mcp, session) -> list[str]:
 
         @tool(WRITE)
         async def ostinato_new_project(name: str | None = None) -> str:
-            """A new, empty project with one empty sequence; it becomes the project in use (the sequence left is
-            kept in its project first). name: default "Project <n>"."""
+            """A new, empty project (one melodic track, one scene); it becomes the project in use (the project left
+            is kept). name: default "Project <n>"."""
             from . import projects as PJ
 
             try:
@@ -781,18 +786,32 @@ def register(mcp, session) -> list[str]:
             return "\n".join(out)
 
         @tool(WRITE)
+        async def ostinato_save_project_as(name: str | None = None, scenes: list[str] | None = None) -> str:
+            """The project in use as a new project, which becomes the project in use (the one left is kept as it
+            is). scenes: only these scenes (by name; default all), with only the clips they start; tracks that none
+            of them plays go (e.g. to make several projects of one that holds several songs). name: default
+            "<project> copy <n>"."""
+            from . import projects as PJ
+
+            try:
+                out = await _run(session.save_project_as, name, scenes)
+            except (PJ.ProjectError, ST.StateError, ValueError) as ex:
+                return f"Not saved: {ex}"
+            return "\n".join(out)
+
+        @tool(WRITE)
         async def ostinato_add_track(kind: Literal["melodic", "drums"] = "melodic") -> str:
-            """Add an empty track at the end of Ostinato's sequence (a sequence has 1 to 256 tracks): melodic (a
+            """Add a track at the end of the project (a project has 1 to 256 tracks), with one empty clip: melodic (a
             piano to start with) or drums (the standard kit)."""
             try:
                 n = await _run(session.add_track, kind)
             except ValueError as ex:
                 return f"Not added: {ex}"
-            return f"Track {n} added ({kind}); the sequence has {len(session.project.tracks)} tracks."
+            return f"Track {n} added ({kind}); the project has {len(session.project.tracks)} tracks."
 
         @tool(WRITE)
         async def ostinato_remove_track(track: int) -> str:
-            """Remove a track from Ostinato's sequence: its pattern, sound, mix, key and groove go; the tracks after
+            """Remove a track from the project: its clips, sound, mix, key and groove go; the tracks after
             it move up one (track 5 becomes track 4...), with all that is theirs. Not the last track; not while the
             generative mode is armed. Undo does not bring it back."""
             try:
@@ -801,9 +820,52 @@ def register(mcp, session) -> list[str]:
                 return f"Not removed: {ex}"
 
         @tool(WRITE)
+        async def ostinato_clips(track: int,
+                                 action: Literal["list", "play", "stop", "new", "duplicate", "rename", "delete",
+                                                 "move"] = "list",
+                                 name: str | None = None, new: str | None = None, to: int | None = None) -> str:
+            """A track's clips (its patterns: a column of the page's grid, as in Ableton's session view, a clip in a
+            cell of its own, one per scene at most): a track has one or more, in the order of their rows, and plays
+            one of them, its active one, which the other tools (ostinato_write_notes,
+            ostinato_generate, ostinato_show_track...) edit and show; its sound, mix, key and groove stay whatever it
+            plays. action: "list"; "play" with name (it becomes the active one; while nothing plays, the playback
+            starts (the setting launch_starts_playback); while playing, from the switch on:
+            the end of the track's own pattern; the other tracks go on); "stop" (it plays none; the active one is
+            still the one edited; "play" starts it again); "new" (an empty one, as long as the active one; name
+            optional) or "duplicate" (a copy of the active one): it goes into a free cell of the track's column (the
+            current scene's, else the next free one, else a new scene) and becomes the active one; "rename" name to
+            new; "delete" name (not the only one; its cell is empty then: its scene stops the track; the active one:
+            the track stops); "move" name to row `to` (1-based: a scene), changing places with the clip there. A
+            scene starts the clips of its row together: ostinato_start_scene; a cell: ostinato_scene_clip."""
+            try:
+                if action == "play":
+                    out = await _run(session.play_sequence, track, name or "")
+                    out += [x for x in [await _run(session.launch_playback)] if x]
+                elif action == "stop":
+                    out = await _run(session.stop_track, track)
+                elif action in ("new", "duplicate"):
+                    out = await _run(session.new_track_sequence, track, name, action == "duplicate")
+                elif action == "rename":
+                    out = [await _run(session.rename_track_sequence, track, name or "", new or "")]
+                elif action == "delete":
+                    out = await _run(session.delete_track_sequence, track, name or "")
+                elif action == "move":
+                    out = [await _run(session.move_track_sequence, track, name or "", int(to or 0))]
+                else:
+                    out = []
+            except ValueError as ex:
+                return f"Not done: {ex}"
+            t = session.project.track(track)
+            lines = out + [f"Track {track} " + ("is stopped" if t.stopped else f"plays {t.clip.name!r}")
+                           + "; its clips: " + ", ".join(
+                               f"{c.name} ({len(c.seq.sounding())} notes, {c.seq.grid.steps if c.seq.grid else '?'} "
+                               f"steps{', ' + c.signature if c.signature else ''})" for c in t.clips)]
+            return "\n".join(lines)
+
+        @tool(WRITE)
         async def ostinato_move_track(track: int, to: int) -> str:
-            """Move a track to another place in Ostinato's sequence (e.g. the drums from 3 to 4): it becomes track
-            `to` with all that is its own (pattern, sound, mix, key, groove, undo); the tracks between move one place
+            """Move a track to another place in the project (e.g. the drums from 3 to 4): it becomes track
+            `to` with all that is its own (clips, sound, mix, key, groove, undo); the tracks between move one place
             to make room. Not while the generative mode is armed."""
             try:
                 return await _run(session.move_track, track, to)
@@ -811,22 +873,24 @@ def register(mcp, session) -> list[str]:
                 return f"Not moved: {ex}"
 
         @tool(WRITE)
-        async def ostinato_new_sequence(name: str | None = None) -> str:
-            """A new, empty sequence in the project in use (at the current tempo); it becomes Ostinato's sequence
-            (the one left is kept first). name: default "Sequence <n>"."""
+        async def ostinato_new_scene(name: str | None = None, empty: bool = False) -> str:
+            """A new scene of the project in use: a new, empty clip in every track (the tracks' sounds and mix stay),
+            started; or (empty) a scene that starts no clip yet (it stops every track; fill it with
+            ostinato_scene_clip), not started. name: default "Scene <n>"."""
             from . import projects as PJ
 
             try:
+                if empty:
+                    return await _run(session.new_empty_scene, name)
                 out = await _run(session.new_sequence, name)
             except (PJ.ProjectError, ST.StateError, ValueError) as ex:
                 return f"Not created: {ex}"
             return "\n".join(out)
 
         @tool(WRITE)
-        async def ostinato_move_sequence(name: str, to: int) -> str:
-            """Move a sequence of the project in use to another place in its order (to: 1-based; the sequence
-            buttons 1-8 of the page and of a MIDI controller start the first eight); the ones between move one
-            place."""
+        async def ostinato_move_scene(name: str, to: int) -> str:
+            """Move a scene of the project in use to another place in its order (to: 1-based: its row in the page's
+            grid; a MIDI controller's scene buttons 1-8 start the first eight); the ones between move one place."""
             from . import projects as PJ
 
             try:
@@ -834,15 +898,41 @@ def register(mcp, session) -> list[str]:
             except (PJ.ProjectError, ValueError) as ex:
                 return f"Not moved: {ex}"
 
+        @tool(WRITE)
+        async def ostinato_rename_scene(name: str, new: str) -> str:
+            """Rename a scene of the project in use (a row of the page's grid)."""
+            try:
+                return await _run(session.rename_sequence, name, new)
+            except (ST.StateError, ValueError) as ex:
+                return f"Not renamed: {ex}"
+
+        @tool(WRITE)
+        async def ostinato_scene_clip(scene: str, track: int,
+                                      action: Literal["new", "clear", "paste", "delete"],
+                                      clip: str | None = None, from_track: int | None = None) -> str:
+            """A cell of the page's grid (row: scene `scene`; column: a track): it holds one of the track's clips,
+            or is empty (the scene stops the track); a clip is in one cell only. action: "new" (a new empty clip, in
+            an empty cell; clip: its name, optional); "clear" (the cell's clip loses its notes; the length stays);
+            "paste" clip of from_track (a copy of it: into the cell's clip, or a new one in an empty cell; a drum
+            track's only into a drum track); "delete" (the cell's clip goes; not a track's only one). Undo
+            (ostinato_undo) is each clip's own."""
+            try:
+                if action == "paste" and not from_track:
+                    from_track = track
+                out = await _run(session.cell, scene, track, action, clip, from_track, clip)
+            except (ST.StateError, ValueError) as ex:
+                return f"Not done: {ex}"
+            return "\n".join(out)
+
         @tool(FILE)
-        async def ostinato_save_state(name: str | None = None, note: str | None = None, exact: bool = False,
+        async def ostinato_save_scene(name: str | None = None, note: str | None = None, exact: bool = False,
                                       overwrite: bool = False) -> str:
-            """Keep Ostinato's sequence in the project in use: every track's notes, sound, mix and time signature,
-            the tempo, the keys and the grooves. It does not depend on the device: any device plays it, as far as it
-            fits. name: none: the current sequence; another name: saved as a new sequence of the project, which
-            becomes the current one ("save as"); or a file path (.json): a copy anywhere. note: a description.
-            exact: also keep the device's own copy of its project, byte for byte (where the device can give one).
-            overwrite: replace a sequence of that name (the current one is always replaced)."""
+            """The project is kept as it changes. This keeps what the tracks play now as a scene of it (a row of
+            copies of the clips they play, which they play and the tools edit from now on: a clip is in one row
+            only). name: none: nothing to do if they play the current scene's clips, else a new scene under it;
+            another name: a new scene of that name (overwrite: replace that scene's clips); or a file path (.json): an
+            export of the whole project, anywhere (exact: with the device's own copy of its project, byte for byte,
+            where the device can give one). note: a description. overwrite: replace a scene or file of that name."""
             if not name:
                 overwrite = True
             try:
@@ -852,56 +942,58 @@ def register(mcp, session) -> list[str]:
             return "Saved.\n" + s.summary() + "".join(f"\nnote: {w}" for w in warnings)
 
         @tool(RO)
-        async def ostinato_list_states() -> str:
-            """The sequences of the project in use, in its order: name, when kept, what device made it, note, the
-            tracks' sounds; which one is current."""
+        async def ostinato_list_scenes() -> str:
+            """The scenes of the project in use, in their order (the page grid's rows): name, note, the clip of each
+            track it starts (or a stop); which one is current."""
             from . import projects as PJ
 
-            xs = await _run(ST.list_states)
-            cur = await _run(PJ.current_sequence)
+            xs = await _run(ST.list_states, session.project)
+            cur = session.project.scene
+            name = session.project.name or PJ.current()
             if not xs:
-                return f"No sequences yet in the project {PJ.current()!r} ({ST.states_dir()})."
-            lines = [f"Sequences of the project {PJ.current()!r} ({ST.states_dir()}), current: {cur!r}:"]
+                return f"No scenes yet in the project {name!r}."
+            lines = [f"Scenes of the project {name!r} ({ST.states_dir()}), current: {cur!r}:"]
             for x in xs:
-                lines.append(f"- {x['name']}  ({x['saved_at']}, made with {x['device']} {x['firmware'] or ''}"
-                             + (", with the device's exact copy" if x["exact"] else "") + ")"
-                             + (f": {x['note']}" if x["note"] else "") + "\n    " + "; ".join(x["tracks"]))
+                lines.append(f"- {x['name']}" + (f": {x['note']}" if x["note"] else "") + "\n    tracks "
+                             + "; ".join(x["tracks"]))
             loaded = session.loaded
-            return "\n".join(lines) + (f"\n\nLast loaded: {loaded.name!r}" if loaded else "")
+            return "\n".join(lines) + (f"\n\nLast started: {loaded.name!r}" if loaded else "")
 
         @tool(WRITE)
-        async def ostinato_load_state(name: str) -> str:
-            """Open a sequence of the project in use (a name from ostinato_list_states; a file path: copied into the
-            project first): its notes, sounds, mix, tempo, time signatures, keys and grooves become Ostinato's
-            sequence. The sequence left is kept in the project first; opening the current one again goes back to
-            it as last kept (ostinato_undo reverts a track's notes). It is then played on the device as far as it
-            fits: where it does not (e.g. more steps than the device has), the device keeps what it had and the link
-            waits."""
+        async def ostinato_start_scene(name: str) -> str:
+            """Start a scene of the project in use (a name from ostinato_list_scenes): its tracks play its clips,
+            which the other tools then edit (a track whose cell is empty stops); while nothing
+            plays, the playback starts (the setting launch_starts_playback); the tracks' sounds and mix, the tempo, keys and
+            grooves stay. A file path (an export, or a sequence file of before): what it plays is taken into the
+            project as a new scene first. While playing, it starts at the switch (Settings: sequence_switch). It is
+            played on the device as far as it fits: where it does not (e.g. more steps than the device has), the
+            device keeps what it had and the link waits."""
             try:
                 out = await _run(session.load_state, name)
+                out += [x for x in [await _run(session.launch_playback)] if x]
             except (ST.StateError, ValueError) as ex:
-                return f"Not loaded: {ex}"
-            return "Loaded.\n" + "\n".join(f"  {x}" for x in out) + "\n\n" + session.loaded.summary()
+                return f"Not started: {ex}"
+            return "Started.\n" + "\n".join(f"  {x}" for x in out) + "\n\n" + session.loaded.summary()
 
         @tool(RO)
-        async def ostinato_show_state(name: str | None = None, track: int | None = None,
+        async def ostinato_show_scene(name: str | None = None, track: int | None = None,
                                       view: Literal["grid", "list", "roll"] = "grid") -> str:
-            """Show the notes of a saved sequence (name; default the one last loaded), one track or all (views as
-            ostinato_show_track), and how it differs from Ostinato's sequence now. Nothing is loaded."""
+            """Show the notes of a scene's clips (name, default the one started last) or of a file, one track or all
+            (views as ostinato_show_track), and how it differs from what plays now. Nothing is started."""
             try:
-                s = await _run(ST.read, name) if name else session.loaded
+                s = await _run(ST.read, name, session.project) if name else session.loaded
             except ST.StateError as ex:
                 return f"Not read: {ex}"
             if s is None:
-                return "No sequence is loaded: give its name."
+                return "No scene is started: give its name."
             ts = [track] if track else sorted(s.sequences)
-            out = [s.summary(), "Compared with Ostinato's sequence now:\n" + "\n".join(
+            out = [s.summary(), "Compared with what plays now:\n" + "\n".join(
                 "  " + x for x in await _run(session.compare_state, name))]
             keys = s.keys or {}
             for t in ts:
                 seq = s.sequences.get(t)
                 if seq is None:
-                    out.append(f"Track {t}: not in the sequence {s.name!r}")
+                    out.append(f"Track {t}: no clip in {s.name!r}")
                     continue
                 kt = (keys.get("tracks") or {}).get(str(t)) or keys.get("shared")
                 key = None
@@ -915,11 +1007,15 @@ def register(mcp, session) -> list[str]:
             return "\n\n".join(out)
 
         @tool(FILE)
-        async def ostinato_delete_state(name: str) -> str:
-            """Delete a sequence of the project in use (not the current one), or a file."""
+        async def ostinato_delete_scene(name: str) -> str:
+            """Delete a scene of the project in use (a row of the grid), with its clips (a track's only clip stays,
+            moved to another row; a track playing one of them stops; the current scene: the next one is started
+            first); or a file."""
             try:
+                if not ST.is_file(name):
+                    return "\n".join(await _run(session.delete_sequence, name))
                 p = await _run(ST.delete, name)
-            except ST.StateError as ex:
+            except (ST.StateError, ValueError) as ex:
                 return f"Not deleted: {ex}"
             return f"Deleted {p}."
 
@@ -1181,14 +1277,11 @@ def register(mcp, session) -> list[str]:
 
 def status_lines(session) -> str:
     """Generic additions to ostinato_status: the keys, what the session runs (generative mode)."""
-    from . import keys as KY
-
     text = ""
     try:
         melodic = session._melodic()
         if melodic:
-            own = [f"track {t} {KY.text(session.keys.of(t))}" for t in melodic if not session.follows_shared(t)]
-            text = f"\nKey: {KY.text(session.keys.shared)}" + (f" (own keys: {', '.join(own)})" if own else "")
+            text = f"\nKey: {session.set_key_text()}"
     except Exception as e:  # (not read yet)
         log.debug("keys: %s", e)
     eng = session.engine

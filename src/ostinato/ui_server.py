@@ -220,6 +220,19 @@ def register(mcp, manager) -> None:
             raise ValueError(f"track must be 1..{n}")
         return t
 
+    def clip_of(v) -> int | None:
+        # the clip (its id) a track route works on, from the grid; None: the one the track has active
+        if v is None or v == "":
+            return None
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"not a clip id: {v!r}")
+
+    def on_clip(s, t, clip, fn, *args, **kw):
+        with s.on_clip(t, clip):
+            return fn(*args, **kw)
+
     # ---- the page
     @mcp.custom_route("/", methods=["GET"])
     async def page(request: Request):
@@ -265,9 +278,10 @@ def register(mcp, manager) -> None:
                         tracks.append({"track": t.track, "name": t.name, "kind": t.kind, "instrument": t.instrument,
                                        "sound_fixed": fixed(t.track) if fixed else None,
                                        "key": SC.key_name(k) if k and k.scale != "chromatic" else None,
-                                       "key_own": None if t.kind == "drums" or s.follows_shared(t.track)
-                                       else {"root": k.root % 12, "scale": k.scale},
                                        "undo": s.undo_depth(t.track),
+                                       "sequences": [c.name for c in s.project.track(t.track).clips],
+                                       "active": s.project.track(t.track).clip.name,
+                                       "stopped": s.project.track(t.track).stopped,
                                        "muted": s.track_muted(t.track) if s.backend.mixer else None,
                                        "solo": s.track_soloed(t.track) if s.backend.mixer else None,
                                        "level": _mix_json(s.track_level(t.track)) if s.backend.mixer else None,
@@ -292,11 +306,12 @@ def register(mcp, manager) -> None:
                                   "grid": {"steps": grid.steps, "step": float(grid.step), "name": grid.name}
                                   if grid else None,
                                   "use": use.to_dict(), "playing": s.groove_tracks(),
-                                  "fits_all": bool(g) and g.fits_all(list(grids.values())),
+                                  "fits_all": bool(g) and g.fits_all(list(s.playing_grids().values())),
                                   "lengths": [{"track": t, "steps": gr.steps if gr else None,
                                                "step": float(gr.step) if gr else None, "name": gr.name if gr else None,
                                                "beats": float(gr.steps * gr.step) if gr else None,
-                                               "fits": bool(g) and g.fits(gr), "timing": timing.get(t, [])}
+                                               "fits": bool(g) and g.fits(gr), "timing": timing.get(t, []),
+                                               "stopped": s.project.track(t).stopped}
                                               for t, gr in grids.items()]}
                         from .music import grooves as GR
 
@@ -357,7 +372,8 @@ def register(mcp, manager) -> None:
         if err:
             return err
         try:
-            return JSONResponse(await run(_seq_json, s, track_arg(request, s)))
+            t = track_arg(request, s)
+            return JSONResponse(await run(on_clip, s, t, clip_of(request.query_params.get("clip")), _seq_json, s, t))
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
@@ -377,7 +393,8 @@ def register(mcp, manager) -> None:
                                           s.key(t) if seq.kind != "drums" else None, names, inst)], s.tempo())
             return N.render_svg_one(N.to_musicxml(sc), sc.ostinato_bars, 1100, 40)  # (the whole sequence, wrapped)
         try:
-            svg = await run(make, track_arg(request, s))
+            t = track_arg(request, s)
+            svg = await run(on_clip, s, t, clip_of(request.query_params.get("clip")), make, t)
         except Exception as e:
             return Response(f"could not draw the staff: {e!r}", status_code=500)
         return Response(svg, media_type="image/svg+xml")
@@ -417,8 +434,11 @@ def register(mcp, manager) -> None:
             steps = d.get("steps")
             if d.get("algorithm"):
                 hub_of(manager).keep(t, d["algorithm"], d.get("options"))
-            r = await run(lambda: s.engine.run_once(t, d.get("algorithm") or "melodic_swapper", d.get("options") or None,
-                                                    steps=None if steps is None else int(steps)))
+            clip = clip_of(d.get("clip"))
+            if clip is not None and t in s.engine.armed:
+                raise ValueError(f"generative mode is armed on track {t}: disarm it first")
+            r = await run(lambda: on_clip(s, t, clip, s.engine.run_once, t, d.get("algorithm") or "melodic_swapper",
+                                          d.get("options") or None, steps=None if steps is None else int(steps)))
             return JSONResponse({"text": f"{r['algorithm']}: " + "; ".join(r["changes"]), "scale": r["scale"]})
         except (KeyError, ValueError, TypeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
@@ -480,8 +500,8 @@ def register(mcp, manager) -> None:
         d = await body(request)
         try:
             t = track_arg(request, s)
-            return JSONResponse(await run(s.engine.preview, t, d.get("algorithm") or "melodic_swapper",
-                                          d.get("options") or None))
+            return JSONResponse(await run(on_clip, s, t, clip_of(d.get("clip")), s.engine.preview, t,
+                                          d.get("algorithm") or "melodic_swapper", d.get("options") or None))
         except (KeyError, ValueError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
@@ -508,7 +528,7 @@ def register(mcp, manager) -> None:
         try:
             needs(s, "mixer")
             t = track_arg(request, s)
-            on = await run(s.set_track_solo, t, bool(d.get("solo", True)))
+            on = await run(s.set_track_solo, t, bool(d.get("solo", True)), bool(d.get("exclusive", False)))
             return JSONResponse({"solo": on, "text": f"track {t} {'soloed' if on else 'not soloed'}"})
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
@@ -701,7 +721,9 @@ def register(mcp, manager) -> None:
             return err
         try:
             needs(s, "writer")
-            label = await run(s.undo, track_arg(request, s))
+            d = await body(request)
+            t = track_arg(request, s)
+            label = await run(on_clip, s, t, clip_of(d.get("clip")), s.undo, t)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse({"text": f"undid {label}" if label else "nothing to undo"})
@@ -721,8 +743,8 @@ def register(mcp, manager) -> None:
 
     @mcp.custom_route("/api/ui/key", methods=["POST"])
     async def key(request: Request):
-        """{"root": "D", "scale": "dorian"}: the shared key; with "track": n, that track's own key, or
-        "shared": true for it to follow the shared key again."""
+        """{"root": "D", "scale": "dorian"}: the project's key; with "track": n, the key of the clip it plays (its
+        own), or "shared": true for that clip to have the project's key again."""
         s, err = session_or_error()
         if err:
             return err
@@ -745,10 +767,16 @@ def register(mcp, manager) -> None:
         d = await body(request)
         try:
             t = track_arg(request, s)
-            _, now = await run(s.set_signature, t, str(d.get("signature") or ""))
+            clip = clip_of(d.get("clip"))
+
+            def go():
+                with s.on_clip(t, clip):
+                    _, now = s.set_signature(t, str(d.get("signature") or ""))
+                    return s.signature_setting(t), now
+            setting, now = await run(go)
         except (ValueError, OSError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        return JSONResponse({"signature": s.signature_setting(t), "meter": str(now), "text": f"track {t}: {now}"})
+        return JSONResponse({"signature": setting, "meter": str(now), "text": f"track {t}: {now}"})
 
     @mcp.custom_route("/api/ui/track/{track}/length", methods=["POST"])
     async def length(request: Request):
@@ -760,12 +788,35 @@ def register(mcp, manager) -> None:
         try:
             needs(s, "writer")
             t = track_arg(request, s)
-            _, removed = await run(s.set_length, t, d.get("steps"), d.get("div") or None)
-            g = (await run(s.read, t)).grid
+            clip = clip_of(d.get("clip"))
+
+            def go():
+                with s.on_clip(t, clip):
+                    _, removed = s.set_length(t, d.get("steps"), d.get("div") or None)
+                    return removed, s.read(t).grid
+            removed, g = await run(go)
         except (ValueError, RuntimeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse({"text": f"track {t}: {g.steps} steps of {g.name}"
                              + (f" ({removed} note(s) past the end removed: Undo brings them back)" if removed else "")})
+
+    @mcp.custom_route("/api/ui/track/{track}/clip_key", methods=["POST"])
+    async def clip_key(request: Request):
+        """{"clip": id, "root": "D", "scale": "dorian"}: the clip's own key (one of them alone keeps the other);
+        {"clip": id, "own": false}: it has the project's key again."""
+        s, err = session_or_error()
+        if err:
+            return err
+        d = await body(request)
+        try:
+            t = track_arg(request, s)
+            clip = clip_of(d.get("clip"))
+            if clip is None:
+                raise ValueError("clip?")
+            what, notes = await run(s.set_clip_key, t, clip, d.get("root"), d.get("scale"), d.get("own", True) is not False)
+        except (ValueError, TypeError, OSError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"text": what + "".join(f" ({n})" for n in notes)})
 
     @mcp.custom_route("/api/ui/track/{track}/clear", methods=["POST"])
     async def clear(request: Request):
@@ -775,7 +826,11 @@ def register(mcp, manager) -> None:
         d = await body(request)
         try:
             needs(s, "writer")
-            rep, removed, what = await run(s.clear, track_arg(request, s), bool(d.get("keep_length", True)),
+            t = track_arg(request, s)
+            clip = clip_of(d.get("clip"))
+            if clip is not None and t in s.engine.armed:
+                raise ValueError(f"generative mode is armed on track {t}: disarm it first")
+            rep, removed, what = await run(on_clip, s, t, clip, s.clear, t, bool(d.get("keep_length", True)),
                                            d.get("note_only") or None)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
@@ -821,7 +876,7 @@ def register(mcp, manager) -> None:
         from . import states as ST
 
         s = manager.session
-        xs = await run(ST.list_states)
+        xs = await run(ST.list_states, s.project if s is not None else None)
         return JSONResponse({"dir": str(ST.states_dir()), "states": xs,
                              "project": await run(s.project_info) if s is not None else None,
                              "loaded": await run(loaded_json, s) if s is not None else None,
@@ -829,8 +884,9 @@ def register(mcp, manager) -> None:
 
     @mcp.custom_route("/api/ui/states/{op}", methods=["POST"])
     async def states_op(request: Request):
-        """save {name, note, exact, overwrite}, load {name} (it becomes Ostinato's sequence), show {name} (what it
-        holds, against Ostinato's sequence now), delete {name}."""
+        """save {name, note, exact, overwrite} (a scene; a file path: an export of the project), load {name} (a scene
+        is started; a file is taken in as a scene first), show {name} (what it holds, against what plays now),
+        delete {name} (a scene, or a file)."""
         from . import states as ST
 
         s, err = session_or_error()
@@ -849,10 +905,13 @@ def register(mcp, manager) -> None:
                 return JSONResponse({"text": f"loaded {name!r}: " + "; ".join(out[1:] or out), "lines": out,
                                      "loaded": await run(loaded_json, s)})
             if op == "show":
-                x = await run(ST.read, name)
+                x = await run(ST.read, name, s.project)
                 return JSONResponse({"name": x.name, "summary": x.summary(),
                                      "compare": await run(s.compare_state, name)})
             if op == "delete":
+                if not ST.is_file(name):
+                    out = await run(s.delete_sequence, name, "ui")
+                    return JSONResponse({"text": out[0], "lines": out})
                 p = await run(ST.delete, name)
                 return JSONResponse({"text": f"deleted {p.name}"})
         except (ST.StateError, ValueError, OSError) as e:
@@ -861,13 +920,19 @@ def register(mcp, manager) -> None:
 
     @mcp.custom_route("/api/ui/project/{op}", methods=["POST"])
     async def project_op(request: Request):
-        """open_sequence {name} (it becomes Ostinato's sequence; the one left is kept), new_sequence {name?},
-        save {exact?} (the current sequence, kept now; exact: with the device's own copy), revert {} (the current
-        sequence as last kept), rename {name, new}, duplicate {new} (the current one saved as a new sequence, which
-        becomes the current one), delete_sequence {name}, move_sequence {name, to} (to place `to`, 1-based), new {name?} (an empty project with one empty sequence),
-        open {name} (another project), adopt_folder {} (create the projects folder and move the projects there),
+        """open_sequence {name, launch?} (a scene is started; launch: the playback too, while nothing plays), new_sequence {name?} (a scene of empty sequences, started),
+        save {} (what the tracks play becomes the current scene), rename {name, new}, duplicate {new} (what the
+        tracks play, as copies, saved as a new scene, which becomes the current one), delete_sequence {name},
+        move_sequence {name, to} (to place `to`, 1-based), new {name?} (an empty project),
+        open {name} (another project), save_as {name?, scenes?} (the project, or only some of its scenes, as a new
+        project, which is then in use), adopt_folder {} (create the projects folder and move the projects there),
         add_track {kind: melodic / drums}, remove_track {track} (the ones after it move up one),
-        move_track {track, to} (it becomes track `to`; the ones between move one place)."""
+        track_sequence {track, action: play {name, launch?} / stop / new {name?} / duplicate {name?} / rename {name, new} /
+        delete {name} / move {name, to}} (a track's own sequences),
+        move_track {track, to} (it becomes track `to`; the ones between move one place),
+        cell {scene | new_row: true, track, action: new {name?} / clear / paste {src_track, src} / delete} (the grid:
+        what a scene starts in a track), empty_sequence {name?} (a scene that starts nothing yet, not started),
+        duplicate_scene {name} (copies of its clips in the next free row, not started)."""
         from . import projects as PJ
         from . import states as ST
 
@@ -880,28 +945,21 @@ def register(mcp, manager) -> None:
         try:
             if op == "open_sequence":
                 out = await run(s.load_state, name or "")
-                return JSONResponse({"text": f"sequence {name!r}", "lines": out})
+                if d.get("launch"):  # (the grid's ▶: while nothing plays, the playback starts)
+                    out += [x for x in [await run(s.launch_playback, "ui")] if x]
+                return JSONResponse({"text": f"scene {name!r}", "lines": out})
             if op == "new_sequence":
                 out = await run(s.new_sequence, name)
                 return JSONResponse({"text": out[0], "lines": out})
             if op == "save":
-                if d.get("exact"):
-                    x, w = await run(s.save_state, None, None, True, True)
-                    return JSONResponse({"text": f"{x.name!r} saved" + (" with the device's exact copy"
-                                                                        if x.exact is not None else "")
-                                         + (f" ({'; '.join(w)})" if w else "")})
-                cur = await run(s.keep_current)
-                return JSONResponse({"text": f"{cur!r} saved" if cur else "no current sequence"})
-            if op == "revert":
-                cur = PJ.current_sequence()
-                out = await run(s.load_state, cur or "")
-                return JSONResponse({"text": f"{cur!r} as last saved", "lines": out})
+                x, w = await run(s.save_state, None, None, bool(d.get("exact")), True)
+                return JSONResponse({"text": f"{x.name!r} saved"})
             if op == "rename":
                 return JSONResponse({"text": await run(s.rename_sequence, name or "", str(d.get("new") or ""))})
-            if op == "duplicate":
-                new = PJ.check_name(str(d.get("new") or ""), "sequence")
-                if (ST.states_dir() / f"{new}.json").exists():
-                    raise ST.StateError(f"a sequence {new!r} exists")
+            if op == "duplicate":  # (no name: what plays, as a new scene, if it is not the current one's)
+                new = PJ.check_name(str(d.get("new")), "scene") if d.get("new") else None
+                if new and s.project.has_scene(new):
+                    raise ST.StateError(f"a scene {new!r} exists")
                 x, _ = await run(s.save_state, new, None, False, False)
                 return JSONResponse({"text": f"saved as {x.name!r}"})
             if op == "move_sequence":
@@ -911,6 +969,34 @@ def register(mcp, manager) -> None:
                 return JSONResponse({"text": out[0], "lines": out})
             if op == "adopt_folder":
                 return JSONResponse({"text": await run(s.adopt_folder)})
+            if op == "track_sequence":
+                n, action = int(d.get("track") or 0), str(d.get("action") or "")
+                seq_name = str(d.get("name") or "")
+                if action == "play":
+                    out = await run(s.play_sequence, n, seq_name, "ui")
+                    if d.get("launch"):  # (a grid cell: while nothing plays, the playback starts)
+                        out += [x for x in [await run(s.launch_playback, "ui")] if x]
+                elif action == "stop":
+                    out = await run(s.stop_track, n, "ui")
+                elif action in ("new", "duplicate"):
+                    out = await run(s.new_track_sequence, n, seq_name or None, action == "duplicate", "ui")
+                elif action == "rename":
+                    out = [await run(s.rename_track_sequence, n, seq_name, str(d.get("new") or ""), "ui")]
+                elif action == "delete":
+                    out = await run(s.delete_track_sequence, n, seq_name, "ui")
+                elif action == "move":
+                    out = [await run(s.move_track_sequence, n, seq_name, int(d.get("to") or 0), "ui")]
+                else:
+                    return JSONResponse({"error": f"no such action: {action!r}"}, status_code=400)
+                return JSONResponse({"text": out[0], "lines": out})
+            if op == "cell":
+                out = await run(s.cell, None if d.get("new_row") else str(d.get("scene") or ""), int(d.get("track") or 0),
+                                str(d.get("action") or ""), name, d.get("src_track"), d.get("src"), "ui")
+                return JSONResponse({"text": out[0], "lines": out})
+            if op == "duplicate_scene":
+                return JSONResponse({"text": await run(s.duplicate_scene, name or "", "ui")})
+            if op == "empty_sequence":
+                return JSONResponse({"text": await run(s.new_empty_scene, name, "ui")})
             if op == "add_track":
                 kind = "drums" if d.get("kind") == "drums" else "melodic"
                 n = await run(s.add_track, kind, "ui")
@@ -931,6 +1017,10 @@ def register(mcp, manager) -> None:
             if op == "new":
                 out = await run(s.new_project, name)
                 return JSONResponse({"text": out[0], "lines": out})
+            if op == "save_as":
+                sc = d.get("scenes")
+                out = await run(s.save_project_as, name, [str(x) for x in sc] if isinstance(sc, list) else None, "ui")
+                return JSONResponse({"text": out[0], "lines": out})
             if op == "open":
                 out = await run(s.open_project, name or "")
                 return JSONResponse({"text": out[0], "lines": out})
@@ -949,7 +1039,7 @@ def register(mcp, manager) -> None:
     @mcp.custom_route("/api/ui/transfer/{op}", methods=["POST"])
     async def transfer_op(request: Request):
         """send (Ostinato's sequence onto the device, linked), take (the device's into Ostinato, linked), restore
-        {name} (a saved sequence's exact copy of the device back onto it, then taken), tracks {tracks: [n...] or
+        {name} (the exact copy of the device kept in a file, an export, back onto it, then taken), tracks {tracks: [n...] or
         null} (the tracks a device with tracks of its own plays; null: the default)."""
         from . import states as ST
 

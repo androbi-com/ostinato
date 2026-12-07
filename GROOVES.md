@@ -195,6 +195,12 @@ Ostinato plays this per track, in two ways:
   `swing`... change). The
   [son and salsa](#son-and-salsa-each-instrument-its-own-timing) example below uses it with measured figures.
 
+A groove goes onto what plays: only the tracks that play a clip count (a track stopped by an empty cell of the grid
+plays nothing, and the Groove tab says "no clip playing"; it keeps its place in the groove for when it plays again).
+When a track starts a clip the groove does not fit (another step length, or a length that is not a multiple of the
+groove's), that track plays straight, its row says **doesn't fit**, and *One groove for all* is no longer on all
+tracks: the ones that fit keep it.
+
 Câmara et al.'s laid-back and pushed offsets are not a preset: their exact numbers are in tables this review could
 not read.
 

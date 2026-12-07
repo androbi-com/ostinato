@@ -11,6 +11,7 @@ so the `user_*` methods can play the part of someone editing on the device (and 
 from __future__ import annotations
 
 import json
+import queue
 import threading
 from pathlib import Path
 from typing import Callable
@@ -59,6 +60,9 @@ class SimFM1:
         self._note_cb: Callable[[int, int, int], None] | None = None
         self._lock = threading.Lock()
         self.closed = False
+        # latency 0: the replies at once, but from a thread of their own (as a device's come in on the MIDI input
+        # thread, never inside the caller's send); started with the first one
+        self._outbox: queue.SimpleQueue | None = None
 
     # ---------------------------------------------------------- Transport
     def set_receiver(self, cb):
@@ -71,6 +75,8 @@ class SimFM1:
         self.closed = True
         self._cb = None
         self._note_cb = None
+        if self._outbox is not None:
+            self._outbox.put(None)  # (the delivery thread ends)
 
     def send(self, data: list[int]) -> None:
         if self.closed:
@@ -99,7 +105,22 @@ class SimFM1:
         if self.latency:
             threading.Timer(self.latency, go).start()
         else:
-            go()
+            self._later(go)
+
+    def _later(self, fn: Callable[[], None]) -> None:
+        """fn on the delivery thread, in order, as soon as it can."""
+        if self._outbox is None:
+            self._outbox = queue.SimpleQueue()
+            box = self._outbox
+
+            def run():
+                while (f := box.get()) is not None:
+                    try:
+                        f()
+                    except Exception:  # (as a MIDI input thread: the receiver's errors are its own)
+                        pass
+            threading.Thread(target=run, name="sim-fm1-replies", daemon=True).start()
+        self._outbox.put(fn)
 
     def _push(self, cmd: int, args: list[int]) -> bool:
         import time
@@ -381,7 +402,10 @@ class SimFM1:
         ch = [0, 1, 2, 9][self.sel]
         cb = self._note_cb
         if cb:
-            threading.Timer(self.latency or 0.0, lambda: cb(ch, note, velocity)).start()
+            if self.latency:
+                threading.Timer(self.latency, lambda: cb(ch, note, velocity)).start()
+            else:
+                self._later(lambda: cb(ch, note, velocity))
 
     def user_select_track(self, t: int) -> None:
         with self._lock:

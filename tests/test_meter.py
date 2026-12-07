@@ -293,18 +293,20 @@ def test_clear_to_one_bar_of_the_signature(mem):
 
 
 def test_sequences_keep_the_signature(mem, cfgdir):
-    """A saved sequence has the tracks' time signatures; loading it sets them (auto where it says auto)."""
+    """A track's sequence has its time signature; a scene that starts it sets it (auto where it says auto)."""
     s = mem
     s.set_length(1, 24)
     s.set_signature(1, "6/8")
     s.save_state("six")
-    s.set_signature(1, "auto")
+    s.new_sequence("other")  # (new, empty sequences: auto)
+    assert s.signature_setting(1) == "auto"
     s.set_signature(2, "5/4")
-    assert ST.read("six").signatures == {1: "6/8"}  # (the others: auto)
-    assert any("time signature auto -> 6/8" in x for x in s.compare_state("six"))
-    s.load_state("six", backup=False)
+    assert ST.read("six", s.project).signatures == {1: "6/8"}  # (the others: auto)
+    s.load_state("six")
     assert s.signature_setting(1) == "6/8" and s.signature_setting(2) == "auto"
     assert str(s.read(1).meter) == "6/8"
+    s.load_state("other")
+    assert s.signature_setting(1) == "auto" and s.signature_setting(2) == "5/4"
 
 
 def test_tools(mem, tmp_path):

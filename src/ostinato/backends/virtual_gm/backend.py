@@ -336,10 +336,11 @@ class _Device:
             self._seqs.pop(track, None)
 
     @contextmanager
-    def held(self, at: str, bar: float):
+    def held(self, at: str, bar: float, tracks: list[int] | None = None):
         """While playing: what is written inside (patterns, sounds, mix, tempo, tracks) is heard from the switch on
-        (at: "pattern" / "bar" / "beat" / "now"); the mirror has it at once. -> yields whether it is held."""
-        held = bool(self.rq("hold")["held"])  # (not under the lock: the player's events come meanwhile)
+        (at: "pattern" / "bar" / "beat" / "now"; tracks: only these switch, at the end of their own patterns, and
+        start from there; None: all); the mirror has it at once. -> yields whether it is held."""
+        held = bool(self.rq("hold", **({} if tracks is None else {"tracks": list(tracks)}))["held"])  # (not under the lock: the player's events come meanwhile)
         try:
             yield held
         finally:
@@ -643,9 +644,10 @@ a grid (1/16 by default), a step up to 4 notes started together (16 drum hits)."
     def setups(self) -> list:
         return [DeviceSetup]
 
-    def held(self, at: str, bar: float):
-        """A sequence switch: what is written inside is heard from the switch on (see _Device.held)."""
-        return self.dev.held(at, bar)
+    def held(self, at: str, bar: float, tracks: list[int] | None = None):
+        """A switch (of a scene; of some tracks, its own numbers): what is written inside is heard from the switch on
+        (see _Device.held)."""
+        return self.dev.held(at, bar, tracks)
 
     def position(self) -> dict | None:
         """Where it plays now (see the player's cmd_position), with "at": time.monotonic() of the answer; None:

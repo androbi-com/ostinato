@@ -19,7 +19,8 @@ import logging
 import math
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any
@@ -27,6 +28,7 @@ from typing import Any
 from .model import (FEEL_UNIT, LEVEL_DB_MAX, LEVEL_DB_MIN, clamp_lag, DeviceEvent, Grid, Groove, GrooveUse, Key, Meter,
                     MixValue, PoolGroove, Sequence, TrackFeel, TrackInfo, WriteLimits, WriteReport, ostinato_limits)
 from .music import fit as FIT
+from .project import Clip
 from .music import meter as MT
 
 log = logging.getLogger("ostinato.session")
@@ -103,7 +105,8 @@ class Session:
 
         self.backend = MappedBackend(backend, self)  # (Ostinato's track numbers: ostinato.devicemap)
         backend = self.backend
-        self.history: dict[int, list[tuple[str, Sequence]]] = {}
+        self.history: dict[int, list[tuple[str, Sequence]]] = {}  # a sequence's id -> its undo (newest last)
+        self._aside: set[int] = set()  # tracks edited on a clip they do not play (on_clip): kept off the device
         self.log_entries: deque[LogEntry] = deque(maxlen=500)
         self.version = 0
         if previous is not None:
@@ -118,28 +121,26 @@ class Session:
         threading.Thread(target=self._device_worker, name="session-device", daemon=True).start()
         if backend.changes is not None:
             backend.changes.subscribe(self._on_device)
-        # a saved state read from its file (ostinato.states.SavedState)
+        # the scene started last, as a SavedState (ostinato.states)
         self.loaded = previous.loaded if previous is not None else None
-        # (project, sequence) Ostinato's sequence belongs to (see _bind)
-        self.bound = previous.bound if previous is not None else None
         from .project import Project
 
-        # Ostinato's sequence (kept over a change of device), and the link to the device
+        # the project in use (kept over a change of device; on the first start, what the virtual device kept before
+        # it was a player, if anything, else empty: ostinato.projects), and the link to the device
         self.project = previous.project if previous is not None else Project.load()
-        first = self.project is None
-        if first:  # (what the virtual device kept before it was a player, if anything; else empty)
-            self.project = Project.from_virtual_device()
-            first = self.project is None
-            if first:
-                self.project = Project.default()
-            else:
-                self.project.save()
+        if self.project.name_clips_once():
+            self.project.save()
+        first = self.project.fresh
+        self.project.fresh = False
+        for x in self.project.converted:
+            self.log("state", None, f"project {self.project.name!r} converted: {x}")
+        self.project.converted = []
         self.link, self.link_why = "off", None  # "on": written to the device as it changes; "waits": see link_why
         self._take_old_files()  # (signatures and grooves kept per kind of device, before they were the sequence's)
         self._signatures = self._load_signatures()  # track -> its fixed time signature (the others: auto)
         from .keys import KeyStore
 
-        self.keys = KeyStore()
+        self.keys = KeyStore(holder=self.project)
         if backend.keys is not None and not backend.connection.not_ready():
             self.take_device_keys()  # (the device's keys win)
         self._load_grooves()  # the groove (Ostinato's: written into the tracks as timing offsets)
@@ -151,10 +152,11 @@ class Session:
         from .generative.engine import GenerativeEngine
 
         self.engine = GenerativeEngine(self)
-        try:
-            self._bind()  # (the first time: Ostinato's sequence becomes a sequence of the project)
-        except (OSError, ValueError) as e:
-            log.warning("the project's current sequence: %s", e)
+        if self.loaded is None and self.project.scene:
+            try:
+                self.loaded = self._scene_state(self.project.scene)
+            except ValueError as e:
+                log.warning("the project's current scene: %s", e)
 
     def close(self) -> None:
         """Another device is used from now on."""
@@ -241,6 +243,8 @@ class Session:
             hit = self._plain_sound(kind)
             if hit:
                 t.sound_group, t.sound = hit
+            t.clip.name = "\0"
+            t.clip.name = t.next_clip_name()  # (after its sound)
             self._grids_seen = None
             self.project.save()
             self._after_tracks_changed()
@@ -249,12 +253,12 @@ class Session:
         return t.track
 
     def remove_track(self, track: int, source: str = "server") -> str:
-        """Take a track out of Ostinato's sequence (its pattern, sound, mix, key, groove); the ones after it move up
+        """Take a track out of the project (its pattern, sound, mix, key, groove); the ones after it move up
         one, with all that is theirs. Not the last one. -> what was done."""
         self.track_info(track)
         self._check_disarmed()
         if len(self.project.tracks) < 2:
-            raise ValueError("a sequence has at least one track")
+            raise ValueError("a project has at least one track")
         with self._lock:
             kind = self.project.track(track).kind
             self._drop_track(track)
@@ -301,7 +305,6 @@ class Session:
         def moved(d: dict) -> dict:
             return {where(t): v for t, v in d.items() if where(t) is not None}
 
-        self.history = moved(self.history)
         self._assign = moved(self._assign)
         self._rendered = moved(self._rendered)
         self._feels = moved(self._feels)
@@ -309,9 +312,6 @@ class Session:
         self._grids_seen = None
         self._signatures = moved(self._signatures)
         self.project.signatures = {t: str(m) for t, m in sorted(self._signatures.items())}
-        with self.keys.lock:
-            self.keys.own = moved(self.keys.own)
-        self.keys.save()
         eng = getattr(self, "engine", None)
         if eng is not None:
             with eng._lock:
@@ -445,7 +445,7 @@ class Session:
                     "max_steps": lim.max_steps, "grids": list(lim.grids), "max_notes": lim.max_notes,
                     "offset_unit": None if lim.offset_unit is None else float(lim.offset_unit * 100)}})
         exact = bool(b.states and b.states.exact_supported())
-        backups = [x["name"] for x in S.list_states() if x["exact"] and x.get("backend") in (None, b.name)]             if exact else []
+        backups = []  # (the device's exact copies are in exports: files, not listed)
         return {"device": {"title": b.title, "firmware": st.get("firmware"), "virtual": bool(getattr(b, "virtual", False)),
                            "ready": ready, "why_not": b.connection.not_ready(), "writes": b.writer is not None,
                            "reads": b.reader is not None, "feedback": b.reader is not None and b.changes is not None,
@@ -510,7 +510,7 @@ class Session:
             if t.track not in on:
                 continue
             dev = self._from_device(t.track, b.reader.read(t.track))
-            if not same_notes(dev, t.seq) or dev.grid != t.seq.grid:
+            if not same_notes(dev, t.device_seq()) or dev.grid != t.seq.grid:
                 return False
         real = b.real
         for d in self._unused_device_tracks():
@@ -567,7 +567,7 @@ class Session:
             raise NotSupported("this device has nothing to take: it holds no sequence of its own")
         with self._lock:
             for t in self.project.tracks:
-                h = self.history.setdefault(t.track, [])
+                h = self.history.setdefault(t.active, [])
                 h.append(("take from the device", t.seq.copy()))
                 del h[:-MAX_UNDO]
             self._take_all()
@@ -598,12 +598,15 @@ class Session:
         kind = next((x.kind for x in b.tracks.list_tracks() if x.track == track), None) if b.tracks else None
         if kind is not None:  # (the device's kind of track)
             t.kind = "drums" if kind == "drums" else "melodic"
-        if b.reader is not None:
+        if b.reader is not None and not t.stopped:  # (stopped: the device's is empty, the sequence stays)
             seq = self._from_device(track, b.reader.read(track))
             seq.meter = None
             t.seq = seq
         if b.instruments is not None and not self._sound_fixed(track):
+            old = t.clip_base()
             t.sound = b.instruments.instrument(track) or t.sound
+            if t.clip_base() != old:
+                self.project.rename_auto_clips(t, was=old)  # (named after its sound: the device's)
         if b.mixer is not None:
             t.muted = bool(b.mixer.muted(track))
             t.level_db = self._to_level(b.mixer.level(track))
@@ -628,7 +631,7 @@ class Session:
             if t.track not in on:
                 continue
             want = self._wanted(t.track, grids) if self.groove_supported() else None
-            b.writer.write(t.track, self._shifted(t.seq, want, 1), "Ostinato's sequence")
+            b.writer.write(t.track, self._shifted(t.device_seq(), want, 1), "Ostinato's sequence")
             self._rendered[t.track] = want
         self._push_settings()
         self._save_grooves()
@@ -855,11 +858,48 @@ class Session:
         made it natural minor)."""
         if track not in self._melodic():
             return None
-        k = self.keys.key(track)
+        k = self._key_in_force(track)
         dk = self.backend.keys.key(track) if self.backend.keys else None
         if dk is not None and (dk.root % 12, dk.scale) == (k.root, k.scale):
             return dk
         return k
+
+    def _key_in_force(self, track: int) -> Key:
+        """The key of the clip the track has active, where it has one of its own; else the project's."""
+        own = self.project.track(track).clip.key
+        return Key(*own) if own else self.keys.key()
+
+    def clip_key(self, track: int, clip: int | str) -> tuple[int, str] | None:
+        """A clip's own key (None: it has the project's)."""
+        return self.project.track(track).find(clip).key
+
+    def set_clip_key(self, track: int, clip: int | str, root=None, scale: str | None = None, own: bool = True,
+                     source: str = "server") -> tuple[str, list[str]]:
+        """A clip's own key (root, scale; one of them alone keeps the other), or own=False: it has the project's key
+        again. A device with keys gets it while the track has the clip active. -> (what it is now, notes: what the
+        device could not take)."""
+        from . import keys as KY
+
+        if track not in self._melodic():
+            self.track_info(track)
+            raise ValueError(f"track {track} is a drum track: its clips have no key")
+        with self._lock:
+            t = self.project.track(track)
+            c = t.find(clip)
+            if own:
+                cur = c.key or self.keys.shared
+                new = KY.parse(cur[0] if root is None else root, cur[1] if scale is None else scale)
+            else:
+                new = None
+            what = (f"clip {c.name!r} of track {track}: " + (KY.text(new) if new
+                    else f"the project's key ({KY.text(self.keys.shared)})"))
+            if new == c.key:
+                return what, []
+            c.key = new
+            self.project.save()
+            notes = self._push_keys([track]) if c.id == t.active and track not in self._aside else []
+        self.log("key", track, what, source=source)
+        return what, notes
 
     def all_keys(self) -> dict[int, Key]:
         return {t: self.key(t) for t in self._melodic()}
@@ -867,46 +907,40 @@ class Session:
     def shared_key(self) -> Key:
         return Key(*self.keys.shared)
 
-    def follows_shared(self, track: int) -> bool:
-        return self.keys.follows(track)
+    def own_key(self, track: int) -> bool:
+        """Whether the clip the track plays has a key of its own (else: the project's)."""
+        return track in self._melodic() and self.project.track(track).clip.key is not None
 
     def set_key(self, track: int | None, root=None, scale: str | None = None, shared: bool = False,
                 source: str = "server") -> tuple[str, list[str]]:
-        """track None: the shared key (root, scale), for every track that follows it. A track: its own key (root,
-        scale; one of them alone keeps the other), or shared=True: it follows the shared key again. A device with
-        keys gets them. -> (what the keys are now, notes: what the device could not take)."""
+        """track None: the project's key (root, scale), for every clip without a key of its own. A track: the key of
+        the clip it plays (set_clip_key: root, scale; one of them alone keeps the other), or shared=True: that clip
+        has the project's key again. A device with keys gets them. -> (what the key is now, notes: what the device
+        could not take)."""
         from . import keys as KY
 
-        if track is not None and track not in self._melodic():
-            self.track_info(track)
-            raise ValueError(f"track {track} is a drum track: it has no key")
-        cur = self.keys.shared if track is None else self.keys.of(track)
+        if track is not None:
+            if track not in self._melodic():
+                self.track_info(track)
+                raise ValueError(f"track {track} is a drum track: it has no key")
+            return self.set_clip_key(track, self.project.track(track).active, root, scale, not shared, source)
+        cur = self.keys.shared
         with self._lock:
-            if track is None:
-                k = KY.parse(cur[0] if root is None else root, cur[1] if scale is None else scale)
-                changed = self.keys.set_shared(k)
-                affected = [t for t in self._melodic() if self.keys.follows(t)]
-                what = f"shared key {KY.text(k)}"
-            elif shared:
-                changed = self.keys.set_own(track, None)
-                affected = [track]
-                what = f"track {track} follows the shared key ({KY.text(self.keys.shared)})"
-            else:
-                k = KY.parse(cur[0] if root is None else root, cur[1] if scale is None else scale)
-                changed = self.keys.set_own(track, k)
-                affected = [track]
-                what = f"track {track}: {KY.text(k)}"
+            k = KY.parse(cur[0] if root is None else root, cur[1] if scale is None else scale)
+            changed = self.keys.set_shared(k)
+            affected = [t for t in self._melodic() if self.project.track(t).clip.key is None]
+            what = f"the project's key: {KY.text(k)}"
             notes = self._push_keys(affected) if changed else []
         if changed:
-            self.log("key", track, what, source=source)
+            self.log("key", None, what, source=source)
         return what, notes
 
     def set_key_text(self) -> str:
-        """The keys in words: the shared one, and the tracks' own."""
+        """The keys in words: the project's, and the playing clips' own."""
         from . import keys as KY
 
-        own = [f"track {t} {KY.text(self.keys.of(t))}" for t in self._melodic() if not self.keys.follows(t)]
-        return f"shared {KY.text(self.keys.shared)}" + (f", own: {', '.join(own)}" if own else "")
+        own = [f"track {t} {KY.text(self.project.track(t).clip.key)}" for t in self._melodic() if self.own_key(t)]
+        return f"{KY.text(self.keys.shared)}" + (f"; clips with their own: {', '.join(own)}" if own else "")
 
     def _push_keys(self, tracks: list[int]) -> list[str]:
         """Ostinato's keys onto a device that has keys. -> what it could not take."""
@@ -916,7 +950,7 @@ class Session:
         notes = []
         for t in tracks:
             try:
-                n = put(t, self.keys.key(t))
+                n = put(t, self._key_in_force(t))
             except (ValueError, RuntimeError) as e:
                 n = f"not written to the device: {e}"
             if n:
@@ -934,8 +968,21 @@ class Session:
                 got[t] = (k.root % 12, k.scale)
         if not got:
             return False
-        changed = self.keys.take(got) if tracks is None else any([self.keys.take_one(t, k) for t, k in got.items()])
+        # all its tracks: the most common key is the project's (the first track's on a tie); a key that differs from
+        # the project's goes to the clip the track plays, as its own (one with a key of its own takes the device's)
+        changed = False
+        if tracks is None:
+            count = Counter(k for t, k in got.items() if self.project.track(t).clip.key is None)
+            if count:
+                top = max(count.values())
+                changed |= self.keys.set_shared(next(k for _, k in sorted(got.items()) if count.get(k) == top))
+        for t, k in got.items():
+            c = self.project.track(t).clip
+            new = c.key if c.key == k else (None if c.key is None and k == self.keys.shared else k)
+            if new != c.key:
+                c.key, changed = new, True
         if changed:
+            self.project.save()
             self.log("key", None if tracks is None else tracks[0], "keys from the device", source="device")
         return changed
 
@@ -1202,6 +1249,10 @@ class Session:
     def _raw_grids(self) -> dict[int, Grid | None]:
         return {t.track: t.seq.grid for t in self.project.tracks}
 
+    def _live_grids(self) -> dict[int, Grid | None]:
+        """The grids of the tracks that play a clip (a stopped track plays none: a groove does not have to fit it)."""
+        return {t.track: t.seq.grid for t in self.project.tracks if not t.stopped}
+
     def _wanted(self, track: int, grids: dict[int, Grid | None]) -> Groove | None:
         """What the track plays: the one groove for all (where it plays it), or in per-track mode the pool's groove
         chosen for it (where it fits the track), with the track's push / lay back added. Bypassed: straight."""
@@ -1219,7 +1270,10 @@ class Session:
                 return self._preset_on(a, grids.get(track))
             p = self._pool_entry(a)
             return p.groove if p is not None and p.groove.fits(grids.get(track)) else None
-        return self._groove if self._use.plays(self._groove, track, grids) else None
+        # ("all": while it fits every track that plays a clip, and this one)
+        live = {t: g for t, g in grids.items() if not self.project.track(t).stopped}
+        live[track] = grids.get(track)
+        return self._groove if self._use.plays(self._groove, track, live) else None
 
     @staticmethod
     def _preset_on(name: str, grid: Grid | None) -> Groove | None:
@@ -1256,11 +1310,13 @@ class Session:
         if (self._groove is None and not self._feels and not self._pool) or not self.groove_supported():
             return
         with self._lock:
-            now = self._raw_grids()
+            now = self._live_grids()
             key = {t: (g.steps, g.step) if g else None for t, g in now.items()}
-            if self._groove is not None and self._grids_seen is not None and key != self._grids_seen:
-                old = {t: Grid(k[1], k[0]) if k else None for t, k in self._grids_seen.items()}
-                use = self._use.after_lengths(self._groove, old, now)
+            seen = self._grids_seen
+            old = {t: Grid(k[1], k[0]) if k else None for t, k in seen.items()} if seen is not None else None
+            if old is not None and self._groove is not None and self._plays_otherwise(old, now):
+                # (every track's grid: a stopped track keeps its place in the groove while its clip fits)
+                use = self._use.after_lengths(self._groove, old, self._raw_grids())
                 if use != self._use:
                     self._use = use
                     self._save_grooves()
@@ -1268,6 +1324,13 @@ class Session:
                              "it plays on " + (", ".join(f"track {t}" for t in use.tracks) or "no track"))
             self._grids_seen = key
             self._sync()
+
+    def _plays_otherwise(self, before: dict[int, Grid | None], now: dict[int, Grid | None]) -> bool:
+        """Between two _live_grids: does it change the groove's use? A playing track's length changed, or a track
+        started to play a clip the groove does not fit (one it fits changes nothing; a track that stops neither)."""
+        def key(g):
+            return (g.steps, g.step) if g else None
+        return any(t in before and key(before[t]) != key(g) for t, g in now.items()) or             any(t not in before and not self._groove.fits(g) for t, g in now.items())
 
     def _sync(self, skip: int | None = None) -> None:
         """Write the groove into every track where what is on the device is not what is wanted (not into `skip`;
@@ -1286,11 +1349,11 @@ class Session:
                 if self._same_groove(want, self._rendered.get(t)):
                     self._rendered[t] = want  # (the same timing: only the preset's name may differ)
                     continue
-                base = self.read(t)
+                base = self.project.track(t).device_seq()
                 self.backend.writer.write(t, self._shifted(base, want, 1), "groove")
                 self._rendered[t] = want
                 changed = True
-            self._grids_seen = {t: (g.steps, g.step) if g else None for t, g in self._raw_grids().items()}
+            self._grids_seen = {t: (g.steps, g.step) if g else None for t, g in self._live_grids().items()}
             self._save_grooves()
             if changed:
                 self.log("groove", None, "groove written into " + (", ".join(
@@ -1308,18 +1371,25 @@ class Session:
     def grids(self) -> dict[int, Grid | None]:
         return {t.track: self.read(t.track).grid for t in self.tracks()}
 
+    def playing_grids(self) -> dict[int, Grid | None]:
+        """The grids of the tracks that play a clip: what a groove has to fit (a stopped track plays nothing)."""
+        return {t: g for t, g in self.grids().items() if not self.project.track(t).stopped}
+
     def groove_tracks(self) -> list[int]:
-        """The tracks that play the groove now."""
+        """The tracks that play the groove now (a stopped track plays nothing)."""
         self._need_groove()
         self._check_lengths()
         grids = self.grids()
-        return [t for t in grids if self._wanted(t, grids) is not None]
+        return [t for t in self.playing_grids() if self._wanted(t, grids) is not None]
 
     def groove_grid(self) -> tuple[Grid | None, str | None]:
         """-> (the grid the groove is edited on, None) or (None, why its steps cannot be edited: the tracks' step
         lengths differ). The grid: the tracks' common step length, and as steps the greatest common divisor of their
-        lengths (a groove's length must divide it, so that it repeats evenly on every track)."""
-        grids = self.grids()
+        lengths (a groove's length must divide it, so that it repeats evenly on every track). Only the tracks that play
+        a clip count."""
+        grids = self.playing_grids()
+        if not grids:
+            return None, "no track plays a clip"
         if any(g is None for g in grids.values()):
             return None, "a groove needs a step grid on every track"
         if len({g.step for g in grids.values()}) > 1:
@@ -1348,7 +1418,7 @@ class Session:
                 raise ValueError(why)
             return grid
         g = self._need_pool(pool).groove
-        grids = self.grids()
+        grids = self.playing_grids()
         same = {t: gr for t, gr in grids.items() if gr is not None and gr.step == g.step}
         users = [gr for t, gr in same.items() if self._assign.get(t) == pool] or list(same.values())
         if not users:
@@ -1674,7 +1744,7 @@ class Session:
         from .music import grooves as GR
 
         self._need_groove()
-        grids = [g for g in self.grids().values() if g is not None]
+        grids = [g for g in self.playing_grids().values() if g is not None] or             [g for g in self.grids().values() if g is not None]
         if not grids:
             raise ValueError("a groove needs a track with a step grid")
         steps = sorted({g.step for g in grids}, key=lambda st: -sum(g.step == st for g in grids))
@@ -1759,7 +1829,7 @@ class Session:
             new = GrooveUse(use.all, list(use.tracks))
             if all_tracks is not None and all_tracks != use.all:
                 if all_tracks:
-                    if not g.fits_all(list(grids.values())):
+                    if not g.fits_all(list(self.playing_grids().values())):
                         _, why = self.groove_grid()
                         raise ValueError(why or f"the groove ({len(g.values)} steps of {float(g.step):g} beats) does "
                                                 f"not fit the tracks' length")
@@ -1812,8 +1882,9 @@ class Session:
         """None: the device has no solo."""
         return track in self.backend.mixer.soloed() if self.can_solo() else None
 
-    def set_track_solo(self, track: int, on: bool) -> bool:
-        """Solo a track (unmuted, if it was muted) or take its solo back; the other tracks' mutes stay."""
+    def set_track_solo(self, track: int, on: bool, exclusive: bool = False) -> bool:
+        """Solo a track (unmuted, if it was muted) or take its solo back; the other tracks' mutes stay. exclusive:
+        it is the only soloed track then (the others' solo goes)."""
         if not self.can_solo():
             raise ValueError("this device has no solo")
         self.project.track(track)
@@ -1821,7 +1892,7 @@ class Session:
             self.set_track_muted(track, False)
         m = self.backend.mixer
         with self._lock:
-            now = m.set_soloed((m.soloed() | {track}) if on else (m.soloed() - {track}))
+            now = m.set_soloed(({track} if exclusive else m.soloed() | {track}) if on else (m.soloed() - {track}))
         self.log("solo", track, f"track {'soloed' if track in now else 'not soloed'}"
                  + (f" (soloed: {', '.join(map(str, sorted(now)))})" if now else ""))
         return track in now
@@ -1896,6 +1967,24 @@ class Session:
         self.log("transport", None, "playing" if now else "stopped")
         return now
 
+    def launch_playback(self, source: str = "server") -> str | None:
+        """A clip or a scene was started by the user (the grid, a controller, a tool): while nothing plays, the
+        playback starts, from the first beat (the setting launch_starts_playback). -> what came of it; None: nothing
+        to do (playing already, the setting is off, or the device cannot be started from here)."""
+        from . import settings as SE
+
+        if not SE.get("launch_starts_playback") or self.playing(True):
+            return None
+        t = self.backend.transport
+        if t is None or not t.available():
+            return None
+        try:
+            self.set_playing("play")
+        except (ValueError, NotSupported) as e:  # (e.g. the virtual device follows a DAW's clock)
+            return f"the playback was not started: {e}"
+        self.log("transport", None, "playing (a clip or scene was started)", source=source)
+        return "the playback starts"
+
     def sounds(self, track: int) -> list[tuple[str, str]]:
         """The sounds the device offers the track (sounds are named as the device names them)."""
         if self.backend.sounds is None:
@@ -1917,7 +2006,9 @@ class Session:
                 if name.lower() not in names:
                     raise ValueError(f"no sound {name!r} on this device")
                 group, now = names[name.lower()]
+            old = t.clip_base()
             t.sound, t.sound_group = now, group
+            self.project.rename_auto_clips(t, was=old)  # (its clips named after its sound: after the new one)
             self.project.save()
         self.log("sound", track, f"sound {now}" + (f" (was {before})" if before else ""))
         return before, now
@@ -1928,7 +2019,9 @@ class Session:
         with self._lock:
             drum = self.track_info(track).kind == "drums"
             seq, adapted = FIT.fit(seq, self.limits(track), drum)
-            grooved = (self._groove is not None or bool(self._pool) or bool(self._feels)) and self.groove_supported()
+            aside = track in self._aside  # (a clip the track does not play: only Ostinato's copy changes)
+            grooved = (self._groove is not None or bool(self._pool) or bool(self._feels)) and self.groove_supported() \
+                and not aside
             if grooved:
                 self._check_lengths()  # (lengths changed on the device first)
             before = self.read(track)
@@ -1947,17 +2040,18 @@ class Session:
                                  grid_changed=seq.grid.step != old.grid.step)
             self.project.track(track).seq = seq
             self.project.save()
-            if self.link == "on" and track in self._on_device_tracks():
+            if self.link == "on" and track in self._on_device_tracks() and not self.project.track(track).stopped \
+                    and not aside:
                 dev = self.backend.writer.write(track, self._shifted(seq, want, 1), label)
                 report.notes += [n for n in dev.notes if n not in report.notes]
                 self._rendered[track] = want
                 if self.backend.reader is not None:  # (as the device took it)
                     self._take_track(track)
                     self.project.save()
-            if grooved or self._rendered.get(track) is not None:
+            if grooved or (self._rendered.get(track) is not None and not aside):
                 self._sync(skip=track)
             if record and (report.changed or report.length_changed or report.grid_changed):
-                h = self.history.setdefault(track, [])
+                h = self.history.setdefault(self._undo_key(track), [])
                 h.append((label, before))
                 del h[:-MAX_UNDO]
         self.log("write", track, f"{label}: {report.changed} step(s)/event(s) changed", {"notes": report.notes},
@@ -1967,7 +2061,7 @@ class Session:
     def undo(self, track: int) -> str | None:
         """Put back what the last write to the track replaced. -> its label, or None (nothing to undo)."""
         with self._lock:
-            h = self.history.get(track)
+            h = self.history.get(self._undo_key(track))
             if not h:
                 return None
             label, seq = h.pop()
@@ -2027,139 +2121,191 @@ class Session:
         return report, removed, what
 
     def undo_depth(self, track: int) -> int:
-        return len(self.history.get(track, []))
+        return len(self.history.get(self._undo_key(track), []))
 
-    # ---------------------------------------------------------- saved states
-    # A project (ostinato.projects) holds sequences; Ostinato's sequence (self.project, the working copy) is always
-    # one of the current project's: its current sequence. Opening another one keeps the edits of the one left in its
-    # file first; opening the current one again goes back to it as last kept.
+    def _undo_key(self, track: int) -> int:
+        """Undo is a sequence's own: the id of the track's active one."""
+        return self.project.track(track).active
+
+    @contextmanager
+    def on_clip(self, track: int, clip: int | str | None):
+        """Within: the track's reads, writes and undo are one of its clips' (by id or name), which it need not play:
+        what it plays goes on as it is (the device is not written; the grooves' use stays). None, or the clip it has
+        active: as always. Holds the lock throughout (nothing else sees the swap)."""
+        if clip is None:
+            yield
+            return
+        self.track_info(track)
+        with self._lock:
+            t = self.project.track(track)
+            c = t.find(clip)
+            if c.id == t.active or track in self._aside:
+                yield
+                return
+            keep, keep_sig = t.active, self._signatures
+            t.active = c.id
+            self._aside.add(track)
+            self._signatures = self._load_signatures()  # (its own time signature)
+            try:
+                yield
+            finally:
+                t.active = keep
+                self._aside.discard(track)
+                self._signatures = keep_sig
+                self.project.save()
+
+    # ---------------------------------------------------------- the project: its scenes, files, other projects
+    # The project (self.project) is kept in its folder as it changes. Each track has sequences of its own and plays
+    # one of them (its active one); a scene starts a sequence of each of its tracks together. The page, the tools and
+    # the controllers still call a scene a "sequence" (load_state, the sequence buttons 1-8).
+    def _scene_state(self, name: str):
+        from . import states as S
+
+        return S.read(name, self.project)
+
     def save_state(self, name: str | None = None, note: str | None = None, exact: bool = False,
                    overwrite: bool = True) -> tuple["object", list[str]]:
-        """Ostinato's sequence into a file (exact: the device's own copy too, where it can give one). name: a
-        sequence of the current project (it becomes the current one: "save as"; None: the current one), or a file
-        path (an export). -> (the SavedState, warnings)."""
+        """name: None (or the current scene's): the tracks play the current scene's clips: it is as it plays (the
+        project itself is kept as it changes anyway); else what they play is kept as a new scene under it, of copies
+        (a clip is in one row only); a scene's name: what the tracks play now, as copies, as that scene (a new one
+        under the current one; an existing one only with overwrite: its clips are replaced), which becomes the
+        current one (the copies are played and edited from now on); a file path (.json): an export of the whole
+        project, anywhere (exact: with the device's own copy, where it can give one). -> (the SavedState,
+        warnings)."""
         from . import projects as PJ
         from . import states as S
 
-        name = name or PJ.current_sequence() or PJ.unique_sequence_name()
-        path = S.path_for(name)
-        inside = path.parent == S.states_dir()
-        if path.exists() and not overwrite:
-            raise S.StateError(f"a sequence {name!r} exists (overwrite replaces it)")
-        old = None
-        if note is None and path.exists():
-            try:
-                old = S.read(str(path)).data
-            except S.StateError:
-                pass
+        if name and S.is_file(name):
+            path = S.path_for(name)
+            if path.exists() and not overwrite:
+                raise S.StateError(f"{path} exists (overwrite replaces it)")
+            with self._lock:
+                data, warnings = S.build(self, path.stem, note, exact)
+            S.write(path, data)
+            self.log("state", None, f"project exported to {path}" + (" (with the device's exact copy)"
+                                                                     if data.get("exact") else ""))
+            return S.read(str(path)), warnings
+        if exact:
+            raise S.StateError("the device's exact copy is kept only in an export of the project (a file path)")
         with self._lock:
-            data, warnings = S.build(self, path.stem if inside else name, note or (old or {}).get("note"), exact)
-        S.write(path, data)
-        if inside:
-            PJ.set_current_sequence(path.stem)
-            self.bound = (PJ.current(), path.stem)
-        self.log("state", None, f"saved sequence {data['name']!r}" + (" (with the device's exact copy)"
-                                                                      if data.get("exact") else ""))
-        return S.read(str(path)), warnings
+            p = self.project
+            name = PJ.check_name(name, "scene") if name else None
+            if name is None or name == p.scene:
+                if p.scene is not None and p.has_scene(p.scene) and not p.playing_differs(p.scene):
+                    name = p.scene
+                    if note is not None:
+                        p.find_scene(name).note = note
+                else:  # (other clips play: kept as a scene of their own)
+                    name = p.unique_scene_name()
+                    p.capture(name, note=note or "")
+            else:
+                if p.has_scene(name) and not overwrite:
+                    raise S.StateError(f"a scene {name!r} exists (overwrite replaces it)")
+                p.capture(name, note=note or "")
+            p.save()
+            self.loaded = self._scene_state(name)
+        self.log("state", None, f"saved scene {name!r}")
+        return self.loaded, []
 
     def keep_current(self) -> str | None:
-        """Ostinato's sequence into its file in the project (the current sequence), as it is now; a device's exact
-        copy kept there stays. -> its name (None: there is no current sequence)."""
-        from . import projects as PJ
-        from . import states as S
-
-        bound = self.bound if getattr(self, "bound", None) else (PJ.current(), PJ.current_sequence())
-        project, cur = bound
-        if cur is None:
-            return None
-        try:
-            path = PJ.sequences_dir(project) / f"{cur}.json"
-        except PJ.ProjectError:
-            return None
-        if not path.parent.is_dir():  # (its project is gone: nowhere to keep it)
-            log.warning("not kept: the project %r is not there any more", project)
-            return None
-        try:
-            old = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            old = {}
+        """The project into its folder, as it is now. -> the current scene (None: none)."""
         with self._lock:
-            data, _ = S.build(self, cur, old.get("note"), False)
-        data["exact"] = old.get("exact")
-        S.write(path, data)
-        return cur
-
-    def _bind(self) -> None:
-        """Ostinato's sequence is the current project's current sequence: with none yet, it becomes one. self.bound:
-        (project, sequence) it belongs to: where it is kept, whatever the files say is current meanwhile."""
-        from . import projects as PJ
-
-        self.bound = (PJ.current(), PJ.current_sequence())
-
-        if PJ.current_sequence() is None:
-            self.save_state(PJ.unique_sequence_name())
+            self.project.save()
+        return self.project.scene
 
     def project_info(self) -> dict:
+        with self._lock:  # (never in the middle of on_clip)
+            return self._project_info()
+
+    def _project_info(self) -> dict:
         from . import projects as PJ
 
-        name = PJ.current()
-        return {"name": name, "sequence": PJ.current_sequence(name), "sequences": PJ.sequences(name),
-                "cued": self.cued(), "projects": PJ.list_projects(), "folder": str(PJ.projects_dir()), "offer_folder": PJ.folder_offer()}
+        p = self.project
+        return {"name": p.name or PJ.current(), "sequence": p.scene, "sequences": p.scene_names(),
+                # the tracks play clips of several scenes (not just the current one's)
+                "mixed": bool(p.scene and p.has_scene(p.scene) and p.playing_differs(p.scene)),
+                "cued": self.cued(), "projects": PJ.list_projects(), "folder": str(PJ.projects_dir()),
+                "offer_folder": PJ.folder_offer(),
+                "tracks": [{"track": t.track, "kind": t.kind, "sequences": [c.name for c in t.clips],
+                            "active": t.clip.name, "stopped": t.stopped,
+                            "clips": [{"id": c.id, "name": c.name, "notes": sum(len(e.notes) for e in c.seq.events),
+                                       "steps": c.seq.grid.steps if c.seq.grid else None,
+                                       "row": p.row_of(t, c.id),
+                                       "undo": len(self.history.get(c.id, [])),
+                                       "key": self._key_json(c.key)} for c in t.clips],
+                            "active_id": t.active} for t in p.tracks],
+                # the grid: per scene (a row), track -> the id of the clip in its cell (None: empty, it stops it)
+                "scenes": [{"name": sc.name, "slots": {str(t.track): sc.slots[t.id] for t in p.tracks
+                                                       if t.id in sc.slots}} for sc in p.scenes]}
+
+    @staticmethod
+    def _key_json(k: tuple[int, str] | None) -> dict | None:
+        from . import keys as KY
+
+        return {"root": k[0], "scale": k[1], "name": KY.text(k)} if k else None
 
     def move_sequence(self, name: str, to: int, source: str = "server") -> str:
-        """A sequence of the project to place `to` (1-based: sequence button `to`); the ones between move one place."""
+        """A scene of the project to place `to` (1-based: sequence button `to`); the ones between move one place."""
         from . import projects as PJ
 
-        before = PJ.sequences()
-        order = PJ.move_sequence(name, to)
-        if order == before:
-            return f"{name!r} is sequence {to} already"
-        self.log("state", None, f"sequence {name!r} moved to {to}", source=source)
-        return f"{name!r} is now sequence {to}: " + ", ".join(f"{i} {n}" for i, n in enumerate(order, 1))
+        with self._lock:
+            before = self.project.scene_names()
+            if name not in before:
+                raise PJ.ProjectError(f"no scene {name!r} in the project")
+            if not 1 <= to <= len(before):
+                raise PJ.ProjectError(f"no place {to} (the project has {len(before)} scenes)")
+            order = self.project.move_scene(name, to)
+            if order == before:
+                return f"{name!r} is scene {to} already"
+            self.project.save()
+        self.log("state", None, f"scene {name!r} moved to {to}", source=source)
+        return f"{name!r} is now scene {to}: " + ", ".join(f"{i} {n}" for i, n in enumerate(order, 1))
 
     def rename_sequence(self, old: str, new: str) -> str:
-        """A sequence of the project under another name (its file too)."""
+        """A scene of the project under another name (its sequences named after it, used by no other scene, too)."""
         from . import projects as PJ
         from . import states as S
 
-        new = PJ.check_name(new, "sequence")
-        src, dst = S.path_for(old), S.path_for(new)
-        if not src.exists() or src.parent != S.states_dir():
-            raise S.StateError(f"no sequence {old!r} in the project")
-        if new == old:
-            return f"{old!r} is its name already"
-        if dst.exists() and dst.resolve() != src.resolve():
-            raise S.StateError(f"a sequence {new!r} exists")
-        data = json.loads(src.read_text(encoding="utf-8"))
-        data["name"] = new
-        S.write(dst, data)
-        if dst.resolve() != src.resolve():
-            src.unlink()
-        PJ.rename_in_order(old, new)
-        if self.bound == (PJ.current(), old):
-            self.bound = (PJ.current(), new)
-        if self.loaded is not None and self.loaded.path == src:
-            self.loaded = S.read(new)
-        self.log("state", None, f"sequence {old!r} renamed to {new!r}")
+        new = PJ.check_name(new, "scene")
+        with self._lock:
+            if not self.project.has_scene(old):
+                raise S.StateError(f"no scene {old!r} in the project")
+            if new == old:
+                return f"{old!r} is its name already"
+            if any(n.lower() == new.lower() for n in self.project.scene_names() if n != old):
+                raise S.StateError(f"a scene {new!r} exists")
+            self.project.rename_scene(old, new)
+            self.project.save()
+            if self.loaded is not None and self.loaded.name == old:
+                self.loaded = self._scene_state(new)
+        self.log("state", None, f"scene {old!r} renamed to {new!r}")
         return f"{old!r} is now {new!r}"
 
     def delete_sequence(self, name: str, source: str = "server") -> list[str]:
-        """Delete a sequence of the project; the current one too (the one next to it is opened first; the last one
-        of a project cannot go)."""
-        from . import projects as PJ
+        """Delete a scene of the project (a row of the grid), with its clips (a track's only one stays, in another
+        row); the current one too (the one next to it is started first; the last one of a project cannot go)."""
         from . import states as S
 
         out = []
-        if name == PJ.current_sequence():
-            seqs = PJ.sequences()
-            if len(seqs) < 2:
-                raise S.StateError("it is the project's only sequence")
-            i = seqs.index(name)
-            nxt = seqs[i + 1] if i + 1 < len(seqs) else seqs[i - 1]
-            out += self.load_state(nxt, backup=False, source=source)
-        path = S.delete(name)
-        self.log("state", None, f"deleted sequence {name!r}", source=source)
-        return [f"deleted {path.stem!r}"] + out
+        names = self.project.scene_names()
+        if name not in names:
+            raise S.StateError(f"no scene {name!r} in the project")
+        if name == self.project.scene:
+            if len(names) < 2:
+                raise S.StateError("it is the project's only scene")
+            i = names.index(name)
+            out += self.load_state(names[i + 1] if i + 1 < len(names) else names[i - 1], source=source)
+        with self._lock:
+            before = {t.track: (t.active, t.stopped) for t in self.project.tracks}
+            grids = self._live_grids()
+            gone = self.project.delete_scene(name)
+            self.project.save()
+            for t in self.project.tracks:
+                if (t.active, t.stopped) != before[t.track]:  # (it played a clip of that row)
+                    out += [f"track {t.track} stopped"] + self._after_active_changed(t.track, grids,
+                                                                                    f"track {t.track}: stop")
+        self.log("state", None, f"deleted scene {name!r}", source=source)
+        return [f"deleted {name!r}" + (f" ({'; '.join(gone)})" if gone else "")] + out
 
     def adopt_folder(self) -> str:
         from . import projects as PJ
@@ -2168,65 +2314,118 @@ class Session:
         return f"projects are kept in {f}" + (f" ({', '.join(moved)} moved there)" if moved else "")
 
     def new_sequence(self, name: str | None = None, source: str = "server") -> list[str]:
-        """An empty sequence in the current project (at the current tempo); it becomes Ostinato's sequence."""
+        """A scene of new, empty sequences (one in every track; the tracks' sounds and mix stay); it is started."""
         from . import projects as PJ
         from . import states as S
 
-        name = PJ.check_name(name, "sequence") if name else PJ.unique_sequence_name()
-        path = S.path_for(name)
-        if path.exists():
-            raise S.StateError(f"a sequence {name!r} exists")
         self._check_disarmed()
-        S.write(path, S.empty_data(name, self.project.tempo, self._plain_sounds()))
-        return [f"new sequence {name!r}"] + self.load_state(name, source=source)
+        with self._lock:
+            name = PJ.check_name(name, "scene") if name else self.project.unique_scene_name()
+            if any(n.lower() == name.lower() for n in self.project.scene_names()):
+                raise S.StateError(f"a scene {name!r} exists")
+            self.project.new_scene(name)
+            self.project.save()
+        return [f"new scene {name!r}"] + self.load_state(name, source=source)
 
     def new_project(self, name: str | None = None, source: str = "server") -> list[str]:
-        """An empty project with one empty sequence; it becomes the project in use (the sequence left is kept)."""
+        """An empty project (one melodic track with the plainest sound, one scene, no key); it becomes the project
+        in use (the one left is kept)."""
         from . import projects as PJ
-        from . import states as S
+        from .project import Project
 
         self._check_disarmed()
-        name = PJ.create(name or PJ.unique_project_name())
-        kept = self.keep_current()
+        p = Project.default()
+        p.signatures_unset = False
+        p.keys = {"shared": [0, "chromatic"], "tracks": {}}
+        hit = self._plain_sound("melodic")
+        if hit:
+            p.tracks[0].sound_group, p.tracks[0].sound = hit
+        name = PJ.create(name or PJ.unique_project_name(), p)
+        self.keep_current()
         PJ.set_current(name)
-        seq = PJ.unique_sequence_name()
-        S.write(S.path_for(seq), S.empty_data(seq, sounds=self._plain_sounds()))
-        PJ.set_current_sequence(seq)
-        out = [f"new project {name!r}"] + ([f"{kept!r} kept"] if kept else [])
-        out += self.load_state(seq, backup=False, source=source)
+        out = [f"new project {name!r}"] + self._open(PJ.load(name), source)
         with self._lock:
             self.history = {}  # (another project: no undo into the one left)
         return out
 
-    def open_project(self, name: str, source: str = "server") -> list[str]:
-        """Another project: its current sequence (else its first; none: an empty one) becomes Ostinato's."""
+    def save_project_as(self, name: str | None = None, scenes: list[str] | None = None,
+                        source: str = "server") -> list[str]:
+        """The project in use as a new project (the one left is kept as it is), which becomes the project in use.
+        scenes: only these (by name; None: all), with only the clips they start; the tracks none of them plays go
+        (sound, mix, key and groove with them). -> what was done."""
         from . import projects as PJ
-        from . import states as S
+
+        self._check_disarmed()
+        with self._lock:
+            p = self.project.copy()
+        if scenes is not None:
+            missing = [n for n in scenes if not p.has_scene(n)]
+            if missing:
+                raise PJ.ProjectError("no scene " + ", ".join(repr(n) for n in missing) + " in the project")
+            silent = p.keep_only(list(scenes))
+        else:
+            silent = []
+        left = self.project.name or PJ.current()
+        p.created_at = None
+        name = PJ.create(name or PJ.unique_project_name(f"{left} copy" if left else "Project"), p)
+        self.keep_current()
+        PJ.set_current(name)
+        out = [f"project {left!r} saved as {name!r}" + (f" ({len(p.scenes)} scene(s))" if scenes is not None else "")]
+        out += self._open(PJ.load(name), source)
+        with self._lock:
+            self.history = {}  # (another project: no undo into the one left)
+        for n in sorted(silent, reverse=True):  # (the tracks no scene plays)
+            if len(self.project.tracks) > 1:
+                out.append(self.remove_track(n, source))
+        if self.project.scene:
+            out += self.load_state(self.project.scene, source=source)
+        self.log("state", None, out[0], source=source)
+        return out
+
+    def open_project(self, name: str, source: str = "server") -> list[str]:
+        """Another project: it becomes the project in use, its tracks playing what they played when it was left."""
+        from . import projects as PJ
 
         name = PJ.check_name(name)
         if name not in PJ.list_projects():
             raise PJ.ProjectError(f"no project {name!r}")
-        if name == PJ.current():
+        if name == (self.project.name or PJ.current()):
             return [f"{name!r} is the project in use"]
         self._check_disarmed()
-        kept = self.keep_current()
+        p = PJ.load(name)
+        self.keep_current()
         PJ.set_current(name)
-        seq = PJ.current_sequence() or next(iter(PJ.sequences()), None)
-        if seq is None:
-            seq = PJ.unique_sequence_name()
-            S.write(S.path_for(seq), S.empty_data(seq, sounds=self._plain_sounds()))
-        PJ.set_current_sequence(seq)
-        out = [f"project {name!r}"] + ([f"{kept!r} kept"] if kept else [])
-        out += self.load_state(seq, backup=False, source=source)
+        out = [f"project {name!r}"] + self._open(p, source)
         with self._lock:
             self.history = {}  # (another project: no undo into the one left)
         return out
 
-    def _plain_sounds(self) -> dict[int, tuple[str | None, str]]:
-        """For an empty sequence (states.empty_data: one melodic track), the plainest sound. -> track -> (group,
-        name)."""
-        hit = self._plain_sound("melodic")
-        return {1: hit} if hit else {}
+    def _open(self, p, source: str = "server") -> list[str]:
+        """A project becomes the one in use: its tracks, sounds, mix, tempo, keys and grooves; then played on the
+        device as far as it fits. -> what was done."""
+        from .keys import KeyStore
+
+        out = []
+        with self._lock:
+            self.project = p
+            if p.name_clips_once():
+                p.save()
+            self._signatures = self._load_signatures()
+            self.keys = KeyStore(holder=p)
+            out.append("keys: " + "; ".join([self.set_key_text()] + self._push_keys(self._melodic())))
+            self._groove_from(p.grooves or {})
+            self._bypass = bool((p.grooves or {}).get("bypass"))
+            self._rendered = {}
+            self._grids_seen = None
+            self._save_grooves()  # (and the project)
+            self.loaded = self._scene_state(p.scene) if p.scene else None
+            for x in p.converted:
+                self.log("state", None, f"project {p.name!r} converted: {x}")
+            p.converted = []
+            out.append(f"the project in use is {p.name!r}; grooves: {self._groove_summary()}")
+            out.append(self._replay())
+        self.log("state", None, f"opened project {p.name!r}", source=source)
+        return out
 
     def _plain_sound(self, kind: str) -> tuple[str | None, str] | None:
         """The plainest sound the device offers for a kind of track: a piano for a melodic track, the standard kit
@@ -2245,83 +2444,337 @@ class Session:
             raise ValueError("generative mode is armed: disarm it first")
 
     def load_state(self, name: str, backup: bool = True, source: str = "server") -> list[str]:
-        """Open a sequence of the current project: its patterns, sounds, mix, tempo, time signatures, keys and
-        grooves become Ostinato's sequence (undo per track brings the notes back). backup: the sequence left is kept
-        in its file first (opening the current one again goes back to it as last kept). A file elsewhere (a path) is
-        copied into the project first. It is then played on the device as far as it fits (the link waits where it
-        does not). -> what was done."""
+        """Start a scene of the project: its tracks play its sequences (the others go on; the sounds, mix, tempo,
+        keys and grooves are the tracks' and the project's: they stay). A file (a path: an export, or a sequence as
+        kept before tracks had sequences of their own) is taken into the project first, as a new scene of what it
+        plays (a pattern a track has already is that one; tracks it has more of are added). While playing, the
+        switch comes at the setting sequence_switch (gapless). backup: unused (the project is kept as it changes).
+        -> what was done."""
         from . import projects as PJ
         from . import states as S
-        from .music import meter as MT
 
-        s = S.read(name)
         self._check_disarmed()
         out = []
-        if s.path.parent != S.states_dir():  # (a file from elsewhere: into the project)
-            new = PJ.unique_sequence_name(PJ.check_name(s.path.stem, "sequence"))
-            S.write(S.path_for(new), {**s.data, "name": new})
-            out.append(f"{s.path} copied into the project as {new!r}")
-            s = S.read(new)
-        bound = self.bound or (PJ.current(), PJ.current_sequence())
-        cur = bound[1] if bound[0] == PJ.current() else None
-        if backup and bound[1] is not None and bound != (PJ.current(), s.path.stem):
-            if self.keep_current():
-                out.append(f"{bound[1]!r} kept as it was")
         with self._lock:
-            mutes = {t.track: t.muted for t in self.project.tracks}  # (a track's setting: it carries over)
-            for t in self.project.tracks:
-                if cur is not None and cur != s.path.stem:  # (another sequence: its own undo, none yet)
-                    self.history[t.track] = []
-                    continue
-                h = self.history.setdefault(t.track, [])
-                h.append((f"load {s.name}", t.seq.copy()))
-                del h[:-MAX_UNDO]
-            self.project = s.project.copy()
-            for t in self.project.tracks:
-                if t.track in mutes:
-                    t.muted = mutes[t.track]
-            self.project.signatures = {t: v for t, v in (self.project.signatures or {}).items() if v != str(MT.AUTO)}
+            if S.is_file(name):
+                s = S.read(name)
+                notes: list[str] = []
+                n0 = len(self.project.tracks)
+                sc = self.project.take_scene(s.project, PJ.check_name(s.path.stem, "scene"), notes)
+                out.append(f"{s.path} taken into the project as the scene {sc.name!r}")
+                out += notes
+                name = sc.name
+                if len(self.project.tracks) != n0:
+                    self._grids_seen = None
+                    self.project.save()
+                    self._after_tracks_changed()
+            elif not self.project.has_scene(name):
+                raise S.StateError(f"no scene {name!r} in the project")
+            before = self._live_grids()
+            self.project.launch(name)
             self._signatures = self._load_signatures()
-            if s.keys:
-                try:
-                    self.keys.from_dict(s.keys)
-                    out.append("keys: " + "; ".join([self.set_key_text()] + self._push_keys(self._melodic())))
-                except (ValueError, KeyError, TypeError) as e:
-                    out.append(f"keys not set: {e}")
-            self._groove_from(self.project.grooves or {})
-            self._bypass = False
-            self._rendered = {}
-            self._grids_seen = None
-            self._save_grooves()  # (and the sequence)
-            self.loaded = s
-            PJ.set_current_sequence(s.path.stem)
-            self.bound = (PJ.current(), s.path.stem)
-            out.append(f"Ostinato's sequence is now {s.name!r}; grooves: {self._groove_summary()}")
-            held = getattr(self.backend.real, "held", None)
-            if held is not None and self.link == "on" and self.playing():  # (gapless: at the switch's beat)
-                from . import settings as SE
-
-                try:
-                    m = self.read(self.project.tracks[0].track).meter  # (a bar of the first track)
-                except (ValueError, IndexError):
-                    m = None
-                with held(SE.get("sequence_switch"), float(m.bar) if m else 4.0) as h:
-                    out.append(self._replay())
-                cue = self.backend.real.cue() if h else None
-                if cue is not None:
-                    self.cued_name = s.name
-                    out.append(f"it starts in {cue['in_s']:.1f} s (at the {SE.get('sequence_switch')} switch)")
-            else:
-                out.append(self._replay())
-        self.log("state", None, f"loaded sequence {s.name!r}", source=source)
+            self._lengths_changed(before)
+            self.project.save()
+            self.loaded = self._scene_state(name)
+            out.append(f"Ostinato plays the scene {name!r} now")
+            out += self._switch(None, name)
+        self.log("state", None, f"started scene {name!r}", source=source)
         return out
 
-    cued_name: str | None = None  # (a sequence switch on its way: the sequence that comes)
+    def _switch(self, tracks: list[int] | None, cue_name: str) -> list[str]:
+        """The tracks (None: all) onto the device as they are now; while it plays, from the switch on (the setting
+        sequence_switch; gapless where the device can hold what changes until then). -> what was done."""
+        out = []
+        push = self._replay if tracks is None else (lambda: self._replay_tracks(tracks))
+        held = getattr(self.backend.real, "held", None)
+        if held is not None and self.link == "on" and self.playing():  # (gapless: at the switch's beat)
+            from . import settings as SE
+
+            try:
+                m = self.read(self.project.tracks[0].track).meter  # (a bar of the first track)
+            except (ValueError, IndexError):
+                m = None
+            dev = None
+            if tracks is not None:  # (only these switch, at the end of their own patterns: the device's numbers)
+                dev = [d for d in (self.backend.device_track(t) for t in tracks) if d is not None]
+            with held(SE.get("sequence_switch"), float(m.bar) if m else 4.0, dev) as h:
+                out.append(push())
+            cue = self.backend.real.cue() if h else None
+            if cue is not None:
+                self.cued_name, self.cued_tracks = cue_name, None if tracks is None else list(tracks)
+                out.append(f"it starts in {cue['in_s']:.1f} s (at the {SE.get('sequence_switch')} switch)")
+        else:
+            out.append(push())
+        return out
+
+    def _replay_tracks(self, tracks: list[int]) -> str:
+        """Some tracks (another sequence, or stopped) onto the device, where linked and they fit; else as _replay."""
+        on = self._on_device_tracks()
+        tracks = [t for t in tracks if t in on]
+        if self.link != "on" or any(self.fit_report().get(t) for t in tracks):
+            return self._replay()
+        grids = self._raw_grids()
+        for n in tracks:
+            want = self._wanted(n, grids) if self.groove_supported() else None
+            self.backend.writer.write(n, self._shifted(self.project.track(n).device_seq(), want, 1),
+                                      "another clip")
+            self._rendered[n] = want
+        self._save_grooves()
+        return "playing on the device (linked)" if tracks else "not played on this device"
+
+    # ---------------------------------------------------------- a track's sequences
+    def _clip_name(self, name: str | None) -> str | None:
+        from . import projects as PJ
+
+        return PJ.check_name(name, "clip") if name else None
+
+    def _after_active_changed(self, track: int, before: dict, cue: str) -> list[str]:
+        """The track plays (or edits) another sequence, or none: its time signature, the grooves' use, the device."""
+        self._signatures = self._load_signatures()
+        self._lengths_changed(before)
+        self.project.save()
+        t = self.project.track(track)
+        notes = self._push_keys([track]) if track in self._melodic() and any(c.key for c in t.clips) else []
+        return self._switch([track], cue) + notes
+
+    def play_sequence(self, track: int, name: str, source: str = "server") -> list[str]:
+        """A track plays one of its sequences (by name): it becomes the active one, which the tools edit; while it
+        plays, from the switch on. The other tracks go on. -> what was done."""
+        self.track_info(track)
+        self._check_disarmed()
+        with self._lock:
+            t = self.project.track(track)
+            c = t.find(name)
+            if c.id == t.active and not t.stopped:
+                return [f"track {track} plays {c.name!r} already"]
+            before = self._live_grids()
+            t.active, t.stopped = c.id, False
+            out = [f"track {track} plays {c.name!r}"] + self._after_active_changed(track, before,
+                                                                                f"track {track}: {c.name}")
+        self.log("state", track, f"track {track} plays {c.name!r}", source=source)
+        return out
+
+    def stop_track(self, track: int, source: str = "server") -> list[str]:
+        """A track plays none of its sequences (its active one is kept, and still the one the tools edit); while it
+        plays, from the switch on. play_sequence starts it again. -> what was done."""
+        self.track_info(track)
+        self._check_disarmed()
+        with self._lock:
+            t = self.project.track(track)
+            if t.stopped:
+                return [f"track {track} is stopped already"]
+            t.stopped = True
+            out = [f"track {track} stopped"] + self._after_active_changed(track, self._live_grids(),
+                                                                       f"track {track}: stop")
+        self.log("state", track, f"track {track} stopped", source=source)
+        return out
+
+    def new_track_sequence(self, track: int, name: str | None = None, copy: bool = False,
+                           source: str = "server") -> list[str]:
+        """A new sequence in a track: empty (as long as the active one), or a copy of the active one (copy); it
+        becomes the active one (it plays, unless the track is stopped). -> what was done."""
+        self.track_info(track)
+        self._check_disarmed()
+        with self._lock:
+            before = self._live_grids()
+            c = self.project.add_sequence(track, self._clip_name(name), copy)
+            out = [f"track {track}: new clip {c.name!r}" + (" (a copy)" if copy else "")]
+            out += self._after_active_changed(track, before, f"track {track}: {c.name}")
+        self.log("state", track, out[0], source=source)
+        return out
+
+    def rename_track_sequence(self, track: int, name: str, new: str, source: str = "server") -> str:
+        self.track_info(track)
+        new = self._clip_name(new)
+        if not new:
+            raise ValueError("give the clip a name")
+        with self._lock:
+            old = self.project.track(track).find(name).name
+            self.project.rename_sequence(track, name, new)
+            self.project.save()
+        what = f"track {track}: {old!r} is now {new!r}"
+        self.log("state", track, what, source=source)
+        return what
+
+    def delete_track_sequence(self, track: int, name: str, source: str = "server") -> list[str]:
+        """Take a clip out of a track (not its only one): its cell is empty (its row stops the track); the active
+        one: the track stops (the one next to it is the one edited). -> what was done."""
+        self.track_info(track)
+        self._check_disarmed()
+        with self._lock:
+            t = self.project.track(track)
+            active = t.find(name).id == t.active
+            before = self._live_grids()
+            c = self.project.delete_sequence(track, name)
+            self.history.pop(c.id, None)
+            out = [f"track {track}: deleted {c.name!r}"]
+            if active:
+                was_stopped, t.stopped = t.stopped, True
+                out.append(f"track {track} stopped" if not was_stopped else f"track {track} edits {t.clip.name!r}")
+                out += self._after_active_changed(track, before, f"track {track}: stop")
+            else:
+                self.project.save()
+        self.log("state", track, out[0], source=source)
+        return out
+
+    def move_track_sequence(self, track: int, name: str, to: int, source: str = "server") -> str:
+        """A clip to another row of its column (1-based), changing places with the clip there, if any."""
+        self.track_info(track)
+        with self._lock:
+            order = self.project.move_sequence(track, name, to)
+            self.project.save()
+        what = f"track {track}: {name!r} is now in row {to} ({self.project.scenes[to - 1].name!r}): " + ", ".join(order)
+        self.log("state", track, what, source=source)
+        return what
+
+    # ---------------------------------------------------------- the grid: a scene's cell in a track
+    # A cell (a row: a scene; a column: a track) holds one of the track's clips, or nothing (the row stops the track);
+    # a clip is in one cell only. Clear and paste change the cell's clip in place (undo: the clip's own).
+    CELL_ACTIONS = ("new", "clear", "paste", "delete")
+
+    def cell(self, scene: str | None, track: int, action: str, name: str | None = None, src_track: int | None = None,
+             src: str | None = None, source: str = "server") -> list[str]:
+        """A cell of the grid (row `scene`, track `track`): new {name?} (a new empty clip, in an empty cell), clear
+        (its clip's notes go; the length stays), paste {src_track, src} (a copy of that track's clip `src`, a drum
+        track's only into a drum track: into the cell's clip, or a new one), delete (its clip goes: the cell is
+        empty; not a track's only clip). scene None: the row under the last one, which becomes a new scene (new,
+        paste). -> what was done."""
+        from . import states as S
+
+        action = "delete" if action == "remove" else action  # (as it was called before)
+        if scene is None:
+            if action not in ("new", "paste"):
+                raise ValueError("a new row takes a new clip or a paste")
+            self.track_info(track)
+            with self._lock:
+                row = self.project.unique_scene_name()
+                self.new_empty_scene(row, source)
+                try:
+                    out = self.cell(row, track, action, name, src_track, src, source)
+                except Exception:
+                    self.project.scenes = [x for x in self.project.scenes if x.name != row]  # (as it was)
+                    self.project.save()
+                    raise
+            return [f"new scene {row!r}: " + out[0]] + out[1:]
+
+        if action not in self.CELL_ACTIONS:
+            raise ValueError(f"action: one of {', '.join(self.CELL_ACTIONS)}, not {action!r}")
+        self.track_info(track)
+        self._check_disarmed()
+        with self._lock:
+            p = self.project
+            if not p.has_scene(scene):
+                raise S.StateError(f"no scene {scene!r} in the project")
+            t = p.track(track)
+            was = p.slot(scene, track)
+            where = f"{scene!r}, track {track}"
+            before = self._live_grids()
+            if action == "delete":
+                if was is None:
+                    return [f"{where}: the cell is empty"]
+                return self.delete_track_sequence(track, was.id, source)
+            if action == "new":
+                if was is not None:
+                    raise ValueError(f"{where} holds {was.name!r}: clear it, or delete it first")
+                cur = t.seq
+                c = Clip(p.new_id(), self._clip_name(name) or t.next_clip_name(),
+                         Sequence(cur.kind, cur.length, [], cur.grid))
+                if t.has(c.name):
+                    raise ValueError(f"track {track} has a clip {c.name!r}")
+                t.clips.append(c)
+                p.set_slot(scene, track, c.id)
+                out = [f"{where}: new clip {c.name!r}"]
+            elif action == "clear":
+                if was is None:
+                    return [f"{where}: no clip to clear"]
+                seq = was.seq.copy()
+                seq.events = []
+                self._set_clip(track, was, seq, "clear the clip", source)
+                out = [f"{where}: {was.name!r} cleared"]
+            else:  # paste
+                st = p.track(int(src_track or 0))
+                if (st.kind == "drums") != (t.kind == "drums"):
+                    raise ValueError(f"a {st.kind} track's clip cannot go into a {t.kind} track")
+                sc = st.find(src or "")
+                if was is not None and sc.id == was.id:
+                    return [f"{where}: it is {sc.name!r} already"]
+                if was is not None:
+                    was.signature, was.key = sc.signature, sc.key
+                    self._set_clip(track, was, sc.seq.copy(), f"paste {sc.name}", source)
+                    out = [f"{where}: {sc.name!r} of track {st.track} pasted into {was.name!r}"]
+                else:
+                    c = Clip(p.new_id(), t.next_clip_name(), sc.seq.copy(), sc.signature, sc.key)
+                    t.clips.append(c)
+                    p.set_slot(scene, track, c.id)
+                    out = [f"{where}: {sc.name!r} of track {st.track} pasted as {c.name!r}"]
+            if was is None and scene == p.scene and t.stopped:  # (the current scene's: the one shown and edited)
+                t.active = p.slot(scene, track).id
+                out += self._after_active_changed(track, before, f"track {track}: stop")
+            p.save()
+        self.log("state", track, out[0], source=source)
+        return out
+
+    def _set_clip(self, track: int, c: Clip, seq: Sequence, label: str, source: str) -> None:
+        """New notes for one of a track's sequences (undo keeps the old ones); the active one: as any write."""
+        t = self.project.track(track)
+        if c.id == t.active:
+            self.write(track, seq, label, source=source)
+            return
+        h = self.history.setdefault(c.id, [])
+        h.append((label, c.seq))
+        del h[:-MAX_UNDO]
+        c.seq = seq
+
+    def duplicate_scene(self, name: str, source: str = "server") -> str:
+        """Copies of a scene's clips in the next free row (the first empty row under it, else a new one at the end);
+        not started. -> what was done."""
+        with self._lock:
+            sc = self.project.duplicate_scene(name)
+            self.project.save()
+        what = f"{name!r} duplicated as {sc.name!r}"
+        self.log("state", None, what, source=source)
+        return what
+
+    def new_empty_scene(self, name: str | None = None, source: str = "server") -> str:
+        """A scene (a row of the grid) that starts nothing yet: it stops every track; not started."""
+        from . import projects as PJ
+        from . import states as S
+
+        with self._lock:
+            name = PJ.check_name(name, "scene") if name else self.project.unique_scene_name()
+            if any(n.lower() == name.lower() for n in self.project.scene_names()):
+                raise S.StateError(f"a scene {name!r} exists")
+            self.project.empty_scene(name)
+            self.project.save()
+        self.log("state", None, f"new empty scene {name!r}", source=source)
+        return f"new scene {name!r} (empty: fill its cells)"
+
+    def _lengths_changed(self, before: dict[int, Grid | None]) -> None:
+        """The playing tracks' lengths were `before` (_live_grids; another clip started, or none): the groove's use
+        follows (as _check_lengths; the device gets the tracks afterwards)."""
+        if self._groove is None:
+            return
+        now = self._live_grids()
+        if not self._plays_otherwise(before, now):
+            self._grids_seen = None
+            return
+        # (every track's grid: a stopped track keeps its place in the groove while its clip fits)
+        use = self._use.after_lengths(self._groove, before, self._raw_grids())
+        if use != self._use:
+            self._use = use
+            self.log("groove", None, "a track's length changed: the groove is no longer applied to all tracks; "
+                     "it plays on " + (", ".join(f"track {t}" for t in use.tracks) or "no track"))
+        self._grids_seen = None
+        self._save_grooves()
+
+    cued_name: str | None = None  # (a switch on its way: the scene that comes, or "track n: <sequence>")
+    cued_tracks: list[int] | None = None  # (... the tracks that switch then; None: all)
 
     def playhead(self) -> dict | None:
         """Where the device plays now, for the page to show the notes sounding: {"beat" (now), "origin" (the patterns
-        loop from it), "tempo", "switch_at" (a sequence switch's beat: the origin from then on)}; None: not
-        playing, or the device does not say."""
+        loop from it), "origins" (each track's own, where its sequence was started: {track: beat}), "tempo",
+        "switch_at" (a switch's beat: the origin of its tracks from then on), "switch_tracks" (they; None: all)};
+        None: not playing, or the device does not say."""
         fn = getattr(self.backend.real, "position", None)
         try:
             p = fn() if fn is not None else None
@@ -2330,15 +2783,24 @@ class Session:
         if not p:
             return None
         beat = p["beat"] + (time.monotonic() - p["at"]) * p["tempo"] / 60
-        return {"beat": beat, "origin": p["origin"], "tempo": p["tempo"], "switch_at": p.get("switch_at")}
+        to_dev = self.backend.to_device()
+        dev_origins = p.get("origins") or []
+        origins = {o: dev_origins[d - 1] for o, d in to_dev.items() if 1 <= d <= len(dev_origins)}
+        sw = p.get("switch_tracks")
+        if sw is not None:
+            sw = sorted(o for o, d in to_dev.items() if d in sw)
+        return {"beat": beat, "origin": p["origin"], "origins": origins, "tempo": p["tempo"],
+                "switch_at": p.get("switch_at"), "switch_tracks": sw}
 
     def cued(self) -> dict | None:
-        """A sequence switch on its way: {"name", "in_s" (from now)}, else None."""
+        """A switch on its way: {"name" (the scene; a track's: "track n: <sequence>"), "tracks" (that switch;
+        None: all), "in_s" (from now)}, else None."""
         fn = getattr(self.backend.real, "cue", None)
         cue = fn() if fn is not None else None
         if cue is None or self.cued_name is None:
             return None
-        return {"name": self.cued_name, "in_s": max(0.0, (cue.get("in_s") or 0) - (time.monotonic() - cue["since"]))}
+        return {"name": self.cued_name, "tracks": self.cued_tracks,
+                "in_s": max(0.0, (cue.get("in_s") or 0) - (time.monotonic() - cue["since"]))}
 
     def _replay(self) -> str:
         """Ostinato's sequence (new) onto the device, where it fits; else the link waits. -> in words."""
@@ -2357,31 +2819,48 @@ class Session:
         return "playing on the device (linked)"
 
     def compare_state(self, name: str | None = None) -> list[str]:
-        """What differs between a saved sequence (the one last loaded) and Ostinato's sequence now, track by track."""
+        """A scene (the one started last), against what the tracks play now, track by track; a file: what it holds
+        against the project."""
         from . import states as S
 
-        s = S.read(name) if name else self.loaded
-        if s is None:
-            raise S.StateError("no sequence is loaded (load one first)")
+        if name and S.is_file(name):
+            s = S.read(name)
+            out = []
+            for t in s.project.tracks:
+                n = t.track
+                if n > len(self.project.tracks):
+                    out.append(f"track {n}: not in the project")
+                    continue
+                cur = self.project.track(n)
+                diffs = []
+                if (t.sound or None) != (cur.sound or None):
+                    diffs.append(f"sound {cur.sound or '-'} -> {t.sound or '-'}")
+                if (t.level_db, t.pan, t.muted) != (cur.level_db, cur.pan, cur.muted):
+                    diffs.append("mix differs")
+                if not S.same_notes(t.seq, cur.seq):
+                    diffs.append(f"notes differ ({len(cur.seq.sounding())} now, {len(t.seq.sounding())} there)")
+                out.append(f"track {n}: " + ("; ".join(diffs) if diffs else "the same"))
+            if s.project.tempo != self.project.tempo:
+                out.append(f"tempo {self.project.tempo:g} -> {s.project.tempo:g}")
+            return out
+        name = name or (self.loaded.name if self.loaded is not None else self.project.scene)
+        if name is None:
+            raise S.StateError("no scene is started (start one first)")
+        if not self.project.has_scene(name):
+            raise S.StateError(f"no scene {name!r} in the project")
+        sc = self.project.find_scene(name)
         out = []
-        for t in s.project.tracks:
-            n, cur = t.track, self.project.track(t.track)
-            diffs = []
-            if (t.sound or None) != (cur.sound or None):
-                diffs.append(f"sound {cur.sound or '-'} -> {t.sound or '-'}")
-            if (t.level_db, t.pan, t.muted) != (cur.level_db, cur.pan, cur.muted):
-                diffs.append("mix differs")
-            if (s.signatures or {}).get(n, "auto") != self.signature_setting(n):
-                diffs.append(f"time signature {self.signature_setting(n)} -> {(s.signatures or {}).get(n, 'auto')}")
-            if not S.same_notes(t.seq, cur.seq):
-                diffs.append(f"notes differ ({len(cur.seq.sounding())} now, {len(t.seq.sounding())} saved)")
-            out.append(f"track {n}: " + ("; ".join(diffs) if diffs else "as saved"))
-        if s.project.tempo != self.project.tempo:
-            out.append(f"tempo {self.project.tempo:g} -> {s.project.tempo:g}")
-        if s.groove is not None:
-            now, saved = self._groove_normal(self._groove_data()), self._groove_normal(s.groove)
-            out.append("grooves: as saved" if now == saved else
-                       "grooves: " + self._groove_summary() + " -> " + self._groove_summary(s.groove))
+        for t in self.project.tracks:
+            now = "stopped" if t.stopped else f"plays {t.clip.name!r}"
+            c = sc.slots.get(t.id)
+            if t.id in sc.slots and c is None:
+                out.append(f"track {t.track}: {now}" + (f", as in {name!r}" if t.stopped else f" ({name!r} stops it)"))
+            elif c is None or not t.has(c):
+                out.append(f"track {t.track}: not in {name!r}; {now}")
+            elif c == t.active and not t.stopped:
+                out.append(f"track {t.track}: {now}, as in {name!r}")
+            else:
+                out.append(f"track {t.track}: {now} ({name!r} has {t.find(c).name!r})")
         return out
 
     def restore_exact(self, name: str, source: str = "server") -> list[str]:
@@ -2392,7 +2871,7 @@ class Session:
         s = S.read(name)
         b = self.backend
         if s.exact is None:
-            raise S.StateError(f"the sequence {s.name!r} has no exact copy of a device")
+            raise S.StateError(f"{s.name!r} has no exact copy of a device")
         if not (b.states and b.states.exact_supported()):
             raise NotSupported("this device cannot take an exact copy")
         if (s.made_with or {}).get("backend") != b.name:

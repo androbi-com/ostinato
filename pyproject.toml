@@ -38,7 +38,12 @@ module-name = "ostinato"
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+    "pytest-xdist>=3.8.0",
 ]
 build = [
     "pyinstaller>=6.11",
 ]
+
+[tool.pytest.ini_options]
+# the tests run in parallel, a process per core (pytest-xdist); -p no:xdist (or -n 0) runs them one by one
+addopts = "-n auto"

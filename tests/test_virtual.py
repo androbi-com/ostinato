@@ -14,6 +14,13 @@ from ostinato.model import Event, Grid, GrooveUse, Note, Sequence
 from ostinato.session import Session
 
 
+
+def project_file():
+    """The project in use, in its folder."""
+    from ostinato import projects as PJ
+
+    return PJ.project_dir(PJ.current()) / "project.json"
+
 def q64(values) -> list[int]:
     """Groove values (exact fractions of a step) in whole 1/64 of a step, rounded: as an FM-1 plays them."""
     return [round(v * 64) for v in values]
@@ -150,12 +157,56 @@ def test_origin_and_boundary():
     assert r.s.boundary("pattern", 4) == 6 and r.s.boundary("bar", 4) == 4 and r.s.boundary("beat", 4) == 2
     assert r.s.boundary("now", 4) == r.s.pos
     r.play(6)
-    r.s.origin = 6.5  # (a switch at 6.5: the patterns start there)
+    r.s.set_origin(6.5)  # (a switch at 6.5: the patterns start there)
     r.s.set_pattern(0, seq(ev(0, 72), steps=8))
     r.sent.clear()
     r.play(9)
     assert [b for b, k in r.ons(0)] == [6.516, 8.516]  # (from the switch on: 6.5 and 8.5, in 1/64 pieces)
     assert r.s.boundary("pattern", 4) == 12.5
+
+
+def test_a_track_of_its_own():
+    """A track's sequence started on its own: it starts at the end of its own pattern, and loops from there; the
+    others go on as they were."""
+    r = Rig()
+    r.s.set_pattern(0, seq(ev(0, 60), steps=12))  # (3 beats)
+    r.s.set_pattern(1, seq(ev(0, 64), steps=16))  # (4 beats)
+    r.play(4.5)
+    assert r.s.boundary("pattern", 4, {0}) == 6 and r.s.boundary("pattern", 4, {1}) == 8
+    assert r.s.boundary("pattern", 4, {0, 1}) == 8  # (the latest of them)
+    r.s.set_origin(5.0, {0})
+    assert r.s.origins[:2] == [5.0, 0.0] and r.s.origin == 0.0
+    assert r.s.boundary("pattern", 4, {0}) == 5  # (from its own origin now: it starts there)
+    r.s.set_pattern(0, seq(ev(0, 72), steps=8))  # (2 beats, from 5)
+    r.sent.clear()
+    r.play(10)
+    assert [round(b) for b, k in r.ons(0)] == [5, 7, 9] and {k for _, k in r.ons(0)} == {72}
+    assert [round(b) for b, k in r.ons(1)] == [8]  # (track 2 as before)
+
+
+def test_track_switch(rig):
+    p, outs, events = rig
+    pattern(p, 0, seq(ev(0, 60), steps=12))  # (3 beats)
+    pattern(p, 1, seq(ev(0, 64), steps=16))  # (4 beats)
+    p.handle("tempo", {"tempo": 240})
+    p.handle("play", {})
+    assert wait_for(lambda: outs and any(m[0] == 0x90 for m in outs[0].sent))
+    assert p.handle("hold", {"tracks": [1]}) == {"held": True}
+    pattern(p, 0, seq(ev(0, 72), steps=8))
+    r = p.handle("release", {"at": "pattern"})
+    assert r["at"] % 3 == 0
+    pos = p.handle("position", {})
+    assert pos["switch_at"] == r["at"] and pos["switch_tracks"] == [1]
+    assert wait_for(lambda: any(e.get("event") == "switched" for e in events))
+    assert p.seq.origins[0] == r["at"] and p.seq.origins[1] == 0.0 and p.seq.origin == 0.0
+    assert p.handle("position", {})["origins"][:2] == [r["at"], 0.0]
+    # two tracks on their way: the second joins the first's switch
+    p.handle("hold", {"tracks": [1]})
+    p.handle("hold", {"tracks": [2]})
+    assert p.pending["only"] == {0, 1}
+    p.handle("hold", {})
+    assert p.pending["only"] is None  # (then all)
+    p.handle("stop", {})
 
 
 def test_sequence_switch(rig):
@@ -213,10 +264,51 @@ def test_playhead(virtual):
         a = s.playhead()
         time.sleep(0.2)
         b = s.playhead()
-        assert set(a) == {"beat", "origin", "tempo", "switch_at"} and b["beat"] > a["beat"]
+        assert set(a) == {"beat", "origin", "origins", "tempo", "switch_at", "switch_tracks"}
+        assert b["beat"] > a["beat"] and set(a["origins"]) == {1, 2, 3, 4}
     finally:
         s.set_playing("stop")
     assert wait_for(lambda: s.playhead() is None)
+
+
+def test_a_track_switches_alone(virtual, monkeypatch):
+    """While it plays, a track's other sequence starts at the end of that track's own pattern; the others go on."""
+    monkeypatch.setenv("OSTINATO_SEQUENCE_SWITCH", "pattern")
+    s = Session(virtual)
+    s.set_tempo(240)
+    s.new_track_sequence(2, "B", copy=True)
+    s.set_playing("play")
+    try:
+        assert wait_for(lambda: s.playhead() is not None)
+        out = s.play_sequence(2, s.project.track(2).clips[0].name)
+        assert any("it starts in" in x for x in out)
+        c = s.cued()
+        assert c is not None and c["tracks"] == [2]
+        ph = s.playhead()
+        assert ph["switch_tracks"] == [2] and ph["switch_at"] is not None
+        assert wait_for(lambda: s.playhead()["origins"][2] == ph["switch_at"])
+        assert s.playhead()["origins"][1] == 0.0  # (track 1 goes on from where it was)
+    finally:
+        s.set_playing("stop")
+
+
+def test_starting_a_clip_or_scene_starts_the_playback(virtual, monkeypatch):
+    """While nothing plays, starting a clip or a scene starts the playback (the setting launch_starts_playback);
+    playing already, or the setting off: nothing more."""
+    s = Session(virtual)
+    first = s.project.track(1).clip.name
+    s.new_track_sequence(1, "B")
+    s.play_sequence(1, first)
+    assert not s.playing()
+    monkeypatch.setenv("OSTINATO_LAUNCH_STARTS", "0")
+    assert s.launch_playback() is None and not s.playing()
+    monkeypatch.setenv("OSTINATO_LAUNCH_STARTS", "1")
+    s.play_sequence(1, "B")
+    try:
+        assert s.launch_playback() == "the playback starts" and wait_for(lambda: s.playing())
+        assert s.launch_playback() is None  # (playing already)
+    finally:
+        s.set_playing("stop")
 
 
 def test_solo(virtual):
@@ -229,6 +321,9 @@ def test_solo(virtual):
     assert [s.track_soloed(t) for t in (1, 2, 3, 4)] == [False, False, True, False]
     assert s.set_track_solo(1, True) and virtual.mixer.soloed() == {1, 3}
     assert s.set_track_solo(3, False) is False and virtual.mixer.soloed() == {1}
+    assert s.set_track_solo(2, True, exclusive=True) and virtual.mixer.soloed() == {2}  # (the others' solo goes)
+    s.set_track_solo(2, False)
+    s.set_track_solo(1, True)
     s.set_track_solo(1, False)
     assert virtual.mixer.soloed() == set()
     with pytest.raises(ValueError):
@@ -447,27 +542,29 @@ def test_write_read_undo(virtual):
 
 
 def test_keys_are_ostinatos(virtual, cfgdir):
-    """One shared key, a track of its own; kept by Ostinato (keys.json), not by the device."""
+    """The project's key, or a clip's own (set through its track: the clip it plays); kept by Ostinato, not by the
+    device."""
     s = Session(virtual)
     assert virtual.keys is None and "keys" not in virtual.capabilities()
     assert (s.key(1).root, s.key(1).scale) == (0, "major") and s.key(4) is None
     assert "major" in s.engine.run_once(1, "chord_progression")["scale"]
     assert all(p % 12 in (0, 2, 4, 5, 7, 9, 11) for e in s.read(1).events for p in e.pitches)
     s.set_key(None, "Bb", "dorian")
-    assert (s.key(2).root, s.key(2).scale) == (10, "dorian") and s.follows_shared(2)
+    assert (s.key(2).root, s.key(2).scale) == (10, "dorian") and not s.own_key(2)
     assert "dorian" in s.engine.run_once(3, "chord_progression")["scale"]
-    s.set_key(3, scale="lydian")  # (its own: the root stays)
-    assert (s.key(3).root, s.key(3).scale) == (10, "lydian") and not s.follows_shared(3)
-    s.set_key(None, "D")  # (the shared key's root: track 3 keeps its own)
+    s.set_key(3, scale="lydian")  # (the clip it plays: its own; the root stays)
+    assert (s.key(3).root, s.key(3).scale) == (10, "lydian") and s.own_key(3)
+    assert s.project.track(3).clip.key == (10, "lydian")
+    s.set_key(None, "D")  # (the project's root: track 3's clip keeps its own)
     assert (s.key(1).root, s.key(1).scale, s.key(3).root) == (2, "dorian", 10)
-    assert "own: track 3" in s.set_key_text()
+    assert "clips with their own: track 3" in s.set_key_text()
     with pytest.raises(ValueError, match="not a root"):
         s.set_key(None, "H")
     with pytest.raises(ValueError, match="drum track"):
         s.set_key(4, "C")
     assert (Session(virtual).key(3).scale, Session(virtual).key(1).root) == ("lydian", 2)  # (kept)
     s.set_key(3, shared=True)
-    assert s.follows_shared(3) and s.key(3).scale == "dorian"
+    assert not s.own_key(3) and s.key(3).scale == "dorian"
     assert "scale" not in DeviceSetup.describe()["schema"]
 
 
@@ -482,27 +579,31 @@ def test_key_of_older_settings(cfgdir):
     assert not DeviceSetup.load_config().notes
 
 
-def test_saved_sequences(virtual):
-    """A saved sequence is Ostinato's sequence in a file: loading it makes it Ostinato's again (notes, sounds,
-    tempo, keys), and the device plays it."""
+def test_scenes(virtual):
+    """A scene starts a sequence of each track: its notes come back; the sounds, tempo and keys are the tracks' and
+    the project's, and stay. The device plays it."""
     s = Session(virtual)
     s.write(1, seq(ev(0, 60, accent=True), ev(3, Note(62, 90, "ghost", 2))), "a")
     s.set_sound(1, "Flute")
-    s.set_tempo(99)
-    s.set_key(2, "E", "phrygian")
     s.save_state("sketch")
-    s.clear(1)
+    s.new_sequence("other")
+    assert s.read(1).events == [] and s.instrument(1) == "Flute"
+    s.write(1, seq(ev(4, 64)), "b")
     s.set_sound(1, "Oboe")
     s.set_tempo(150)
-    s.set_key(2, shared=True)
-    assert "notes differ" in "\n".join(s.compare_state("sketch"))
+    s.set_key(2, "E", "phrygian")
     out = s.load_state("sketch")
     assert out[-1] == "playing on the device (linked)"
-    assert [x for x in s.compare_state() if not x.endswith("as saved")] == []
-    assert s.instrument(1) == "Flute" and s.tempo() == 99 and s.read(1).events[0].accent
-    assert virtual.dev.seq(1).events[0].accent and virtual.dev.state["project"]["tempo"] == 99  # (played)
+    assert all("as in 'sketch'" in x for x in s.compare_state())
+    assert s.instrument(1) == "Oboe" and s.tempo() == 150 and s.read(1).events[0].accent
+    assert virtual.dev.seq(1).events[0].accent and virtual.dev.state["project"]["tempo"] == 150  # (played)
+    assert (s.key(2).root, s.key(2).scale) == (0, "major")  # (the key was "other"'s clip's own)
+    s.load_state("other")
     assert (s.key(2).root, s.key(2).scale) == (4, "phrygian")
-    assert s.undo(1) == "load sketch" and s.read(1).events == []  # (the notes before it)
+    s.load_state("sketch")
+    assert s.undo_depth(1) == 0  # (another sequence: its own undo)
+    s.load_state("other")
+    assert [e.pitches for e in s.read(1).sounding()] == [[64]]
     with pytest.raises(ValueError):
         s.restore_exact("sketch")
 
@@ -527,14 +628,13 @@ def test_a_sketch_goes_to_the_fm1_and_back(virtual, sloop):
     assert [e.pitches for e in f.read(4).sounding()] == [[36], [38]]
     assert f.track_level(2).text == "-20.0dB" and f.tempo() == 99 and b.tempo.tempo() == 99
     assert any("not on the device" in e.text for e in f.log_entries if e.kind == "link")  # (no grand piano there)
-    assert f.undo(1) == "load from virtual"
     f.save_state("from fm1")
     s.load_state("from fm1", backup=False)
     assert [e.pitches for e in s.read(2).sounding()] == [e.pitches for e in f.read(2).sounding()]
 
 
 def test_groove_is_kept_by_ostinato(virtual, cfgdir):
-    """The groove is Ostinato's (in its sequence, project.json), not the device's: a new session has it, and knows
+    """The groove is Ostinato's (in its project, project.json), not the device's: a new session has it, and knows
     what is written into the device's tracks (that device's rendered.json)."""
     from ostinato.session import Session
 
@@ -543,7 +643,7 @@ def test_groove_is_kept_by_ostinato(virtual, cfgdir):
         s.write(t, seq(*[ev(i, 60) for i in range(16)]), "sixteenths")
     s.write(4, seq(*[ev(i, 42) for i in range(16)], kind="drums"), "hats")
     s.set_groove_preset("samba")
-    assert json.loads((cfgdir / "project.json").read_text())["grooves"]["groove"]["name"] == "samba"
+    assert json.loads(project_file().read_text())["grooves"]["groove"]["name"] == "samba"
     assert json.loads((cfgdir / "virtual_gm" / "rendered.json").read_text())["1"]["name"] == "samba"
     assert not (cfgdir / "grooves.json").exists()
     t = Session(virtual)
@@ -570,7 +670,6 @@ def test_groove_goes_to_the_fm1_and_back(virtual, sloop):
     assert all(e.offset == 0 for e in f.read(1).events)
     # and back: the sequence saved with the FM-1, onto the virtual device
     f.save_state("from fm1", exact=False)
-    s.set_groove(None)
     s.load_state("from fm1", backup=False)
     assert s.groove().name == "samba" and [round(e.offset * 4 * 64) for e in virtual.dev.seq(1).events[:4]] \
         == [0, 0, -8, -6]
@@ -695,6 +794,34 @@ def test_groove_on_tracks_of_different_lengths(virtual):
         s.set_groove([0, 10])
 
 
+def test_a_groove_counts_only_the_tracks_that_play(virtual):
+    """A stopped track plays nothing: the groove's grid, "all" and what plays the groove leave it out; it keeps its
+    place in the groove. A track that starts to play a clip the groove does not fit switches "all" off."""
+    from ostinato.session import Session
+
+    s = Session(virtual)
+    for t in (1, 2, 3):
+        s.write(t, seq(*[ev(i, 60) for i in range(16)]), "16")
+    s.write(4, seq(*[ev(i, 42) for i in range(16)], kind="drums"), "16")
+    s.set_groove([0, 10, -10, -10])
+    s.set_length(2, steps=6)  # (now: not all; 1, 3, 4)
+    s.set_groove_use(None, {3: False})
+    assert s.groove_use() == GrooveUse(False, [1, 4])
+    s.stop_track(2)
+    grid, why = s.groove_grid()
+    assert why is None and grid.steps == 16  # (2's 6 steps no longer count)
+    assert s.set_groove_use(True).all and s.groove_tracks() == [1, 3, 4]
+    s.stop_track(3)  # (stopping changes nothing)
+    assert s.groove_use().all and s.groove_tracks() == [1, 4]
+    s.play_sequence(3, s.project.track(3).clip.name)  # (it fits: still all)
+    assert s.groove_use().all and s.groove_tracks() == [1, 3, 4]
+    s.play_sequence(2, s.project.track(2).clip.name)  # (6 steps: all goes off, the tracks that fit keep it)
+    assert s.groove_use() == GrooveUse(False, [1, 3, 4]) and s.groove_tracks() == [1, 3, 4]
+    for t in (1, 2, 3, 4):
+        s.stop_track(t)
+    assert s.groove_grid() == (None, "no track plays a clip") and s.groove_tracks() == []
+
+
 def test_groove_use_rules():
     from ostinato.model import Groove, GrooveUse
 
@@ -749,11 +876,10 @@ def test_one_groove_and_its_tracks(virtual):
     off2 = s.set_groove_use(None, {2: False})  # (one by one from "all": every track that fits, then 2 off)
     assert not off2.all and off2.tracks == [1, 3, 4]
     s.set_groove_use(True)
-    # kept in a saved state
+    # the project's: starting a scene leaves it as it is
     s.set_groove_use(False, {3: False})
     s.save_state("swung")
-    s.set_groove(None)
-    assert s.groove() is None and s.groove_tracks() == []
+    s.new_sequence("other")
     s.load_state("swung")
     assert s.groove().values == [0, F(3, 20), -F(3, 20), -F(3, 20)] and s.groove_use() == GrooveUse(False, [1, 2, 4])
     with pytest.raises(ValueError):
@@ -926,7 +1052,7 @@ def test_own_grooves_kept_before_the_pool_become_pool_grooves(virtual, cfgdir):
     (cfgdir / "signatures.json").write_text(json.dumps({virtual.name: {"1": "6/8", "2": "auto"}}), encoding="utf-8")
     s2 = Session(virtual)
     assert s2.signature_setting(1) == "6/8" and s2.signature_setting(2) == "auto"
-    assert json.loads((cfgdir / "project.json").read_text())["signatures"] == {"1": "6/8"}
+    assert json.loads(project_file().read_text())["tracks"][0]["sequences"][0]["signature"] == "6/8"
     assert s2.groove_mode() == "pool"
     assert [p.title for p in s2.groove_pool()] == ["Track 2"]
     assert s2.groove_assign() == {1: "samba_low", 3: "samba_low"}  # (by its steps too: saved before it had a name)
@@ -1071,12 +1197,13 @@ def test_the_mix_is_in_db(virtual, sloop):
     converted when it is written there."""
     from ostinato.project import Project
 
-    p = Project.legacy().to_dict()
-    p["tracks"][1] = {**p["tracks"][1], "level": 104}
-    del p["tracks"][1]["level_db"]
-    p["tracks"][2] = {**p["tracks"][2], "level": 0}
-    del p["tracks"][2]["level_db"]
-    old = Project.from_dict(p)
+    from ostinato.project import empty_seq
+    from ostinato.states import seq_to_dict
+
+    def t(n, **kw):  # (a sequence as kept before tracks had sequences of their own)
+        return {"track": n, "kind": "melodic", "seq": seq_to_dict(empty_seq(False)), **kw}
+
+    old = Project.from_dict({"tempo": 120, "tracks": [t(1, level_db=0.0), t(2, level=104), t(3, level=0)]})
     assert old.track(2).level_db == -4.0 and old.track(3).level_db is None and old.track(1).level_db == 0.0
     s, (b, sim) = Session(virtual), sloop
     s.set_track_level(2, "-6dB")
