@@ -279,7 +279,6 @@ function Menu({ project, m }) {
     const t = project.tracks.find(x => x.track === m.track);
     if (!t) return null;
     const st = state.value, n = project.tracks.length;
-    const armed = !!(st && st.armed.length);
     // the clip in the Edit view goes with its track
     const move = async to => {
       const e = editing.value;
@@ -287,9 +286,9 @@ function Menu({ project, m }) {
       if (e && (e.track === t.track || e.track === to)) editing.value = { ...e, track: e.track === t.track ? to : t.track };
     };
     items = [
-      ["Delete", () => removeTrack(t), n < 2 || armed],
-      ["Move left", () => move(t.track - 1), t.track === 1 || armed],
-      ["Move right", () => move(t.track + 1), t.track === n || armed],
+      ["Delete", () => removeTrack(t), n < 2],
+      ["Move left", () => move(t.track - 1), t.track === 1],
+      ["Move right", () => move(t.track + 1), t.track === n],
     ];
   } else if (m.kind === "addtrack") {
     const add = kind => projectOp("add_track", { kind }, "Add track");
@@ -362,7 +361,6 @@ function ClipPanel({ project, st, track, id }) {
   }, [track, id, v]);
   if (!clip || !t) return null;
   const plays = !pt.stopped && pt.active_id === clip.id;
-  const armed = st.armed.find(a => a.track === t.track);
   const known = data && !data.error;
   return html`
       <div class="clip-dialog-pattern">
@@ -376,7 +374,7 @@ function ClipPanel({ project, st, track, id }) {
           <button aria-pressed=${view === "roll"} onClick=${() => setView("roll")}>Steps</button>
           <button aria-pressed=${view === "staff"} onClick=${() => setView("staff")}>Staff</button></div>
       </div>
-      ${known && html`<${Algorithms} t=${t} st=${st} data=${data} armed=${armed} clip=${clip} plays=${plays} />`}
+      ${known && html`<${Algorithms} t=${t} st=${st} data=${data} clip=${clip} />`}
       <div class="clip-dialog-notes">
         ${view === "staff" ? html`<${Staff} track=${t.track} clip=${clip.id} />` : html`<${Roll} data=${plays || !data || data.error ? data : { ...data, unlit: true }} />`}
       </div>`;

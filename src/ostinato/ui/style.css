@@ -118,7 +118,6 @@ button.mute.ready.on { background: var(--active); border-color: var(--active); c
 .algo-line { padding-left: calc(var(--lead) - 38px); }
 select.algo { width: auto; min-width: 0; padding: 3px 6px; font-size: 13px; }
 
-.armed-chip.small { padding: 1px 8px; font-size: 12px; }
 
 .track-num {
   width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; font-weight: 700;
@@ -159,14 +158,6 @@ select.track-title.sound { max-width: 260px; font: inherit; font-weight: 600; }
 .staff .loading { color: #777; padding: 24px; text-align: center; }
 .empty { color: var(--muted); padding: 10px 16px 14px; font-style: italic; }
 
-.armed-chip {
-  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px; font-size: 13px;
-  background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-weight: 600;
-}
-.armed-chip .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
-  animation: pulse 1.6s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: .25; } }
-.armed-info { color: var(--muted); font-size: 13px; flex-basis: 100%; }
 
 /* ---- settings */
 .setup-group h2 { font-size: 15px; margin: 26px 0 10px; color: var(--muted); font-weight: 600; text-transform: uppercase;
@@ -379,10 +370,6 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
 .pool-tag:hover { border-color: var(--muted); color: var(--ink); }
 .pool-tag[aria-pressed="true"] { background: var(--grid); color: var(--ink); border-color: var(--accent); font-weight: 600; }
 
-/* the Transfer tab */
-.transfer-link .row { gap: 10px; margin: 4px 0; }
-.transfer-tracks td.diff { color: var(--warn); }
-.transfer-tracks td.same { color: var(--ok); }
 .link-tag { cursor: pointer; margin-left: 8px; }
 
 .folder-offer { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; margin: 0 0 12px; font-size: 13px; }
@@ -571,7 +558,6 @@ dialog.save-as .dialog-buttons { display: flex; justify-content: flex-end; gap: 
 .gen-compact-foot { padding-left: 0; gap: 8px; min-height: 26px; margin-top: 2px; }
 .gen-compact-foot .gen-plan { margin: 0; flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gen-compact-foot .group { display: flex; align-items: center; gap: 6px; }
-.gen-compact-foot .armed-info { flex-basis: auto; }
 /* the clip in the Edit view */
 .cell.edited .cell-play { outline: 2px solid var(--ink); outline-offset: 1px; }
 .clip-dialog-pattern .clip-title { font-size: 14px; }

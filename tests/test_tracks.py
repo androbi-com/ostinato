@@ -1,6 +1,5 @@
 """Any number of tracks (1..model.MAX_TRACKS): adding and removing them (the ones after a removed track move up one,
-with all that is theirs), the virtual device playing them on channels of one or more ports, and a device with tracks
-of its own (the FM-1) playing the tracks chosen for it."""
+with all that is theirs), the virtual device playing them on channels of one or more ports."""
 import json
 
 import pytest
@@ -18,7 +17,7 @@ def virtual(cfgdir):
     (cfgdir / "virtual_gm").mkdir()
     (cfgdir / "virtual_gm" / "device.json").write_text('{"output": "none"}')
     b = VirtualBackend()
-    b.start(None)
+    b.start()
     yield b
     b.stop()
 
@@ -37,12 +36,11 @@ def test_tracks_added_and_removed_are_renumbered():
     for k in ("drums", "melodic", "melodic"):
         p.add_track(k)
     p.signatures = {2: "7/8", 4: "3/4"}
-    p.device_tracks = {"fm1_sloop": [1, 2, 4]}
     p.remove_track(3)
     assert [(t.track, t.kind) for t in p.tracks] == [(1, "melodic"), (2, "drums"), (3, "melodic")]
-    assert p.signatures == {2: "7/8", 3: "3/4"} and p.device_tracks == {"fm1_sloop": [1, 2, 3]}
+    assert p.signatures == {2: "7/8", 3: "3/4"}
     q = Project.from_dict(json.loads(json.dumps(p.to_dict())))
-    assert [t.kind for t in q.tracks] == ["melodic", "drums", "melodic"] and q.device_tracks == p.device_tracks
+    assert [t.kind for t in q.tracks] == ["melodic", "drums", "melodic"]
     while len(p.tracks) < MAX_TRACKS:
         p.add_track("melodic")
     with pytest.raises(ValueError, match=str(MAX_TRACKS)):
@@ -98,7 +96,6 @@ def test_the_session_moves_a_track(virtual):
     s.set_key(4, "D", "dorian")
     s.set_track_muted(3, True)
     s.set_track_feel(3, 0.1)
-    s.project.device_tracks = {"fm1_sloop": [1, 3]}
     out = s.move_track(3, 4)  # (the drums from 3 to 4)
     assert out == "track 3 (drums) moved to 4; track 4 moved to 3"
     assert [t.kind for t in s.tracks()] == ["melodic", "melodic", "melodic", "drums"]
@@ -106,7 +103,7 @@ def test_the_session_moves_a_track(virtual):
     assert [e.pitches for e in s.read(4).sounding()] == [[38]] and s.undo_depth(4) == 2 and s.track_muted(4)
     assert s.track_feels().get(4) is not None and s.track_feels().get(3) is None
     assert [e.pitches for e in s.read(3).sounding()] == [[67]] and str(s.read(3).meter) == "3/4"
-    assert s.key(3).scale == "dorian" and s.project.device_tracks == {"fm1_sloop": [1, 4]}
+    assert s.key(3).scale == "dorian"
     assert [e.pitches for e in s.undo(4) and s.read(4).sounding()] == [[36]]
     assert "tracks 1-3 renumbered (+1)" in s.move_track(4, 1)
     assert [t.kind for t in s.tracks()] == ["drums", "melodic", "melodic", "melodic"]
@@ -175,34 +172,3 @@ def test_the_channels_of_before_become_the_drum_channel(cfgdir):
     path.write_text(json.dumps({"output": "none", "channels": {"track_1": 1, "track_2": 2, "track_3": 3, "track_4": 11}}))
     c = DeviceSetup.load_config()
     assert c.values["drum_channel"] == 11 and not c.notes and "channels" not in json.loads(path.read_text())
-
-
-# ---------------------------------------------------------------------- a device with tracks of its own
-
-def test_the_fm1_plays_the_tracks_chosen(virtual, sloop):
-    s, (b, sim) = Session(virtual), sloop
-    for k in ("drums", "melodic", "melodic", "melodic", "drums"):
-        s.add_track(k)
-    for t, pitch in ((1, 60), (3, 62), (4, 64), (5, 65)):
-        s.write(t, seq(ev(0, pitch)), "m")
-    s.write(2, seq(ev(0, 36), kind="drums"), "d")
-    s.write(6, seq(ev(0, 38), kind="drums"), "d")
-    f = Session(b, previous=s)
-    ch = f.device_choice_info()
-    assert ch["max"] == {"melodic": 3, "drums": 1} and ch["default"]
-    assert ch["chosen"] == [1, 2, 3, 4] and ch["map"] == {"1": 1, "3": 2, "4": 3, "2": 4}  # (the drums on track 4)
-    assert not any(f.fit_report().values())  # (track 5 and 6: not played, not in the way)
-    f.send_to_device()
-    assert [e.pitches for e in b.reader.read(2).sounding()] == [[62]] and \
-        [e.pitches for e in b.reader.read(4).sounding()] == [[36]]
-    f.set_device_tracks([5, 6])
-    assert f.backend.to_device() == {5: 1, 6: 4} and f.link == "on"
-    assert [e.pitches for e in b.reader.read(1).sounding()] == [[65]] and b.reader.read(2).sounding() == [] and \
-        [e.pitches for e in b.reader.read(4).sounding()] == [[38]]  # (the device's tracks left over: emptied)
-    with pytest.raises(ValueError, match="1 drum track"):
-        f.set_device_tracks([2, 6])
-    assert f.track_level(1).text and f.read(1).sounding()  # (a track not played: Ostinato's own mix and notes)
-    f.remove_track(1)  # (the choice follows: 4, 5)
-    assert f.project.device_tracks["fm1_sloop"] == [4, 5]
-    f.set_device_tracks(None)
-    assert f.device_choice_info()["default"]

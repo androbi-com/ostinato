@@ -155,11 +155,11 @@ def test_a_chord_held_over_the_loop():
 
 # ---------------------------------------------------------------- the other tracks a run can read
 
-def test_a_run_reads_the_other_tracks(sloop):
+def test_a_run_reads_the_other_tracks(device):
     from ostinato import generative as G
     from ostinato.session import Session
 
-    b, _ = sloop
+    b = device
     s = Session(b)
     cls = G.get("melodic_swapper")
     _, ctx = s.engine._context(2, cls, cls.load_config())

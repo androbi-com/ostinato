@@ -196,8 +196,8 @@ def test_vary_from_the_original(cfgdir):
     assert "the original's rhythm is not the track's any more" in res.summary[-1]
 
 
-def test_the_engine_keeps_a_series(sloop):
-    b, sim = sloop
+def test_the_engine_keeps_a_series(device):
+    b = device
     s = Session(b)
     before = s.read(1)
     pitches = lambda q: [e.pitches for e in q.sounding()]  # noqa: E731

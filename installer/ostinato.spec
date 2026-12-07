@@ -14,7 +14,7 @@ ICON = os.path.join(ROOT, "build", "ostinato.ico")  # (written by the build scri
 
 hidden = (collect_submodules("ostinato") + collect_submodules("uvicorn") + collect_submodules("mcp")
           + collect_submodules("pystray") + ["rtmidi", "mido.backends.rtmidi"])
-datas = (collect_data_files("ostinato")  # the page, the algorithms' and backends' defaults, the simulator's data
+datas = (collect_data_files("ostinato")  # the page, the algorithms' and backends' defaults
          + collect_data_files("verovio")  # its fonts and resources: the staffs
          + collect_data_files("music21", excludes=["corpus/**"])  # (not its sheet-music library: unused, 90 MB)
          + collect_data_files("resvg_py"))

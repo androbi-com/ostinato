@@ -1,22 +1,22 @@
 # Ostinato: technical notes
 
-Ostinato lets Claude (Desktop and Code) and a browser page read and write music on a device. There are two today:
-
-- the **virtual device** (`virtual_gm`): a sequencer in the computer that plays on a General MIDI synth. With it Ostinato
-  works standalone, without hardware;
-- an **M-VAVE FM-1 running SLOOP** ([isod89/sloop-fm1](https://github.com/isod89/sloop-fm1)) over USB-MIDI (`fm1_sloop`).
+Ostinato is an Ableton-inspired session player for experimenting with generative algorithms. Claude (Desktop and
+Code) and a browser page read and write its music, which plays on a device. There is one today: the **virtual device**
+(`virtual_gm`), a sequencer in the computer that plays on a General MIDI synth (or sends the notes to an instrument of
+yours). Ostinato began as a generative backend for the M-VAVE FM-1 running SLOOP; that backend is kept in git (tag
+`fm1-last`, branch `fm1`); [DeviceFM-1.md](DeviceFM-1.md) lists what went with it (and the generic parts only it used)
+and how to bring a hardware device back.
 
 Everything musical (sequences, scales and key signatures, time signatures, staffs, note import, generative algorithms,
-gestures, undo, saved states) is generic; only getting things out of a device and into it is device-specific, in a
-**backend** that offers what it can as **capabilities**. One device is in use at a time; it can be changed while
-the server runs.
+undo, scenes) is generic; only getting things into a device is device-specific, in a **backend** that offers what it
+can as **capabilities**.
 
 ## How it fits together
 
 ```
  Claude Desktop chat --stdio--> ostinato-mcp (shim) --+
- Claude Code session --stdio--> ostinato-mcp (shim) --+--HTTP 127.0.0.1:5317--> ostinato-device --USB MIDI--> FM-1
- browser (ostinato-device ui) ------------------------+                              or --pipe--> virtual-player --MIDI--> a GM synth
+ Claude Code session --stdio--> ostinato-mcp (shim) --+--HTTP 127.0.0.1:5317--> ostinato-device --pipe--> virtual-player --MIDI--> a GM synth
+ browser (ostinato-device ui) ------------------------+
 ```
 
 Inside `ostinato-device`:
@@ -28,40 +28,35 @@ Inside `ostinato-device`:
  session (generic)     the active backend, undo (Sequence snapshots), change log, generative engine, saved states,
        |               time signatures
  music (generic)       Sequence model, scales, keys and spelling, meters, text views, staffs, JSON / MIDI in, fitting
-       |               to a device's limits, generative algorithms, gestures (turn = vary, turn back = undo)
- backends              virtual_gm (the virtual device: standalone), fm1_sloop (FM-1 hardware with SLOOP firmware);
-                       later: others (e.g. a DAW)
+       |               to a device's limits, generative algorithms
+ backends              virtual_gm (the virtual device: standalone); later: others (hardware, a DAW)
 ```
 
 - **`ostinato-device`** is the device server: the only program that talks to the device. You start it yourself and
-  it runs until you stop it. It finds the FM-1's MIDI port, asks each backend whether the firmware is its own, and
-  runs that backend with a session. With nothing found it uses the virtual device by itself (`DeviceManager.
-  _auto_virtual`), and keeps looking every 3 s for a real one to offer; not after the user closed the virtual device,
-  while a real one is released, if it could not start, or with `--no-auto-virtual` (`OSTINATO_AUTO_VIRTUAL=0`). Asked
-  for, it is used any time (the page, the tray, `ostinato_use_virtual_device`, `--virtual`); it is left only when asked to. It serves the tools over MCP at
+  it runs until you stop it. It starts the virtual device with a session (`DeviceManager`); `ostinato_disconnect`
+  (Close on the page, the tray) closes it, `ostinato_connect` (Start) starts it again. It serves the tools over MCP at
   `http://127.0.0.1:5317/mcp` and the browser page, on this computer only; every request needs the token it writes
   to `device.json` in the setup folder at start (Host and Origin are checked too, so web pages cannot reach it). A
   new token is made at every start.
 - **`ostinato-mcp`** is what Claude starts: a stdio shim that knows nothing about devices. It gets the tools from the
   device server (and shows the list it saved last, `tools.json`, while it is not running), forwards each call, and
   tells Claude when the list changes. Claude Code does not refresh a running session's tools on that notice (tested):
-  after the very first start of `ostinato-device` or after an update that adds tools, restart Claude once. Without a
-  device the virtual device's tools are offered already, so using it needs no restart; a change to the FM-1 adds its own
-  three (`ostinato_parameters`, `ostinato_generative_mode`, `ostinato_link_info`).
+  after the very first start of `ostinato-device` or after an update that adds tools, restart Claude once. With the
+  device closed its tools are offered already (each says how to start it), so starting it needs no restart.
 
 ## The generic model (`ostinato/model.py`)
 
 - **Sequence**: a list of events, not a grid. An event has a start and a length in beats, one or more notes (pitch,
   velocity, level ghost/soft/normal/hard, ratchet), accent, slide, muted, a timing offset, and `extras`: the
-  backend's own per-event data (SLOOP: fill condition, parameter locks), carried through untouched. A step sequencer
+  backend's own per-event data (e.g. a step sequencer's fill conditions or parameter locks), carried through untouched. A step sequencer
   reports an optional **Grid** (step length, number of steps). Kind: melodic, chords, drums; drum notes are General
   MIDI voices (36 kick, 38 snare, 42 closed hat...), mapped by each backend to its own sounds.
 - **Meter**: a time signature (bar and beat lengths; 6/8, 9/8 and 12/8 have dotted-quarter beats), attached to each
   Sequence the session reads (below). It is not part of the notes: two Sequences compare equal whatever theirs.
-- **TrackInfo** (how many tracks and which kind: the backend says; SLOOP has 4), **Key** (root, generic scale name),
+- **TrackInfo** (how many tracks and which kind: the backend says), **Key** (root, generic scale name),
   **WriteLimits** (what a writer takes: step lengths, steps, notes at once, which articulations), **WriteReport**,
   **MixValue** (a level or pan on the device's own scale, with its text and, for a level in dB, where 0 dB is and dB
-  per unit), **DeviceEvent**, **ControlEvent** (an encoder turn or a button press).
+  per unit), **DeviceEvent**.
 
 ## Keys and key signatures (`ostinato/music/scales.py`)
 
@@ -72,16 +67,6 @@ Key in the page's main menu, ☰ in the header; default C major), which every me
 force: its playing clip's own, else the project's (`Session._key_in_force`). Tracks had keys of their own before: a
 project of then gives them to the track's clips without one (`Project.track_keys_to_clips`). Sixteen scales, chromatic
 (no key) included.
-
-A device with keys of its own has the `keys` capability (SLOOP: each synth track's ROOT / SCL), and the session keeps
-the two in step, per track and without loss (every Ostinato scale is one of SLOOP's):
-
-- **the device wins** when it is read (the session starts, everything read, a project loaded) and when a key is
-  changed on it (its ROOT, SCL, QNT, CHORD parameters, `KeyInfo.params`). Read whole, the most common key becomes the
-  project's; a track's key that differs goes to the clip it plays, as its own (a clip with a key of its own takes the
-  device's);
-- a key set in Ostinato is written to it (`KeyInfo.set_key`: ROOT and SCL; QNT, CHORD, TRN stay the device's). What it
-  cannot take is reported (a scale it lacks; CHORD / QNT on a chromatic track, which it plays in natural minor).
 
 A track's key decides:
 
@@ -104,57 +89,39 @@ The sequencers do not know them, so they are Ostinato's, a setting per track: **
   signature, with auto to whole beats. A MIDI file's signature is taken over when the track's is auto.
 - **A score of several tracks** shares its bars: equally long ones (3/4 with 6/8) keep their own signature, else the
   score is in the one most tracks have, and its caption says so.
-- **Limit**: the FM-1 does not tell a loaded project from a loaded sound, so fixed signatures stay when another project
-  is loaded on it.
 
 `Session.set_length` changes a pattern's steps and step length through the writer (undoable; the notes stay on their
-steps, those past the new end go: SLOOP's own LEN would keep them hidden).
+steps, those past the new end go).
 
 ## Backends and capabilities (`ostinato/backends/base.py`)
 
 A backend implements only what it can; the levels above check and degrade (no instrument name: a staff without part
 names; no key: no key signature, sharps; no writer: no writing tools; no transport: no play button).
 
-| Capability | Interface | What it gives | SLOOP | Virtual device |
-| --- | --- | --- | --- | --- |
-| `connection` | Connection | connect / disconnect / status / overview (always) | yes | yes (its process) |
-| `tracks` | Tracks | the tracks and their kind | 4 (3 synth, drums): the tracks chosen for it | any number (`flexible_tracks`, `set_track_kinds`) |
-| `reader` / `writer` | SequenceReader / SequenceWriter | a track's Sequence; write one within the device's WriteLimits | yes (steps <-> events) | yes (Sequences as they are) |
-| `keys` | KeyInfo | a device with keys of its own: its key of a track, setting it, its key settings in words, the scales it offers | per track (ROOT / SCL), kept in step with Ostinato's | - (Ostinato's keys) |
-| `instruments` | InstrumentInfo | a track's sound name | engine + preset, drum kit | GM sound, drum kit |
-| `tempo` | TempoInfo | tempo | yes | yes |
-| `tempo_control` | TempoControl | set the tempo, within the device's range | whole BPM, 40..240 | whole BPM, 40..240 |
-| `changes` | ChangeFeed | notices of edits made on the device | yes (pushes) | its process or output failing |
-| `parameters` | ParameterInfo | named parameters with values | yes | - |
-| `controls` | ControlInputs | knobs / buttons usable as triggers (generative mode) | the PHS knob, the keys | - |
-| `mixer` | TrackMixer | a track's mute, level and pan (as MixValues); optional solo (`soloed`, `set_soloed`) | yes | yes (dB on every track) |
-| `sounds` | SoundSelector | the sounds a track can take, grouped (e.g. by engine); set one by name | factory presets, kits | 128 GM sounds, 8 GS kits |
-| `states` | StateStore | the device's whole state as JSON-able data, written back by part; optionally an exact copy | yes, with exact copy | yes |
-| `transport` | TransportControl | play / stop / toggle, and whether it plays | protocol 12+ | yes |
+| Capability | Interface | What it gives | Virtual device |
+| --- | --- | --- | --- |
+| `connection` | Connection | connect / disconnect / status / overview (always) | yes (its process) |
+| `tracks` | Tracks | the tracks and their kind | any number (`set_track_kinds`) |
+| `writer` | SequenceWriter | write a track's Sequence within the device's WriteLimits | yes (Sequences as they are) |
+| `instruments` | InstrumentInfo | a track's sound name | GM sound, drum kit |
+| `tempo` | TempoInfo | tempo | yes |
+| `tempo_control` | TempoControl | set the tempo, within the device's range | whole BPM, 40..240 |
+| `changes` | ChangeFeed | notices of edits made on the device | its process or output failing |
+| `mixer` | TrackMixer | a track's mute, level and pan (as MixValues); optional solo (`soloed`, `set_soloed`) | yes (dB on every track) |
+| `sounds` | SoundSelector | the sounds a track can take, grouped (e.g. by engine); set one by name | 128 GM sounds, 8 GS kits |
+| `transport` | TransportControl | play / stop / toggle, and whether it plays | yes |
 
-**Tracks on a device** (`ostinato/devicemap.py`). A sequence has 1 to 256 tracks (`model.MAX_TRACKS`), melodic or
-drums in any order; an empty one has one melodic track. They are added at the end and removed anywhere (the Tracks
-tab, `ostinato_add_track` / `ostinato_remove_track`): the tracks after a removed one move up one, with their undo,
-time signatures, keys, grooves (pool assignments, push / lay back, the tracks "one groove" plays on) and the device
-choice; not the last track, not while the generative mode is armed. A track moves to another place the same way
+**Tracks on a device.** A sequence has 1 to 256 tracks (`model.MAX_TRACKS`), melodic or
+drums in any order; an empty one has one melodic track. They are added at the end and removed anywhere (+ Track and
+a track's ⋯ menu on the Session tab, `ostinato_add_track` / `ostinato_remove_track`): the tracks after a removed one
+move up one, with their undo, time signatures, keys and grooves (pool assignments, push / lay back, the tracks "one
+groove" plays on); not the last track. A track moves to another place the same way
 (Move left / right in a track's ⋯ menu on the Session tab, `ostinato_move_track`; `project.moved_to`): the ones between move one place, with all that is
-theirs (the algorithm choices and the active track too). The session talks to the backend through
-`MappedBackend`, which takes Ostinato's track numbers:
+theirs (the algorithm choices and the active track too). The device is given the tracks' kinds
+(`set_track_kinds`) before the sequence is pushed, and plays each track on its own number; until then a track it does
+not have (or has of the other kind) gets Ostinato's limits and is left out of its writes (`Session._on_device_tracks`).
 
-- A device that takes any number of tracks (`Backend.flexible_tracks`: the virtual device) is given their kinds
-  (`set_track_kinds`) before the sequence is pushed, and plays each track on its own number.
-- A device with tracks of its own (the FM-1: three melodic tracks and a drum track) plays the tracks chosen for it
-  (`Project.device_tracks[<backend>]`, on the Transfer tab or `ostinato_transfer` with `tracks`): at most as many of
-  each kind as it has, the melodic ones on its melodic tracks in order, the drum track on its drum track. By default:
-  the first melodic tracks and the first drum track. Its tracks that play none of the sequence's are emptied when the
-  sequence is sent. For a track it does not play, writes stay in Ostinato, the limits are Ostinato's own, the sounds to
-  choose from are those of a device track of the same kind, and the mix is Ostinato's; the device's notices about its
-  tracks come back with Ostinato's numbers. Taking the device's sequence adds tracks where Ostinato has fewer of a kind
-  than the device (when nothing was chosen).
-
-An external MIDI controller would be another implementation of `controls` (interface only for now). A hardware
-backend also has `probe` (found on the MIDI ports); the virtual device (`virtual`) is chosen by the user; one that cannot
-be found on the ports (e.g. a DAW) would be chosen by configuration. Adding a backend: a package
+Adding a backend (e.g. a DAW, or a hardware device again: see DeviceFM-1.md): a package
 `ostinato/backends/<name>/` with a `Backend` subclass, added to `BACKENDS` in `ostinato/backends/__init__.py`.
 
 ## Install and run
@@ -171,7 +138,7 @@ pulling changes. In `%APPDATA%\Claude\claude_desktop_config.json` (macOS: `~/Lib
 }
 ```
 
-Start the device server in a terminal (Ctrl+C stops it and releases the device):
+Start the device server in a terminal (Ctrl+C stops it and closes the device):
 
 ```
 uv run --directory C:\path\to\ostinato ostinato-device
@@ -183,26 +150,17 @@ uv run --directory C:\path\to\ostinato ostinato-device
 | `ostinato-device status` / `stop` | Is it running (which backend, connected?) / stop it from anywhere |
 | `ostinato-device ui` | Open the browser UI of the running device server |
 | `ostinato-device --port 5318` | Another HTTP port (or `OSTINATO_HTTP_PORT`) |
-| `ostinato-device --midi-port Felucca` | Only MIDI ports whose name contains this (or `OSTINATO_MIDI_PORT`) |
-| `ostinato-device --virtual` | Start with the virtual device at once, even with a device plugged in (or `OSTINATO_VIRTUAL=1`) |
-| `ostinato-device --no-auto-virtual` | Never the virtual device by itself when no device is found (or `OSTINATO_AUTO_VIRTUAL=0`) |
-| `ostinato-device --simulate [sloop]` | A simulated FM-1 with SLOOP (no hardware, silent; or `OSTINATO_SIMULATE`) |
 
 Settings: `settings.json` in the setup folder (the page's Settings tab, group General): the projects folder
-(`projects_folder`, `OSTINATO_PROJECTS_DIR`; empty: `Documents\Ostinato`), the staffs' names (`staff_names`), the chord names over them (`chord_symbols`), the HTTP port, the MIDI port, `start_virtual`, `auto_virtual`, the log level and for SLOOP
-`sloop_select_for_desc` (may select another track for a moment to read its engine's parameter names). Each can also be
+(`projects_folder`, `OSTINATO_PROJECTS_DIR`; empty: `Documents\Ostinato`), the staffs' names (`staff_names`), the chord names over them (`chord_symbols`), the HTTP port, how a scene or clip switches while it plays (`sequence_switch`), whether starting one starts the playback (`launch_starts_playback`) and the log level. Each can also be
 set by an environment variable, which wins over the file (a command-line option wins over both): `OSTINATO_STAFF_NAMES`, `OSTINATO_CHORD_SYMBOLS`,
-`OSTINATO_HTTP_PORT`, `OSTINATO_MIDI_PORT`, `OSTINATO_VIRTUAL`, `OSTINATO_AUTO_VIRTUAL`, `OSTINATO_LOG`,
-`SLOOP_SELECT_FOR_DESC`. Only environment variables: `OSTINATO_CONFIG_DIR` (the setup folder, default
-`%APPDATA%\ostinato`, elsewhere `~/.config/ostinato`) and `OSTINATO_SIMULATE`.
+`OSTINATO_HTTP_PORT`, `OSTINATO_SEQUENCE_SWITCH`, `OSTINATO_LAUNCH_STARTS`, `OSTINATO_LOG`.
+Only environment variables: `OSTINATO_CONFIG_DIR` (the setup folder, default
+`%APPDATA%\ostinato`, elsewhere `~/.config/ostinato`).
 
 The setup folder holds `settings.json` (the settings above), `device.json` / `device.lock` (while the device server runs), `tools.json` (its last tool
-list), `generators\` (the algorithms' setups and `gesture.json`), `current_project.json` (the project in use) and one folder per backend
-(`fm1_sloop\knob.json`; `virtual_gm\device.json`: its output and key, `virtual_gm\project.json`: its patterns).
-
-**One program talking to the device at a time.** The FM-1 answers one editor request at a time (with Windows MIDI
-Services several programs can open its port, but each receives every reply). Before using the official SLOOP web
-editor, release it with `ostinato_disconnect`; `ostinato_connect` takes it back (or Release / Reconnect in the UI).
+list), `generators\` (the algorithms' setups), `current_project.json` (the project in use) and one folder per backend
+(`virtual_gm\device.json`: its output and key, `virtual_gm\project.json`: its patterns).
 
 If the checkout is moved or renamed, uv's launchers in `.venv\Scripts` still point at the old path ("Failed to
 canonicalize script path"): `uv sync --reinstall`, or `uv run python -m pytest` meanwhile.
@@ -211,12 +169,9 @@ canonicalize script path"): `uv sync --reinstall`, or `uv run python -m pytest` 
 
 `ostinato-device ui` opens the device server's page in your browser. It shows:
 
-- **Header**: the backend, firmware and port, **▶ Play / ■ Stop** (with the `transport` capability; it follows the
-  device's own PLAY button), the tempo (a number field with the `tempo_control` capability: Enter, the arrows or
-  leaving the field sends it, Escape puts it back), and **Release** / **Reconnect** for the device. On the virtual
-  device: its MIDI output, **Close**, **Switch to ...** when a real device seems to be plugged in, and **Restart** if its
-  process ended.
-- Without a device the virtual device is used by itself; after **Close**, **Use the virtual device** brings it back.
+- **Header**: the device, its sound and MIDI output, **▶ Play / ■ Stop** (with the `transport` capability), the
+  tempo (a number field with the `tempo_control` capability: Enter, the arrows or leaving the field sends it, Escape
+  puts it back), and **Close** for the virtual device (**Start** after Close, **Restart** if its process ended).
 - **Session** (the first tab, `ui/grid.js`, its parts in `ui/clip.js`): the grid of clips (below, *The grid*); under it
   each track's mix: **M** (mute; orange while muted), **S** (solo, where the device has it, so far the virtual device:
   exclusive, Shift- or Ctrl-click adds; the others keep their mute; soloing a muted track unmutes it; yellow while
@@ -227,21 +182,16 @@ canonicalize script path"): `uv sync --reinstall`, or `uv run python -m pytest` 
   and **time signature**, the clip's key (the project's or its own), **Steps** / **Staff**; one line with **Apply**,
   the algorithm (grouped into *Create*, which replaces the notes, and *Vary*), the options it `asks` for (as they last
   ran on the track, kept by the browser per track and algorithm; else the Settings tab's), **Undo**, **Clear** (asks
-  first), **Save as default**; under it the plan of a run and, on the clip the track plays where the device has
-  `controls`, generative mode (**Drive from** a control such as the knob, **Arm**; armed, **Disarm** keeps the notes
-  and **Restore** goes back); then the notes as a step roll (or a drum grid: 8 rows holding the sounds in use, in the
+  first), **Save as default**; under it the plan of a run; then the notes as a step roll (or a drum grid: 8 rows holding the sounds in use, in the
   drum map's order, or the used ones only when there are more or they lie too far apart; `ui_server.drum_rows`) or a
-  staff, live: edits on the device, writes from Claude and generative runs show up within a second.
-- **States**: save the device now (name, note, with or without the exact copy); the saved states (Load, Delete); the
-  loaded state with its comparison with the device, track and part checkboxes, the exact-copy option and **Apply to
-  the device** (asks first).
-- **Settings**: a form for every setup (the algorithms, `gesture.json`, the backend's own: SLOOP's knob, the virtual
+  staff, live: writes from Claude, a controller and generative runs show up within a second.
+- **Settings**: a form for every setup (Ostinato's, the algorithms, the controllers, the backend's own: the virtual
   device's sound, clock and drum keys), generated from the defaults files and their `_ui` hints (`ui/form.js`, which
   the algorithm area shares; a choice `"@name"` offers the names in the setup's table `name`; `show_if`:
 `{"path": {"other path": value}}` shows a setting only with that value, e.g. a custom text with "custom"). Every change is saved
   at once (typing: after a pause) to your file in the setup folder (checked: a bad value falls back to its default, and
   the card says so; the form is drawn again only when the server changed a value); **Reset to defaults** removes it.
-- **Activity**: the change log (device edits, writes, runs, undos, sounds, mix, states, time signatures, play / stop, tempo, connection,
+- **Activity**: the change log (writes, runs, undos, sounds, mix, states, time signatures, play / stop, tempo, connection,
   changes of device).
 
 The page is for this computer only. The server listens on 127.0.0.1 and checks the `Host` header (against DNS
@@ -256,27 +206,24 @@ All named `ostinato_*`; tracks are numbered from 1, notes with 60 = C4.
 
 | Tool | Needs | What it does |
 | --- | --- | --- |
-| `ostinato_status`, `ostinato_connect`, `ostinato_disconnect`, `ostinato_list_midi_ports` | (the device server) | Status and overview (incl. playback); take / release the device; MIDI ports |
+| `ostinato_status`, `ostinato_connect`, `ostinato_disconnect`, `ostinato_list_midi_ports` | (the device server) | Status and overview (incl. playback); start / close the device; MIDI ports |
 | `ostinato_drum_map` | (the virtual device's own) | Its drum keys for an external sound: read, load a preset, give keys (by note, name or label such as "Slot 1") their voices |
-| `ostinato_use_virtual_device` | (the device server) | Work on the virtual device; `ostinato_connect` switches to a real one, `ostinato_disconnect` closes it |
-| `ostinato_show_track`, `ostinato_show_all_tracks` | reader | Text: `grid`, `list` (every detail), `roll` (piano roll); drums as a voice x step grid |
-| `ostinato_show_staff`, `ostinato_export_musicxml` | reader | Notation as an image, with key and time signatures and the names of written chords (Am, G7, Ab/C; `chord_symbols`); the same score as MusicXML, the names as `<harmony>` chord symbols |
-| `ostinato_track_data` | reader | A track's Sequence as structured data |
-| `ostinato_refresh`, `ostinato_changes` | reader | Re-read from the device; the change log |
-| `ostinato_scales`, `ostinato_set_key` | reader | Key (the project's, or the playing clip's own), scale notes, the device's key settings, notes outside the scale; the scales; set the project's key or a playing clip's own |
-| `ostinato_parameters` | parameters | A track's parameters or the globals |
+| `ostinato_show_track`, `ostinato_show_all_tracks` | - | Text: `grid`, `list` (every detail), `roll` (piano roll); drums as a voice x step grid |
+| `ostinato_show_staff`, `ostinato_export_musicxml` | - | Notation as an image, with key and time signatures and the names of written chords (Am, G7, Ab/C; `chord_symbols`); the same score as MusicXML, the names as `<harmony>` chord symbols |
+| `ostinato_track_data` | - | A track's Sequence as structured data |
+| `ostinato_changes` | - | The change log |
+| `ostinato_scales`, `ostinato_set_key` | - | Key (the project's, or the playing clip's own), scale notes, notes outside the scale; the scales; set the project's key or a playing clip's own |
 | `ostinato_mute_track` | mixer | Mute or unmute one track (its notes stay) |
 | `ostinato_set_level` | mixer | Level (`-12dB`, `75%`, `off`, a number; `relative` for `+3dB` / `-10%`) and pan (`center`, `L30`, `R50`, `-30%`); without values: the mix of every track |
 | `ostinato_instruments`, `ostinato_set_instrument` | sounds | The sounds a track can take (by engine; kits on drums); set one by name (`RHODES`, `DIGITAL / RHODES`, `909`), with suggestions for near misses |
 | `ostinato_play` | transport | `play`, `stop`, `toggle` (as PLAY), `status` |
 | `ostinato_set_tempo` | tempo_control | The tempo in BPM (`relative` for `+5` / `-10`); without a value: the tempo and its range |
-| `ostinato_set_signature` | reader | A track's time signature (`auto`, `3/4`, `6/8`...); without one: every track's |
+| `ostinato_set_signature` | - | A track's time signature (`auto`, `3/4`, `6/8`...); without one: every track's |
 | `ostinato_set_length` | writer | The pattern's steps and / or step length |
 | `ostinato_write_notes`, `ostinato_write_midi` | writer | JSON notes / a .mid file onto a track, fitted to the device's limits (what was adapted is reported) |
 | `ostinato_clear_track` | writer | Remove all notes (length and step length kept, or `keep_length=false`: one bar of 1/16, of the fixed time signature or 4/4), or only one note (`note_only="A3"`) / one drum lane (`"HAT"`) |
 | `ostinato_undo` | writer | Undo the last write to a track (notes: writes, clears, runs, applied states; up to 30) |
 | `ostinato_generators`, `ostinato_generate` | writer | The algorithms and their setups; run one now |
-| `ostinato_generative_mode` | writer + controls | Arm a track: a control on the device drives the algorithm |
 | `ostinato_project`, `ostinato_open_project`, `ostinato_new_project` | - | The project in use (its tracks' clips, its scenes), other projects: see below |
 | `ostinato_save_project_as` | - | The project in use as a new project (in use from then on): all of it, or only some scenes, with their clips; tracks with no clip in them go |
 | `ostinato_new_scene`, `ostinato_rename_scene`, `ostinato_move_scene` | - | A new scene (new empty clips, started; or `empty`: it stops every track, not started), its name, its place (the grid's rows; a controller's scene buttons 1-8) |
@@ -285,7 +232,6 @@ All named `ostinato_*`; tracks are numbered from 1, notes with 60 = C4.
 | `ostinato_move_track` | - | A track moved to another place (e.g. the drums from 3 to 4); the ones between move one place |
 | `ostinato_clips` | - | A track's clips: list, play, stop, new, duplicate, rename, delete, move |
 | `ostinato_save_scene`, `ostinato_list_scenes`, `ostinato_start_scene`, `ostinato_show_scene`, `ostinato_delete_scene` | - | The project's scenes: keep what plays as one, list, start, show, delete; export and import files |
-| `ostinato_link_info` | (SLOOP's own) | Diagnostics of the MIDI link |
 
 A JSON note: `{"note": "E4" | 64 | ["C4","E4","G4"], "start": 1, "length": 2, "accent", "slide", "velocity",
 "level", "ratchet"}`; drums `{"lane": "KICK" | GM note, ...}`; positions in steps of the track's grid or in beats
@@ -293,8 +239,7 @@ A JSON note: `{"note": "E4" | 64 | ["C4","E4","G4"], "start": 1, "length": 2, "a
 
 What can and cannot be undone: `ostinato_undo` restores a track's **notes** (Sequence snapshots). Sound, level, pan,
 mute, play, tempo, key and time signature are not undoable: all but play and key report the previous value, so it can
-be set again. A clear or a change of length is refused while generative mode is armed on the track. Undo does not go
-over a change of device.
+be set again. Undo does not go over a restart of the device.
 
 ## Projects, tracks, clips and scenes (`ostinato/project.py`, `ostinato/projects.py`, `ostinato/states.py`)
 
@@ -303,7 +248,7 @@ clips): patterns, each with its time signature. A track plays one of them at a t
 Edit view (by default) and the tools edit. What is a track's own stays the same whatever it plays: its kind, sound, level, pan,
 mute (and solo), its key, its groove (per-track mode) and push / lay back. A **scene** is a row: for some tracks, a
 clip of each, started together (a track not in the scene goes on with what it plays). The tempo, the project's key,
-the grooves (the one groove, the pool) and which tracks a device with tracks of its own plays are the project's.
+and the grooves (the one groove, the pool) are the project's.
 Tracks and clips have fixed ids (scenes refer to them); a track's number is its place.
 
 The project is kept in its folder as it changes (there is no working copy, and nothing to revert to: undo per track).
@@ -316,7 +261,7 @@ controllers' "scene N" (a setup file's "sequence N" of before still works: `surf
 <projects folder>\<name>\project.json     ostinato_project 2, name, created_at, tempo, tracks [{id, track, kind,
                                            sound, sound_group, level_db, pan, muted, active, sequences [{id, name,
                                            signature, seq}]}], scenes [{name, slots {track id: clip id}, note}],
-                                           scene (started last), grooves, keys, device_tracks, song, next_id
+                                           scene (started last), grooves, keys, song, next_id
 <setup folder>\current_project.json      {"project": "<name>"}
 ```
 
@@ -344,7 +289,7 @@ move there). A project is deleted by deleting its folder (not from Ostinato).
   the cell's clip, in place; a drum track's only into a drum track), Edit (only in the active track's column: the clip goes
   into the Edit view under the grid, which otherwise shows the clip the active track plays; `Session.on_clip`
   makes a clip the track's active one for a call, without pushing it to the device; the page's routes take
-  `clip`, Clear too; generative mode only on the clip the track plays: arm is the track's), clear, rename, delete; an empty cell: new, paste. Clear and paste get the clip's own undo
+  `clip`, Clear too), clear, rename, delete; an empty cell: new, paste. Clear and paste get the clip's own undo
   entry (`Session._set_clip`). The row under the last scene takes new / paste too (`Session.cell(None, ...)`): it
   becomes a new scene. `project_info` gives the grid: `tracks[].clips` (id, name, notes, steps, `row`, `key`,
   `undo`) and `scenes[].slots` (track -> clip id, or null). A clip may have a key of its own (`Clip.key`; the
@@ -355,7 +300,7 @@ move there). A project is deleted by deleting its folder (not from Ostinato).
   what they play is kept as a new scene; a name, "save as" (`Project.capture`): copies of the clips they play, as a
   new row under the current one (or, with overwrite, in place of that scene's clips), which they play (and the
   tools edit) from now on; a `.json`
-  path: an **export** of the whole project (`ostinato_state` 3: `project`, `keys`, `made_with`, `exact`), anywhere.
+  path: an **export** of the whole project (`ostinato_state` 3: `project`, `keys`, `made_with`), anywhere.
 - **Open a file** (a path): what it plays (an export's current scene, or a sequence file of before, `ostinato_state`
   2 or 1) is taken into the project as a new scene: its track i into track i where it is of the same kind (else a new
   track with its sound and mix); a pattern a track has already is that sequence.
@@ -367,8 +312,6 @@ move there). A project is deleted by deleting its folder (not from Ostinato).
   to it first.
 - **New project** (`ostinato_new_project`): one melodic track with a piano, one scene, no key (a drum track added
   later gets the standard kit).
-- **Exact** (SLOOP): the device's own copy is kept in an export (a path, with exact), and put back from one
-  (`Session.restore_exact`: everything at once, while stopped).
 - The first time, the sequences saved before there were projects (`<setup folder>\states\`) become the project
   **Demo**; with none, the first project is **Project 1** (what Ostinato held then, if anything).
 
@@ -380,10 +323,7 @@ tracks' sounds and mix, the tempo, keys and grooves are the current sequence's (
 copy's: the edits not kept yet); what the other sequences had otherwise is listed in `converted.txt` and in the log. The
 `sequences\` folder is kept as `sequences.old\`, the working copy as `project.json.old`.
 
-Not in a project: SLOOP's song sections and song order (flash slots and settings), user samples, FM6 patch banks, user
-presets.
-
-## Generative algorithms and gestures (`ostinato/generative/`)
+## Generative algorithms (`ostinato/generative/`)
 
 One module per algorithm (a `Generator` with `@register`) and its defaults in `generative/defaults/<name>.json`, also
 the schema. Your setup: `%APPDATA%\ostinato\generators\<name>.json` (`ostinato_generators create_config` writes it):
@@ -485,17 +425,8 @@ around the original's intervals.
   from the pattern before spice, the same amount gives the same changes, amount 0 gives the pattern back. Drums too.
 - **art_dice** rolls a new spice pattern at the track's last amount; the notes stay.
 
-**Gestures** (`gesture.json`), for any control: an encoder turn ends after `settle_ms`; clockwise runs with intensity
-= increments / `units_per_level`; counter-clockwise undoes that many runs of the session (`left`: undo / vary). A
-button press runs once (`debounce_ms`: a chord counts once).
-
-**SLOOP's controls**: `knob` (`fm1_sloop\knob.json`: the PHS knob of the LFO page, parked at 64 while in use, put
-back to the centre after a pause far from it, the original value back afterwards; the firmware reports knob turns
-only for the selected track, so select the armed track on the FM-1) and `keys` (any key; it still sounds, and
-records with REC on).
-
 ## MIDI controllers (`ostinato/surfaces/`)
-Control surfaces for the page's knobs and buttons; independent of the device's own controls (generative mode).
+Control surfaces for the page's knobs and buttons.
 - `params.py`: an algorithm's options before a run (its `asks`) as turnable params, by the same `_ui` rules as the
   page's form (choices, `#track`, `@table`, ranges by path or `a.*`, labels, `show_if`). Lists, tables and texts are
   left to the page. A setting that may be empty (`null`) with a range gets one notch below the range: empty (the page
@@ -525,40 +456,6 @@ Control surfaces for the page's knobs and buttons; independent of the device's o
 - `mapped.py`: any controller by its `mapping` (`pan N`, `level N`, `mute N`, `solo N`, `active N`, `algorithm`, `param N`,
   `shift`, the actions); knobs absolute or relative (`relative` 64-centred, `twos`, `sign`); `feedback` sends the
   bound buttons' lights. `mpc_one` is a preset of it (USB or "Akai Network - MIDI" ports).
-
-## Notes on SLOOP
-
-The editor protocol (SysEx `F0 7D 46 4C <cmd> ... F7`, every data byte 7 bit) is documented in SLOOP's
-`web/EDITOR_PROTOCOL.md`; `backends/fm1_sloop/protocol.py` ports the web editor's own encoders and parsers.
-
-- **Pushes**: the firmware pushes edits for the **selected** track only (and level / pan / mute of the others, with
-  `WATCH 3`): `ostinato_refresh` re-reads another track. Our own writes are never echoed.
-- **Keys**: ROOT, SCL, QNT, TRN and CHORD act on the keys as they are played: the steps hold the notes that sound.
-  CHORD (or QNT WHITE) on a chromatic track builds in natural minor: that is the track's key.
-- **Sounds**: `PRESET` (cmd 8) loads a factory preset onto the **selected** track only: Ostinato selects the target
-  for a moment and puts the selection back. It replaces the sound, sends and arp, not the pattern, mix or key; a
-  later reload of the same preset brings its defaults, not your tweaks. The preset names come from `NAMES` (cmd 10)
-  at connect. The drum kit is the drum track's `P_E0` (enum KIT), written with `TRACK_PARAM`.
-- **Mix**: level through `TRACK_MIX` (cmd 28) on any track without selecting it. Synth level is `P_LEVEL` (0..127:
-  112 = 0 dB, 0.5 dB a step, 0 = OFF); the drum track's level is the global drum level (`G_DRLVL`, GLO > DRUMS LEVEL,
-  0..127, no dB scale; its own `P_LEVEL` is unused). Pan is `P_PAN` (-64..63).
-- **Playback**: `LIVE` (cmd 77, protocol 12): op 1 with 0 stop / 1 play / 2 toggle; op 0 returns the live state,
-  whose first byte has bit 0 = playing (bit 2 song mode). Play / stop is not pushed: the keeper thread asks every
-  0.5 s, which also keeps `WATCH` alive in place of PING. In song mode with an empty section, play is refused.
-- **Tempo**: the global `BPM` (id 0, whole numbers; the range from its DESC), written with `SET` scope 1; turns on
-  the device are pushed. With the global `SYNC` on USB / TRS instead of INT the device may follow that clock: the
-  tool and the UI say so.
-- **Saved states**: locks are written one at a time (`LOCK_SET`, 24 a track), nudges (`MICRO_SET`) and fill
-  conditions (`FILL_SET`) one step at a time, globals with `SET` scope 1. The exact copy is backup object 0 (the
-  working project, a 3816-byte `project_t` on 2.8): `BK_LIST`, then `BK_GET` in pieces of 256 bytes, checked against
-  the listed CRC-32; written back with `BK_PUT` begin / data / commit, loaded at once, only while stopped (rc 3).
-  Needs protocol 6+ (SLOOP 2.3).
-- **Unplugged**: a send that fails (the MIDI port is gone) or four unanswered polls make the device lost, within
-  about a second (a failed send) or three; the last known state stays readable, and the keeper thread looks for the
-  device every 3 s. A dead port is closed once and never freed (RtMidi would freeze the program: `midi.py`).
-- **RAM**: every write goes to the device's RAM: save the project on the FM-1 (or a state in Ostinato) to keep it.
-- **Threads**: the device's push worker logs into the session while holding the device's lock, so the session's log
-  has a lock of its own (never take the session's write lock inside a device callback).
 
 ## The virtual device (`backends/virtual_gm/`)
 
@@ -603,10 +500,9 @@ command), every pattern up to 1024 steps.
   the clock's, and so is setting the tempo; the measured tempo is reported as the device's tempo (`clock` events).
 - **Settings** go to the player as one `config` request, at the start and whenever the page saves them (each change)
   (`setup_changed`, which `ui_server` calls on a backend that has it).
-- **Changing the device** (`device_server.DeviceManager`): `_load` starts the new backend, gives it a session that
+- **Starting and closing** (`device_server.DeviceManager`): `_load` starts the backend, gives it a session that
   takes over the log (and its numbering) and the loaded state, exchanges the MCP tools, then ends the old session and
-  backend. While the virtual device is used, MIDI ports are looked at by name only; nothing is sent to a device its own
-  editor may be using. A device that was released stays released when the virtual device is closed.
+  backend; `_idle` (closed) leaves the tools of a session that was never started.
 - **Without a device** the tools are the virtual device's, each answering that none is connected: a client that does
   not read a changed tool list again (Claude Code) has them when the virtual device is used later.
 
@@ -639,25 +535,18 @@ track held before the switch joins it; a scene held meanwhile makes it a switch 
 ## Development
 
 ```
-uv run pytest                       # unit tests, the virtual device (silent), SLOOP on its simulator, the server, the shim
-uv run python tools/hw_check.py     # the SLOOP backend on the real FM-1 (stop ostinato-device first)
+uv run pytest                       # unit tests, the virtual device (silent), the server, the shim
 ```
-
-The simulator (`backends/fm1_sloop/sim.py`) is seeded from the SLOOP web editor's own mock device
-(`data/editor_mock.json`, dumped by `tools/dump_editor_mock.mjs`) and models the writes, pushes, `PRESET`,
-`TRACK_MIX`, `LIVE`, locks / nudges / fills, globals and the backup objects (its exact copy is its own JSON, not a
-`project_t`). `--simulate` runs the whole device server on it.
 
 | Path (`src/ostinato/`) | |
 | --- | --- |
 | `model.py` | The generic model |
 | `music/` | `scales.py`, `views.py` (text), `notation.py` (staffs), `notes_io.py` (JSON / MIDI in, fit), `meter.py` (time signatures), `drums.py` (GM voices), `harmony.py` (the chord at each step, names), `markov.py` (constrained Markov chains) |
-| `generative/` | `base.py`, `variation.py` (shared by the swappers), `melodic_swapper.py`, `rhythmic_swapper.py`, `rhythm_reshaper.py`, `transpose.py`, `initialize_fotf.py`, `chord_progression.py`, `chord_melody.py`, `art.py` (art_mutate / spice / dice), `engine.py` (runs, generative mode, gestures), `defaults/` |
+| `generative/` | `base.py`, `variation.py` (shared by the swappers), `melodic_swapper.py`, `rhythmic_swapper.py`, `rhythm_reshaper.py`, `transpose.py`, `initialize_fotf.py`, `chord_progression.py`, `chord_melody.py`, `art.py` (art_mutate / spice / dice), `engine.py` (runs), `defaults/` |
 | `session.py`, `tools.py` | The session (undo, change log, engine, mix, sounds, playback, saved states); the generic tools by capability |
 | `states.py` | Saved-state files: format, Sequence <-> JSON, list / read / write / delete |
 | `setup.py`, `config.py` | JSON setups (defaults + yours, checked); the setup folder |
 | `backends/base.py`, `backends/__init__.py` | The backend interface and capabilities; the known backends |
-| `backends/fm1_sloop/` | `backend.py` (capabilities, steps <-> events), `states.py` (capture / apply), `keys.py`, `controls.py`, `protocol.py`, `link.py`, `device.py` (sync, writes, presets, mix, LIVE, backup objects), `state.py`, `render.py` (overview, parameters), `sim.py` + `data/` (simulator) |
 | `backends/virtual_gm/` | `player.py` (the device's process: memory, sequencer, MIDI output), `link.py` (the pipe to it), `backend.py` (capabilities, settings, states), `gm.py` (names) |
 | `device_server.py`, `shim.py`, `midi.py`, `owner.py` | `ostinato-device`, `ostinato-mcp`, MIDI ports, the single-instance lock |
 | `ui_server.py`, `ui/` | The browser UI: the access gate, the `/api/ui/*` routes; the page, as ES modules without a build step: `store.js` (the page's state as signals, polling, actions), `api.js`, the Preact components `header.js`, `mainmenu.js`, `grid.js` (the Session tab), `clip.js` (its parts: pattern, notes, algorithms, sound, mix...), `roll.js` (the piano roll), `playhead.js` (the notes sounding, lit in the rolls while the virtual device plays: the state's `playhead`, from the player's `position`, counted on by the page's clock between polls), `states.js` / `settings.js` / `activity.js` (build their DOM with `dom.js`), `form.js` (forms from a setup's defaults: the Settings tab, an algorithm's options), `app.js` (the start); `vendor/` holds Preact, htm and signals unmodified (versions and licenses in its README) |
@@ -681,7 +570,7 @@ PyInstaller (`installer\ostinato.spec`) into `dist\Ostinato\`, checks that the b
   sheet-music corpus is left out (unused, 90 MB); verovio's renamed C++ runtime (`verovio.libs`) is kept explicitly.
 - **The tray app** (`tray.py`, also `ostinato-tray` in a Python install) starts the device server hidden (or uses
   one that runs), with its output in `<setup folder>\logs\device.log`; its icon's dot is green when the device is
-  connected (also the virtual one), amber while it waits; the menu opens the page, uses or closes the virtual device, releases / reconnects the device, opens the setup folder
+  connected (also the virtual one), amber while it waits; the menu opens the page, starts or closes the virtual device, opens the setup folder
   or the log, and quits (stopping the device server). A second start only opens the page (a named mutex);
   `--no-open` starts without opening the page (the sign-in shortcut).
 - **The installer** installs per user, without administrator rights, to `%LOCALAPPDATA%\Programs\Ostinato`: Start
@@ -714,11 +603,10 @@ with any change to the dependencies.
 | --- | --- |
 | `test_music.py` | Scales and spelling, notes in, fitting to a device's limits, text views, staffs |
 | `test_meter.py` | Time signatures and pattern lengths: the rule, staffs, views, writing, session, tools |
-| `test_generative.py`, `test_art.py`, `test_progression.py`, `test_melody.py` | The algorithms and gestures; the session on SLOOP (undo, clear, sounds, mix) |
+| `test_generative.py`, `test_art.py`, `test_progression.py`, `test_melody.py` | The algorithms; the session on the virtual device (undo, clear, sounds, mix) |
 | `test_markov.py` | The constrained Markov chain against brute force, the harmony of a pattern, the other tracks a run reads |
-| `test_protocol.py`, `test_backend_sloop.py`, `test_sync.py` | SLOOP: encoders / parsers, the capabilities on the simulator, pushes |
-| `test_virtual.py`, `test_switch.py` | The virtual device (sequencer, player, backend); changing the device while the server runs |
-| `test_states.py` | Saved states: save, load, compare, apply whole / in part / exactly, undo |
+| `test_virtual.py`, `test_switch.py` | The virtual device (sequencer, player, backend); starting and closing it while the server runs |
+| `test_states.py` | Saved states: save, load, compare, apply whole / in part, undo |
 | `test_daemon.py`, `test_owner.py`, `test_ui.py` | The device server and shim, the single-instance lock, the page's routes |
 | `test_claude_config.py` | The installer's Claude Desktop config helper: adds / removes only its own entry |
 
@@ -727,14 +615,11 @@ with any change to the dependencies.
 Copyright (C) 2026 androbi. GPL-3.0-only: the full text is in [LICENSE](LICENSE); `pyproject.toml` declares it
 (`license = "GPL-3.0-only"`).
 
-Why GPL: `backends/fm1_sloop/protocol.py` is a port of the protocol section of SLOOP's `web/editor.html`, and the
-simulator's data (`backends/fm1_sloop/data/editor_mock.json`, dumped by `tools/dump_editor_mock.mjs`) comes from that
-editor's mock device. SLOOP is Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments, under
-GPL-3.0-only ([isod89/sloop-fm1](https://github.com/isod89/sloop-fm1)); those files carry an
-`SPDX-License-Identifier: GPL-3.0-only` header and the credit. A program that only speaks the protocol (written from
-`EDITOR_PROTOCOL.md` alone, without the editor's code or data) would not be bound by this, if ever a permissive
-backend were wanted.
+Why GPL: earlier versions had an FM-1 backend that ported the protocol section of SLOOP's `web/editor.html`
+(Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments, GPL-3.0-only,
+[isod89/sloop-fm1](https://github.com/isod89/sloop-fm1)); that code is kept in git (tag `fm1-last`), and Ostinato
+stays under the same license.
 
 The dependencies are compatible: mcp, mido, python-rtmidi, anyio, pydantic (MIT); music21, starlette, uvicorn
-(BSD-3-Clause); verovio (LGPL-3.0). M-VAVE and FM-1 are trademarks of their owners; Ostinato is not affiliated with
-them.
+(BSD-3-Clause); verovio (LGPL-3.0). M-VAVE and FM-1 are trademarks of their owners; Ostinato is not
+affiliated with them.

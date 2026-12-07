@@ -10,10 +10,10 @@ track (`scale_source`, `harmony`) takes its number as an integer. Keys beginning
 documentation fields, not parameters.
 
 They work on every device, the virtual one included. Run an algorithm with **Apply** on the page (in the track's algorithm area) or with
-`ostinato_generate`, or, on a device with controls (the FM-1), arm it on a track with `ostinato_generative_mode`. The list
+`ostinato_generate` (a MIDI controller's Apply button too). The list
 starts with the three that replace the pattern (`chord_progression`, `chord_melody`,
-`initialize_fotf`). Direct runs and
-knob/button runs write a result back to the track and remain undoable. The optional `seed` parameter makes a
+`initialize_fotf`). Each run writes
+its result back to the track and remains undoable. The optional `seed` parameter makes a
 randomized result repeatable; `null` makes the run vary.
 
 Some algorithms ask for a few options before each run (`chord_progression`: the progression, chord length, voicing,
@@ -83,7 +83,7 @@ The chords are spelled by their degree (`Bb`, not `A#`), and the result lists ea
 | `note_range.high` | `76` | With register `"custom"`: the highest note. A chord that cannot fit goes an octave beyond. |
 | `progressions` | 15 progressions | Open table of names to roman numerals; the Settings tab edits, renames, adds and removes them, and the algorithm area lists them. Shipped: ii-V7-I, I-IV-V-I, I-V-vi-IV, vi-IV-I-V, I-vi-IV-V, I-vi-ii-V7, I-bVII-IV-I, i-VI-III-VII, i-iv-V-i, i-VI-VII-i, iiø7-V7-i, Andalusian (i-VII-VI-V), circle of fifths, Pachelbel, 12-bar blues. |
 
-A chord never has more notes than the device can start together (4 on the FM-1): the fifth goes first, then the
+A chord never has more notes than the device can start together (4 on the virtual device): the fifth goes first, then the
 root, the seventh, the third, never the bass. The result is always the same for the same options (no `seed`).
 
 ## `chord_melody`
@@ -473,24 +473,3 @@ Rerolls the spice seed without changing the pattern's pitches or explicitly muta
 |---|---:|---|
 | `amount` | `null` | Range `0..1` or `null`: spice amount for the rolled pattern. `null` uses the track's last spice amount, then `art_spice.amount`. |
 | `seed` | `null` | `null` produces a fresh spice pattern; otherwise a number makes repeated runs repeatable. |
-
-## Generative mode gestures
-
-(Only on a device with controls: the FM-1, not the virtual device.) The `gesture` setup controls how a device control
-drives any armed algorithm. The setup is stored in
-`generators/gesture.json`.
-
-| Parameter | Default | Description / accepted values |
-|---|---:|---|
-| `settle_ms` | `300` | Range `50..3000`: idle time after encoder movement before the turn is processed. |
-| `units_per_level` | `4` | Range `1..32`: encoder increments needed for one intensity level. |
-| `max_level` | `8` | Range `1..32`: maximum intensity or undo depth for one turn. |
-| `left` | `"undo"` | `"undo"` makes a counter-clockwise turn undo runs; `"vary"` runs the algorithm as a clockwise turn does. |
-| `debounce_ms` | `150` | Range `0..2000`: button presses within this interval count as one chord/press. |
-
-For encoders, clockwise movement calculates intensity as `ceil(abs(delta) / units_per_level)`, capped by
-`max_level`. With `left: "undo"`, counter-clockwise movement steps back through undoable runs. For buttons, each
-debounced press runs at intensity 1.
-
-Disarming keeps the current pattern. Disarming with restore enabled returns the exact sequence captured when the
-track was armed.

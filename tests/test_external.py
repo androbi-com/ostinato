@@ -256,7 +256,7 @@ def test_backend_with_external_sound(cfgdir):
     (cfgdir / "virtual_gm" / "device.json").write_text('{"output": "none", "sound": "external"}')
     four_tracks()
     b = VirtualBackend()
-    b.start(None)
+    b.start()
     try:
         s = Session(b)
         assert s.instrument(2) == "external, channel 2" and s.instrument(4) == "DRUMS external, channel 10"
@@ -350,7 +350,7 @@ def test_drum_rows_follow_the_drum_map(cfgdir):
     drum_map("live impulse", {"Slot 1": "kick", "Slot 2": "snare", "Slot 7": "hi-hat"})
     four_tracks()
     b = VirtualBackend()
-    b.start(None)
+    b.start()
     try:
         s = Session(b)
         s.write(4, seq(ev(0, 36), ev(2, 42), ev(4, 38), ev(6, 46), kind="drums"), "beat")

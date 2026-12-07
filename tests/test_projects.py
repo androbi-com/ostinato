@@ -18,7 +18,7 @@ def virtual(cfgdir):
     (cfgdir / "virtual_gm").mkdir()
     (cfgdir / "virtual_gm" / "device.json").write_text('{"output": "none"}')
     b = VirtualBackend()
-    b.start(None)
+    b.start()
     yield b
     b.stop()
 
@@ -130,10 +130,10 @@ def test_a_new_track_is_in_the_current_scene(virtual):
     s.new_sequence("B")
     n = s.add_track("drums")
     t = s.project.track(n)
-    assert s.project.find_scene("B").slots[t.id] == t.active and t.clip.name == "Drums 1"
+    assert s.project.find_scene("B").slots[t.id] == t.active and t.clip.name == "Standard 1"
     assert s.project.find_scene("Scene 1").slots[t.id] is None  # (an empty cell)
     s.load_state("Scene 1")  # (its cell is empty: the track stops)
-    assert s.project.track(n).clip.name == "Drums 1" and s.project.track(n).stopped
+    assert s.project.track(n).clip.name == "Standard 1" and s.project.track(n).stopped
 
 
 def test_moving_a_scene(virtual):
@@ -200,8 +200,6 @@ def test_saving_what_plays_never_shares_a_clip(virtual):
     s.delete_track_sequence(n, p.track(n).clips[0].name)
     s.delete_sequence("Scene 2")  # (track 2's only clip: kept, in a row of its own column)
     assert len(p.track(n).clips) == 1 and p.slot("Scene 1", n) is p.track(n).clips[0]
-    with pytest.raises(ST.StateError, match="export"):
-        s.save_state("x", exact=True)
 
 
 # ---------------------------------------------------------------- a track's own sequences
@@ -318,10 +316,10 @@ def test_grid_cells(virtual):
     assert p.slot("Scene 1", 1) is mine and virtual.dev.seq(1).events == []
     assert s.undo(1) == "clear the clip" and pitches(s, 1) == [[60]]
     # paste into an empty cell: a new clip; a drum track's into a melodic one: no
-    s.cell("B", 2, "paste", src_track=2, src="Drums 1")
-    assert p.slot("B", 2).name == "Drums 2" and [e.pitches for e in p.slot("B", 2).seq.events] == [[36]]
+    s.cell("B", 2, "paste", src_track=2, src="Standard 1")
+    assert p.slot("B", 2).name == "Standard 2" and [e.pitches for e in p.slot("B", 2).seq.events] == [[36]]
     with pytest.raises(ValueError, match="drums track's clip cannot go into a melodic"):
-        s.cell("B", 1, "paste", src_track=2, src="Drums 1")
+        s.cell("B", 1, "paste", src_track=2, src="Standard 1")
     # new: in an empty cell only; a paste into it: in place, with its own undo
     s.cell("B", 1, "new", name="fresh")
     fresh = p.slot("B", 1)
@@ -345,12 +343,12 @@ def test_grid_cells(virtual):
     assert PJ.load().slot("B", 1).id == fresh.id  # (kept)
     # the row under the last scene: a paste there makes it a scene (it stops the other tracks); a refused one: not
     names = p.scene_names()
-    out = s.cell(None, 2, "paste", src_track=2, src="Drums 2")
+    out = s.cell(None, 2, "paste", src_track=2, src="Standard 2")
     row = p.scene_names()[-1]
     assert p.scene_names() == names + [row] and out[0].startswith(f"new scene {row!r}: ")
     assert p.slot(row, 2).seq.events and p.slot(row, 1) is None and p.scene == "B"  # (not started)
     with pytest.raises(ValueError, match="cannot go into"):
-        s.cell(None, 1, "paste", src_track=2, src="Drums 2")
+        s.cell(None, 1, "paste", src_track=2, src="Standard 2")
     with pytest.raises(ValueError, match="new row"):
         s.cell(None, 1, "clear")
     assert p.scene_names() == names + [row]
@@ -425,7 +423,7 @@ def test_save_a_project_as(virtual):
     s.save_state()  # Scene 1: all three
     s.new_empty_scene("Song B")
     s.cell("Song B", 1, "new", name="B tune")
-    s.cell("Song B", 3, "paste", src_track=3, src="Drums 1")
+    s.cell("Song B", 3, "paste", src_track=3, src="Standard 1")
     s.load_state("Song B")
     s.write(1, seq(ev(2, 67)), "b tune")
     left = s.project.name
@@ -438,7 +436,7 @@ def test_save_a_project_as(virtual):
     assert p.name == "B only" and p.scene_names() == ["Song B"] and p.scene == "Song B"
     assert [t.kind for t in p.tracks] == ["melodic", "drums"]  # (track 2: no clip in Song B, it went)
     assert [c.name for c in p.track(1).clips] == ["B tune"] and pitches(s, 1) == [[67]]
-    assert [c.name for c in p.track(2).clips] == ["Drums 2"] and pitches(s, 2) == [[36]]
+    assert [c.name for c in p.track(2).clips] == ["Standard 2"] and pitches(s, 2) == [[36]]
     assert PJ.load(left).scene_names() == ["Scene 1", "Song B"] and len(PJ.load(left).tracks) == 3  # (as it was)
     assert PJ.load("B only").scene_names() == ["Song B"]
     with pytest.raises(PJ.ProjectError, match="exists"):

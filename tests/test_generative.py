@@ -1,5 +1,5 @@
-"""The generic generative level (setups, melodic_swapper on Sequences, the engine and its gestures) and the session
-and tools on whatever a backend provides: the SLOOP backend (simulated), and a minimal fake one."""
+"""The generic generative level (setups, melodic_swapper on Sequences, the engine) and the session and tools on
+whatever a backend provides: the virtual device, and a minimal fake one."""
 import asyncio
 import json
 import random
@@ -19,7 +19,7 @@ from ostinato.session import Session
 
 def line():
     return Sequence("melodic", Fraction(4), [Event(Fraction(k, 2), Fraction(1, 2), [Note(p)],
-                                                   extras={"fm1_sloop": {"locks": ["FLT=1"]}} if k == 2 else {})
+                                                   extras={"a_device": {"locks": ["FLT=1"]}} if k == 2 else {})
                                              for k, p in enumerate([57, 60, 62, 64, 57, 55, 57, 60])],
                     Grid(Fraction(1, 4), 16, "1/16"))
 
@@ -133,22 +133,27 @@ def test_transpose_a_part(cfgdir):
     assert cfg.values["part"] == "all" and cfg.notes
 
 
-# ---------------------------------------------------------------- session + engine on SLOOP
+# ---------------------------------------------------------------- session + engine on the virtual device
 
-def test_run_and_undo(sloop):
-    b, sim = sloop
+def pitches(b, track):
+    """What the device has on the track."""
+    return [e.pitches for e in b.dev.seq(track).events]
+
+
+def test_run_and_undo(device):
+    b = device
     s = Session(b)
-    before = [list(x.active_notes) for x in sim.tracks[0]["steps"][:16]]
+    before = pitches(b, 1)
     r = s.engine.run_once(1, "melodic_swapper", {"changes": {"mean": 2}, "variance": 0})
-    after = [list(x.active_notes) for x in sim.tracks[0]["steps"][:16]]
-    assert r["written"] and after != before and [bool(x) for x in after] == [bool(x) for x in before]
+    after = pitches(b, 1)
+    assert r["written"] and after != before and len(after) == len(before)
     assert s.undo(1) == "melodic_swapper"
-    assert [list(x.active_notes) for x in sim.tracks[0]["steps"][:16]] == before
+    assert pitches(b, 1) == before
     assert s.undo(1) is None
 
 
-def test_clear_track_and_undo(sloop):
-    b, sim = sloop
+def test_clear_track_and_undo(device):
+    b = device
     s = Session(b)
     before = s.read(1)
     assert before.events
@@ -156,14 +161,14 @@ def test_clear_track_and_undo(sloop):
     after = s.read(1)
     assert rep.changed and removed == sum(len(e.notes) for e in before.events) and what == "all notes"
     assert not after.events and after.grid.steps == before.grid.steps and after.grid.name == before.grid.name
-    assert all(not x.active_notes for x in sim.tracks[0]["steps"][:16])
+    assert pitches(b, 1) == []
     assert s.clear(1)[0].changed == 0 and s.undo_depth(1) == 1  # (already empty: no extra undo step)
     assert s.undo(1) == "clear all notes"
     assert [e.pitches for e in s.read(1).events] == [e.pitches for e in before.events]
 
 
-def test_clear_track_reset_length(sloop):
-    b, sim = sloop
+def test_clear_track_reset_length(device):
+    b = device
     s = Session(b)
     s.write(2, Sequence("melodic", Fraction(16), [Event(Fraction(k), Fraction(1, 2), [Note(64)])
                                                   for k in range(16)], Grid(Fraction(1, 2), 32, "1/8")), "setup")
@@ -172,8 +177,8 @@ def test_clear_track_reset_length(sloop):
     assert rep.length_changed and not seq.events and seq.grid.name == "1/16" and seq.grid.steps == 16
 
 
-def test_clear_only_one_note(sloop):
-    b, sim = sloop
+def test_clear_only_one_note(device):
+    b = device
     s = Session(b)
     s.write(3, Sequence("chords", Fraction(4), [
         Event(Fraction(0), Fraction(1, 4), [Note(57), Note(60), Note(64)]),
@@ -189,8 +194,8 @@ def test_clear_only_one_note(sloop):
     assert s.undo(3) == "clear A3" and [e.pitches for e in s.read(3).events] == [[57, 60, 64], [57], [62]]
 
 
-def test_clear_one_drum_lane(sloop):
-    b, sim = sloop
+def test_clear_one_drum_lane(device):
+    b = device
     s = Session(b)
     before = s.read(4)
     hats = sum(42 in e.pitches for e in before.events)
@@ -202,59 +207,13 @@ def test_clear_one_drum_lane(sloop):
     assert [sorted(p for p in e.pitches if p != 42) for e in before.events if set(e.pitches) - {42}] == \
         [sorted(e.pitches) for e in after.events]
     with pytest.raises(ValueError):
-        s.clear(4, note_only="TAMBOURINE")  # (a GM voice SLOOP has no lane for)
-
-
-def test_clear_refused_while_armed(sloop):
-    b, sim = sloop
-    s = Session(b)
-    s.engine.arm(1, "melodic_swapper", "keys")
-    try:
-        with pytest.raises(ValueError, match="disarm"):
-            s.clear(1)
-    finally:
-        s.engine.disarm(1)
-
-
-def test_generative_mode_knob(sloop):
-    b, sim = sloop
-    s = Session(b)
-    phs = b.dev.state.param_id("PHS")
-    before = [list(x.active_notes) for x in sim.tracks[0]["steps"][:16]]
-    orig_phs = sim.tracks[0]["p"][phs]
-    a = s.engine.arm(1, "melodic_swapper", "knob", {"changes": {"mean": 1}, "variance": 0})
-    assert a.kind == "encoder" and sim.tracks[0]["p"][phs] == 64
-    time.sleep(0.2)
-    sim.user_turn_knob(phs, 66)  # a small turn: one run
-    assert wait_for(lambda: a.runs == 1)
-    sim.user_turn_knob(phs, 98)  # a long one: intensity 8
-    assert wait_for(lambda: a.runs == 2)
-    assert any(e.kind == "generate" and "intensity 8" in e.text for e in s.log_entries)
-    sim.user_turn_knob(phs, 93)  # back by 5: two levels: both runs undone
-    assert wait_for(lambda: a.depth == 0)
-    assert [list(x.active_notes) for x in sim.tracks[0]["steps"][:16]] == before
-    s.engine.disarm(1)
-    assert sim.tracks[0]["p"][phs] == orig_phs  # (the knob's own value is back)
-
-
-def test_generative_mode_keys_and_restore(sloop):
-    b, sim = sloop
-    s = Session(b)
-    before = [list(x.active_notes) for x in sim.tracks[0]["steps"][:16]]
-    a = s.engine.arm(1, "melodic_swapper", "keys")
-    sim.user_press_key(60)
-    assert wait_for(lambda: a.runs == 1)
-    time.sleep(0.2)
-    sim.user_press_key(62)
-    assert wait_for(lambda: a.runs == 2)
-    s.engine.disarm(1, restore=True)
-    assert [list(x.active_notes) for x in sim.tracks[0]["steps"][:16]] == before
+        s.clear(4, note_only="NOSUCHDRUM")
 
 
 # ---------------------------------------------------------------- capabilities: a minimal backend
 
 class _Mem:
-    """In memory: a reader and a writer, nothing else (no keys, names, tempo, changes, parameters, controls)."""
+    """In memory: a writer, nothing else (no names, tempo, changes, mixer, sounds)."""
 
     def __init__(self):
         self.seqs = {1: line(), 2: Sequence("drums", Fraction(4), [], Grid(Fraction(1, 4), 16, "1/16"))}
@@ -277,9 +236,6 @@ class _Mem:
     def list_tracks(self):
         return [TrackInfo(1, "Track 1", "melodic"), TrackInfo(2, "Track 2", "drums")]
 
-    def read(self, track, refresh=False):
-        return self.seqs[track].copy()
-
     def limits(self, track):
         return WriteLimits(grids={"1/16": Fraction(1, 4), "1/8": Fraction(1, 2)}, max_steps=32, max_notes=8)
 
@@ -292,12 +248,11 @@ class _Mem:
 class MemBackend(Backend):
     name = "memory"
     title = "a memory device"
-    port_pattern = None
 
     def __init__(self):
         m = _Mem()
         self.mem = m
-        self.connection = self.tracks = self.reader = self.writer = m
+        self.connection = self.tracks = self.writer = m
 
 
 def test_tools_follow_the_capabilities(cfgdir):
@@ -305,11 +260,12 @@ def test_tools_follow_the_capabilities(cfgdir):
 
     b = MemBackend()
     s = Session(b)
+    s.add_track("drums")
+    s.write(1, line(), "setup")
     mcp = MCPServer("t")
     names = set(T.register(mcp, s))
     assert {"ostinato_show_track", "ostinato_show_staff", "ostinato_write_notes", "ostinato_undo", "ostinato_generate"} <= names
-    assert {"ostinato_scales", "ostinato_set_key"} <= names  # (the keys are Ostinato's: any device that is read)
-    assert not names & {"ostinato_parameters", "ostinato_generative_mode", "ostinato_link_info"}
+    assert {"ostinato_scales", "ostinato_set_key"} <= names  # (the keys are Ostinato's)
     assert {"ostinato_mute_track", "ostinato_set_tempo"} <= names  # (Ostinato's sequence: whatever the device)
 
     async def call(name, **kw):
@@ -328,26 +284,25 @@ def test_tools_follow_the_capabilities(cfgdir):
     assert b.mem.seqs[2].events[0].pitches == [36]
 
 
-def test_tools_on_sloop(sloop):
+def test_tools_on_the_virtual_device(device):
     from mcp.server.mcpserver import MCPServer
 
-    b, _ = sloop
+    b = device
     s = Session(b)
     names = set(T.register(MCPServer("t"), s))
-    assert {"ostinato_scales", "ostinato_parameters", "ostinato_generative_mode", "ostinato_link_info"} <= names
-    assert "ostinato_mute_track" in names
+    assert {"ostinato_scales", "ostinato_mute_track", "ostinato_set_instrument"} <= names
 
 
-def test_session_set_sound_logs(sloop):
-    b, sim = sloop
+def test_session_set_sound_logs(device):
+    b = device
     s = Session(b)
-    before, now = s.set_sound(2, "WURLI")
-    assert now == "DIGITAL WURLI" and before and before != now
+    before, now = s.set_sound(2, "Bright Acoustic Piano")
+    assert now == "Bright Acoustic Piano" and before and before != now
     assert any(e.kind == "sound" and e.track == 2 for e in s.events_since(0))
 
 
-def test_session_level_and_pan_specs(sloop):
-    b, sim = sloop
+def test_session_level_and_pan_specs(device):
+    b = device
     s = Session(b)
     _, a = s.set_track_level(1, "-12dB")
     assert a.value == 88 and a.text == "-12.0dB"
@@ -361,13 +316,11 @@ def test_session_level_and_pan_specs(sloop):
     assert a.text == "-4.0dB"
     _, a = s.set_track_level(4, "80%")
     assert a.value == round(127 * 0.8)
-    with pytest.raises(ValueError, match="no dB scale"):
-        s.set_track_level(4, "-6dB")
     with pytest.raises(ValueError, match="not a level"):
         s.set_track_level(1, "loud")
-    assert s.set_track_pan(2, "L50")[1].value == -32
-    assert s.set_track_pan(2, "right")[1].value == 63
-    assert s.set_track_pan(2, "+25%")[1].value == 16
+    assert s.set_track_pan(2, "L50")[1].value == -50
+    assert s.set_track_pan(2, "right")[1].value == 100
+    assert s.set_track_pan(2, "+25%")[1].value == 25
     assert s.set_track_pan(2, "center")[1].value == 0
     with pytest.raises(ValueError, match="not a pan"):
         s.set_track_pan(2, "up")
@@ -394,8 +347,8 @@ def test_fotf_kicks_on_the_beats(cfgdir, sig, steps, step, want):
     assert res.seq.length == q * steps and res.seq.grid.steps == steps and sig in res.summary[0]
 
 
-def test_fotf_on_the_drum_track_only(sloop):
-    b, sim = sloop
+def test_fotf_on_the_drum_track_only(device):
+    b = device
     s = Session(b)
     before = s.read(4)
     r = s.engine.run_once(4, "initialize_fotf")

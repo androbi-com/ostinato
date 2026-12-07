@@ -102,7 +102,7 @@ def _strip(d: Any) -> Any:
 
 class Setup:
     name: ClassVar[str] = ""
-    folder: ClassVar[str] = ""  # under the setup folder ("generators", "fm1_sloop"...)
+    folder: ClassVar[str] = ""  # under the setup folder ("generators", "virtual_gm"...)
     defaults_dir: ClassVar[Path] = Path(".")
 
     @classmethod

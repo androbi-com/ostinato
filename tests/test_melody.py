@@ -1,6 +1,6 @@
 """chord_melody: a melody over the chords of another track (or of a progression): chord tones on the beats, the
 ending, the register, the rhythm, repeatable runs, where the harmony comes from, the plan; settings that take a track
-number; and a run through the session (SLOOP)."""
+number; and a run through the session (the virtual device)."""
 import random
 from fractions import Fraction
 
@@ -186,8 +186,8 @@ def test_settings_take_track_numbers(cfgdir):
 
 # ---------------------------------------------------------------- through the session
 
-def test_run_on_the_device(sloop):
-    b, sim = sloop
+def test_run_on_the_device(device):
+    b = device
     s = Session(b)
     s.engine.run_once(1, "chord_progression", {"progression": "I-V-vi-IV", "voicing": "triad"})
     p = s.engine.preview(2, "chord_melody", {})
@@ -270,8 +270,8 @@ def test_repeat_cuts_a_note_held_into_the_part(cfgdir):
     assert held and held[0].length == Fraction(1, 2)
 
 
-def test_repeat_through_the_session(sloop):
-    b, sim = sloop
+def test_repeat_through_the_session(device):
+    b = device
     s = Session(b)
     s.engine.run_once(1, "chord_progression", {"progression": "I-vi-ii-V7", "voicing": "triad", "chord_length":
                                                "quarter"})

@@ -9,7 +9,7 @@ from ostinato.music import notes_io as NIO
 from ostinato.music import scales as SC
 from ostinato.music import views as V
 
-SLOOP_LIKE = WriteLimits(grids={"1/4": Fraction(1), "1/8": Fraction(1, 2), "1/16": Fraction(1, 4),
+STEP_DEVICE = WriteLimits(grids={"1/4": Fraction(1), "1/8": Fraction(1, 2), "1/16": Fraction(1, 4),
                                 "8T": Fraction(1, 3)}, max_steps=64, max_notes=4, levels=True, ratchet=True,
                          accent=True, slide=True, muted=True)
 
@@ -42,18 +42,18 @@ def test_parse():
 def test_from_json_and_fit_steps():
     seq = NIO.from_json([{"note": ["C4", "E4", "G4"], "start": 1, "length": 3},
                          {"note": "D4", "start": 3, "length": 2, "accent": True}], "melodic")
-    fitted, notes = NIO.fit(seq, SLOOP_LIKE, "1/16")
+    fitted, notes = NIO.fit(seq, STEP_DEVICE, "1/16")
     assert fitted.kind == "chords" and fitted.grid.name == "1/16" and fitted.grid.steps == 4
     assert fitted.events[0].length == Fraction(3, 4)
 
 
 def test_fit_beats_picks_grid():
     seq = NIO.from_json([{"note": "E4", "start": 1 + k} for k in range(32)], "melodic", unit="beats")
-    fitted, _ = NIO.fit(seq, SLOOP_LIKE, "1/16")
+    fitted, _ = NIO.fit(seq, STEP_DEVICE, "1/16")
     assert fitted.grid.name == "1/8" and fitted.grid.steps == 64  # 32 beats: 128 sixteenths do not fit
     trip = NIO.from_json([{"note": "C4", "start": Fraction(1) + Fraction(k, 3), "length": "1/3"} for k in range(3)],
                          "melodic", unit="beats")
-    assert NIO.fit(trip, SLOOP_LIKE, "1/16")[0].grid.name == "8T"
+    assert NIO.fit(trip, STEP_DEVICE, "1/16")[0].grid.name == "8T"
 
 
 def test_fit_drops_what_the_device_cannot():

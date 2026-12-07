@@ -1,4 +1,4 @@
-"""The device server (ostinato-device, with the simulated FM-1) and the stdio shim (ostinato-mcp) in front of it."""
+"""The device server (ostinato-device, with the virtual device, silent) and the stdio shim (ostinato-mcp) in front of it."""
 import json
 import os
 import socket
@@ -11,6 +11,7 @@ import urllib.request
 import anyio
 import pytest
 
+from conftest import four_tracks
 from ostinato import device_server as daemon, shim
 
 
@@ -20,9 +21,17 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def silent_virtual(cfg):
+    """The virtual device with no output, and the four tracks of before with notes."""
+    (cfg / "virtual_gm").mkdir(parents=True, exist_ok=True)
+    (cfg / "virtual_gm" / "device.json").write_text('{"output": "none"}')
+    four_tracks(notes=True)
+
+
 def start_daemon(cfg, port):
-    env = {**os.environ, "OSTINATO_CONFIG_DIR": str(cfg), "OSTINATO_SIM_LATENCY": "0"}  # (read at once)
-    p = subprocess.Popen([sys.executable, "-m", "ostinato.device_server", "--simulate", "sloop", "--port", str(port)], env=env,
+    silent_virtual(cfg)
+    env = {**os.environ, "OSTINATO_CONFIG_DIR": str(cfg)}
+    p = subprocess.Popen([sys.executable, "-m", "ostinato.device_server", "--port", str(port)], env=env,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     t0 = time.monotonic()
     while time.monotonic() - t0 < 30:
@@ -56,7 +65,7 @@ def running(tmp_path, monkeypatch):
 
 def test_shim_forwards_to_the_device_server(running):
     res = anyio.run(shim._forward, "ostinato_status", {})
-    assert not res.is_error and "SLOOP" in res.content[0].text and "Track 4 (drums)" in res.content[0].text
+    assert not res.is_error and "virtual" in res.content[0].text.lower() and "Track 4 (drums)" in res.content[0].text
     res = anyio.run(shim._forward, "ostinato_write_notes", {"track": 3, "notes": [{"note": "E4", "start": 1}]})
     assert not res.is_error and "Wrote track 3" in res.content[0].text
     res = anyio.run(shim._forward, "ostinato_show_track", {"track": 3, "view": "list"})
@@ -82,8 +91,8 @@ def test_token_and_host_are_checked(running):
 
 def test_only_one_device_server(running):
     cfg, port, _ = running
-    env = {**os.environ, "OSTINATO_CONFIG_DIR": str(cfg), "OSTINATO_SIM_LATENCY": "0"}  # (read at once)
-    r = subprocess.run([sys.executable, "-m", "ostinato.device_server", "--simulate", "sloop", "--port", str(free_port())],
+    env = {**os.environ, "OSTINATO_CONFIG_DIR": str(cfg)}
+    r = subprocess.run([sys.executable, "-m", "ostinato.device_server", "--port", str(free_port())],
                        env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 1 and "already running" in r.stderr and f"127.0.0.1:{port}" in r.stderr
 
@@ -91,11 +100,11 @@ def test_only_one_device_server(running):
 def test_status_and_stop(running, capsys):
     cfg, port, p = running
     assert daemon.status() == 0
-    assert "device connected" in capsys.readouterr().out
+    assert "virtual device" in capsys.readouterr().out
     assert daemon.stop() == 0
     p.wait(10)
     out = p.stdout.read()
-    assert "releasing the device" in out and "stopped." in out
+    assert "closing the device" in out and "stopped." in out
     assert daemon.read_info() is None  # (device.json removed)
     res = anyio.run(shim._forward, "ostinato_status", {})
     assert res.is_error and res.content[0].text == shim.NOT_RUNNING
@@ -128,8 +137,8 @@ def test_shim_over_stdio(running):
                 assert init.server_info.name == "ostinato"
                 tools = (await s.list_tools()).tools
                 names = {t.name for t in tools}
-                assert {"ostinato_status", "ostinato_write_notes", "ostinato_generative_mode"} <= names
+                assert {"ostinato_status", "ostinato_write_notes", "ostinato_generate"} <= names
                 res = await s.call_tool("ostinato_status", {})
                 return res.content[0].text
 
-    assert "SLOOP" in anyio.run(go)
+    assert "virtual" in anyio.run(go).lower()

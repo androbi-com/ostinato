@@ -1,8 +1,7 @@
 """Ostinato's own settings: `settings.json` in the setup folder (ostinato.config), a form in the page's Settings tab.
 
 Each setting may also come from an environment variable, which wins over the file (and a command-line option of
-ostinato-device over both). Not here: OSTINATO_CONFIG_DIR (it says where this file is), OSTINATO_SIMULATE (for
-testing), and the ostinato-mcp shim's own OSTINATO_LOG (another program, started by Claude).
+ostinato-device over both). Not here: OSTINATO_CONFIG_DIR (it says where this file is), and the ostinato-mcp shim's own OSTINATO_LOG (another program, started by Claude).
 """
 from __future__ import annotations
 
@@ -19,13 +18,9 @@ ENV = {
     "staff_names": "OSTINATO_STAFF_NAMES",
     "chord_symbols": "OSTINATO_CHORD_SYMBOLS",
     "http_port": "OSTINATO_HTTP_PORT",
-    "midi_port": "OSTINATO_MIDI_PORT",
-    "start_virtual": "OSTINATO_VIRTUAL",
-    "auto_virtual": "OSTINATO_AUTO_VIRTUAL",
     "log_level": "OSTINATO_LOG",
     "sequence_switch": "OSTINATO_SEQUENCE_SWITCH",
     "launch_starts_playback": "OSTINATO_LAUNCH_STARTS",
-    "sloop_select_for_desc": "SLOOP_SELECT_FOR_DESC",
 }
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 SWITCH_AT = ("pattern", "bar", "beat", "now")
@@ -42,7 +37,6 @@ class Settings(Setup):
         if not isinstance(cfg["http_port"], int) or not 1024 <= cfg["http_port"] <= 65535:
             notes.append(f"http_port: a port is 1024-65535; using {d['http_port']}")
             cfg["http_port"] = d["http_port"]
-        cfg["midi_port"] = cfg["midi_port"].strip()
         cfg["projects_folder"] = cfg["projects_folder"].strip()
         cfg["log_level"] = cfg["log_level"].strip().upper()
         if cfg["log_level"] not in LOG_LEVELS:

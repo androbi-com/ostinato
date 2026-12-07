@@ -24,8 +24,9 @@ Two ways of describing the same thing appear in the literature:
 
 Ostinato stores a groove the first way: per step, an offset as an exact fraction of a step, repeated over the
 pattern. The presets keep the figures of their studies exactly. The groove is written into each step's own timing
-offset on the device, as finely as that device plays it: the virtual device exactly, the FM-1 rounded to its
-*nudges* of 1/64 of a step (about 1.6 %). The /64 figures below are those FM-1 values. Both kinds of finding
+offset on the device, as finely as that device plays it: the virtual device exactly, a step sequencer perhaps
+rounded to its own nudges. The /64 figures below are the offsets rounded to 1/64 of a step (about 1.6 %), for
+reading. Both kinds of finding
 convert to it:
 
 - a **swing ratio r** puts the off-beat at r / (1 + r) of the pair, so it moves by **(2r / (1 + r) − 1)** of a step;
@@ -144,7 +145,7 @@ Philharmonic above all, play the three beats **short–long–medium, about 1 : 
 elsewhere play them nearly even. The style is regional, not a general property of waltzes.
 
 **Preset "Viennese waltz"** (1/4 steps): the proportions 1 : 1.4 : 1.3 exactly, the second beat early by 7/37 of a
-beat (18.9 %), the third by 2/37 (5.4 %); on the FM-1 `0, −12, −3` /64. On 1/8 steps the lag is sampled between the
+beat (18.9 %), the third by 2/37 (5.4 %); in 1/64 of a step `0, −12, −3`. On 1/8 steps the lag is sampled between the
 beats: `0, −12, −24, −16, −7, −3` /64.
 
 ## Jembe music from Mali: uneven beats as metre
@@ -256,7 +257,7 @@ stored as a fixed pattern rather than as humanising noise.
 
 ## The presets at a glance
 
-| Preset | Steps | Values (on the FM-1, 1/64 of a step; Ostinato keeps them exactly) | Measured in |
+| Preset | Steps | Values (rounded to 1/64 of a step; Ostinato keeps them exactly) | Measured in |
 |---|---|---|---|
 | Samba | 1/16 | 0, 0, −8, −6 | 106 samba recordings ([Naveda et al. 2011](#ref-naveda2011)) |
 | Samba: low / mid / high band, one track's groove (per-track grooves) | 1/16 | 0, 0, −7, −7 / 0, 0, −8, −5 / 0, 0, −8, −7 | the same, per frequency band ([Naveda et al. 2011](#ref-naveda2011)) |
@@ -272,7 +273,7 @@ stored as a fixed pattern rather than as humanising noise.
 
 **Finer grids.** A preset also goes onto a grid two, four or eight times finer: its lag is sampled at the extra
 steps. It never goes onto a grid of the other kind (triplet feels onto binary steps, or the reverse), and never onto
-a step length that would need more than half a step. The values stay exact; the FM-1 rounds them to 1/64 of a step,
+a step length that would need more than half a step. The values stay exact; 1/64 of a step is
 about 2 ms for a sixteenth at 120 BPM.
 
 **Swing control and your own presets.** The Groove tab also has a **Swing** slider, a drum machine's swing: every

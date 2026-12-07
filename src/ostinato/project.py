@@ -7,7 +7,7 @@ one it plays and the tools edit. A scene is a row of that grid: a cell in every 
 clips or nothing (launching the row stops that track); a clip is in exactly one cell (no clip is shared between
 rows: copies are copies). The controllers' scene buttons 1-8 start the first eight rows. The project also has the tempo, the keys (the shared
 key and the tracks' own), the grooves (both modes, the pool, the tracks' push / lay back: the session's _groove_data,
-with "bypass"), and, for a device with tracks of its own (e.g. the FM-1), which tracks it plays (device_tracks).
+with "bypass").
 Nothing here depends on a device.
 
 Tracks and sequences have ids that do not change (a scene refers to them by id); a track's number is its place.
@@ -183,8 +183,6 @@ class Project:
     tempo: float = 120.0
     tracks: list[TrackState] = field(default_factory=list)
     grooves: dict | None = None  # the grooves (ostinato.session: _groove_data); None: not set yet
-    # a device with tracks of its own: backend name -> the tracks it plays (chosen on the Transfer tab)
-    device_tracks: dict[str, list[int]] = field(default_factory=dict)
     scenes: list[Scene] = field(default_factory=list)
     scene: str | None = None  # the scene started last (None: none)
     keys: dict | None = None  # ostinato.keys.KeyStore.to_dict(); None: not set yet
@@ -252,7 +250,6 @@ class Project:
                 x.track -= 1
         for sc in self.scenes:
             sc.slots.pop(t.id, None)
-        self.device_tracks = {b: [renumber(n, track) for n in xs if n != track] for b, xs in self.device_tracks.items()}
         return t
 
     def move_track(self, track: int, to: int) -> None:
@@ -264,7 +261,6 @@ class Project:
         for x in self.tracks:
             x.track = moved_to(x.track, track, to)
         self.tracks.sort(key=lambda x: x.track)
-        self.device_tracks = {b: [moved_to(n, track, to) for n in xs] for b, xs in self.device_tracks.items()}
 
     def track(self, track: int) -> TrackState:
         for t in self.tracks:
@@ -704,7 +700,7 @@ class Project:
         return {"ostinato_project": FORMAT, "created_at": self.created_at, "tempo": self.tempo,
                 "tracks": [t.to_dict() for t in self.tracks], "scenes": [s.to_dict() for s in self.scenes],
                 "scene": self.scene, "grooves": self.grooves, "keys": self.keys,
-                "device_tracks": {b: list(xs) for b, xs in self.device_tracks.items()}, "song": list(self.song),
+                "song": list(self.song),
                 "next_id": self.next_id, **({"signatures_unset": True} if self.signatures_unset else {}),
                 "clips_named": self.clips_named}
 
@@ -720,10 +716,8 @@ class Project:
         ids = [t.id for t in tracks] + [c.id for t in tracks for c in t.clips]
         if len(set(ids)) != len(ids) or min(ids) < 1:
             raise ValueError("a project's tracks and sequences have ids of their own")
-        dev = {str(b): [int(n) for n in xs if 1 <= int(n) <= len(tracks)]
-               for b, xs in (d.get("device_tracks") or {}).items() if isinstance(xs, list)}
         scenes = [Scene.from_dict(x) for x in d.get("scenes") or []]
-        p = cls(float(d.get("tempo") or 120.0), tracks, d.get("grooves"), dev, scenes, d.get("scene"),
+        p = cls(float(d.get("tempo") or 120.0), tracks, d.get("grooves"), scenes, d.get("scene"),
                 d.get("keys"), str(d.get("created_at") or ""), list(d.get("song") or []),
                 max(int(d.get("next_id") or 1), max(ids) + 1), bool(d.get("signatures_unset")),
                 bool(d.get("clips_named", False)))
@@ -782,8 +776,6 @@ class Project:
             t.pan, t.muted = max(-100, min(100, int(x.get("pan") or 0))), bool(x.get("muted"))
             p.tracks.append(t)
         p.signatures = sigs
-        p.device_tracks = {str(b): [int(n) for n in xs if 1 <= int(n) <= len(p.tracks)]
-                           for b, xs in (d.get("device_tracks") or {}).items() if isinstance(xs, list)}
         p.scenes = [Scene(name, {t.id: t.active for t in p.tracks})]
         p.scene = name
         return p
