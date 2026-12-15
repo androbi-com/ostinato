@@ -1,9 +1,9 @@
 """Novation Launch Control 3 (programmer's reference guide v1.1), in its DAW mode on the DAW port.
 
-DAW Mixer mode: upper row of encoders = pan of the bank's 8 tracks, lower row = level, the 8 buttons = mute (or solo,
-or the active track: one at a time, by the buttons' function chosen with the side buttons; Shift + a button: that track
-active). DAW Control mode: the first encoder = the active track's algorithm, the others its options (upper row 1-7, lower
-row 8-15), the buttons = actions (settings: control_buttons; with Shift held: shift_buttons), e.g. scenes 1-8. The screen names what the encoders do and shows each value as it
+DAW Mixer mode: upper row of encoders = level of the bank's 8 tracks, lower row = pan, the 8 buttons = mute (or solo,
+or the active track: one at a time, by the buttons' function: Function cycles it; Shift + a button: that track
+active); Track < > the active track, Page up/down the bank. DAW Control mode: Page up/down = the active track's algorithm, the 16 encoders its options (upper row 1-8, lower
+row 9-16), the buttons = actions (settings: control_buttons; with Shift held: shift_buttons), e.g. scenes 1-8. The screen names what the encoders do and shows each value as it
 turns; an action's result comes up on it."""
 from __future__ import annotations
 
@@ -12,8 +12,10 @@ from .base import Controller, View, canonical, parse_spec, relative, spec_of
 HDR = [0xF0, 0x00, 0x20, 0x29, 0x02, 0x16]
 ROW1, ROW2 = range(13, 21), range(21, 29)  # absolute encoder CCs (ch 16); also the encoder lights' indices
 REL1, REL2 = range(77, 85), range(85, 93)  # relative ones
+LEVEL_ROW, PAN_ROW = ROW1, ROW2  # mixer mode: the first row of CCs sets the levels, the second pans
 BUTTONS = range(37, 45)  # (ch 1)
 MIXER, CONTROL = 1, 2  # mode values (ch 7, CC 30)
+CONTROL_SIDE = {"bank_prev": "algorithm_prev", "bank_next": "algorithm_next"}  # (Page up/down in Control mode)
 STATIONARY, OVERLAY = 0x35, 0x36
 
 OFF, DIM, WHITE, RED, ORANGE, YELLOW, GREEN, CYAN, BLUE, MAGENTA = 0, 1, 3, 5, 9, 13, 21, 37, 45, 53
@@ -40,6 +42,7 @@ class LaunchControl3(Controller):
         self.sent: dict = {}  # what the controller shows now (sent only when it changes)
         self.shown_message = ""
         self.turned: int | None = None  # the encoder turned last (its value is shown on the screen)
+        self.knob: dict[int, int] = {}  # absolute encoder CC -> the value the controller has for it (sent or received)
 
     # ------------------------------------------------------------ life
     def start(self) -> None:
@@ -96,31 +99,40 @@ class LaunchControl3(Controller):
     def side(self, action: str) -> None:
         if action.startswith("buttons_"):
             want = action[len("buttons_"):]
-            self.buttons = "mute" if self.buttons == want and want != "mute" else want
+            if want == "cycle":  # (Function, as in Live: mute -> solo -> active track -> mute)
+                order = ["mute", "solo", "active"]
+                self.buttons = order[(order.index(self.buttons) + 1) % 3] if self.buttons in order else "mute"
+            else:
+                self.buttons = "mute" if self.buttons == want and want != "mute" else want
             self.hub.message = f"buttons: {self.buttons}"
             if self.mode != MIXER:
                 self.mode = MIXER
                 self.send([0xB6, 0x1E, MIXER])
                 self.sent.clear()
         else:
+            if self.mode == CONTROL:  # (Page up/down there: the active track's algorithm)
+                action = CONTROL_SIDE.get(action, action)
             self.hub.act(action)
 
     def encoder(self, num: int, v: int) -> None:
         rel = num >= REL1.start
         i = num - (REL1.start if rel else ROW1.start)  # 0-15
-        delta, pos = (relative(v, "64"), None) if rel else (0, v / 127)
+        pos = None
+        if rel:
+            delta = relative(v, "64")
+        else:  # (the controller sends absolute values, its own: a step from the last one, never a jump to it)
+            last = self.knob.get(num)
+            self.knob[num] = v
+            delta = 0 if last is None else v - last
+            if delta == 0:
+                return
         self.turned = i
         if self.mode == CONTROL:
-            if i == 0:
-                self.hub.turn_algorithm(delta, pos)
-            else:
-                self.hub.turn_param(i - 1, delta, pos)
+            self.hub.turn_param(i, delta, pos)  # (upper row: options 1-8, lower row: 9-16)
         elif self.mode == MIXER:
             track = self.hub.slot(i % 8)
-            if i < 8:
-                self.hub.turn_mix(track, "pan", delta * self.cfg["pan_step"], pos)
-            else:
-                self.hub.turn_mix(track, "level", delta * self.cfg["level_step"], pos)
+            what = "level" if (ROW1 if i < 8 else ROW2) is LEVEL_ROW else "pan"
+            self.hub.turn_mix(track, what, delta * self.cfg[f"{what}_step"], pos)
 
     def button(self, i: int) -> None:
         if self.mode == MIXER:
@@ -141,10 +153,12 @@ class LaunchControl3(Controller):
         return canonical(self.cfg["control_buttons"].get(str(i + 1), "none"))
 
     # ------------------------------------------------------------ to the controller
-    def put(self, key, msg: list[int]) -> None:
+    def put(self, key, msg: list[int]) -> bool:
         if self.sent.get(key) != msg:
             self.sent[key] = msg
             self.send(msg)
+            return True
+        return False
 
     def screen(self, target: int, arrangement: int, fields: list[str], key=None) -> None:
         key = key or ("screen", target)
@@ -155,6 +169,8 @@ class LaunchControl3(Controller):
         self.send(HDR + [0x04, target, arrangement, 0xF7])
         for f, s in enumerate(fields):
             self.send(HDR + [0x06, target, f] + text(s) + [0xF7])
+        if target == STATIONARY:  # (new text is drawn when the display is triggered: else the old one stays)
+            self.send(HDR + [0x04, target, 0x7F, 0xF7])
 
     def show(self, view: View) -> None:
         if self.mode not in (MIXER, CONTROL):
@@ -162,8 +178,8 @@ class LaunchControl3(Controller):
         bank = [next((t for t in view.tracks if t.track == view.bank + i), None) for i in range(8)]
         if self.mode == MIXER:
             for i, t in enumerate(bank):
-                self.put(("led", ROW1[i]), [0xB0, ROW1[i], (RED if t.active else BLUE) if t else OFF])
-                self.put(("led", ROW2[i]), [0xB0, ROW2[i], (RED if t.active else ORANGE) if t else OFF])
+                self.put(("led", PAN_ROW[i]), [0xB0, PAN_ROW[i], (RED if t.active else BLUE) if t else OFF])
+                self.put(("led", LEVEL_ROW[i]), [0xB0, LEVEL_ROW[i], (RED if t.active else ORANGE) if t else OFF])
                 c = OFF
                 if t:
                     if self.buttons == "mute":
@@ -177,25 +193,25 @@ class LaunchControl3(Controller):
             self.screen(STATIONARY, 3, [f"Mix {view.bank}-{last} {self.buttons}"]
                         + [f"{t.track} {t.name}"[:9] if t else "" for t in bank])
             for i, t in enumerate(bank):
-                for row, what in ((ROW1, "pan"), (ROW2, "level")):
+                for row, what in ((PAN_ROW, "pan"), (LEVEL_ROW, "level")):
                     mv = (t.pan if what == "pan" else t.level) if t else None
+                    if mv is not None and mv.max > mv.min:  # (the encoder's value: where the track is)
+                        x = round((mv.value - mv.min) * 127 / (mv.max - mv.min))
+                        if self.put(("value", row[i]), [0xBF, row[i], x]):
+                            self.knob[row[i]] = x
                     self.screen(row[i], 0x62, [f"Track {t.track}" if t else "", what,
                                                mv.text if mv else "-"])
         else:
             title = (f"T{view.active} {(view.algorithm or '').replace('_', ' ')}" if view.active
                      else "No track active")
-            names = ["algorithm"] + [p.label for p in view.params[:7]] + [""] * 8
-            self.screen(STATIONARY, 3, [title] + names[:8])
-            algo = (view.algorithm or "").replace("_", " ")
-            self.put(("led", ROW1[0]), [0xB0, ROW1[0], WHITE if view.active else OFF])
-            self.screen(ROW1[0], 0x62, [f"Track {view.active}" if view.active else "No track active",
-                                        "algorithm", algo or "-"])
-            for i in range(1, 16):  # (encoder i: the option i-1)
-                k = i - 1
-                p = view.params[k] if k < len(view.params) else None
-                cc = (ROW1 if i < 8 else ROW2)[i % 8]
-                self.put(("led", cc), [0xB0, cc, (CYAN if i < 8 else GREEN) if p else OFF])
-                self.screen(cc, 0x62, [title, p.label if p else "", p.text(view.values[k]) if p else ""])
+            params = list(view.params[:16]) + [None] * (16 - len(view.params[:16]))
+            names = [(f"{k + 1} {p.label}" if p else f"{k + 1} -") for k, p in enumerate(params[:8])]
+            self.screen(STATIONARY, 3, [title] + names)  # (the upper row's options, by number)
+            for k, p in enumerate(params):  # (encoder k: knob k+1, always the same option; Page up/down: the algorithm)
+                cc = (ROW1 if k < 8 else ROW2)[k % 8]
+                self.put(("led", cc), [0xB0, cc, OFF if not p else DIM if p.off else CYAN if k < 8 else GREEN])
+                self.screen(cc, 0x62, [title, f"{k + 1} {p.label}" if p else f"{k + 1} -",
+                                       ("(not in use)" if p.off else p.text(view.values[k])) if p else ""])  # (why: when turned)
             for i in range(8):
                 a = self.action(i)
                 c = ACTION_COLOUR.get(a, OFF)

@@ -2,7 +2,11 @@
 number in a range (one notch per step; a setting that may be empty has one more notch below its range: empty), an
 on / off, or a number without a range (by its default's kind). The same rules as the page's form (ui/form.js):
 choices "#track" (the device's tracks but the run's own), "@name" (the names in the setup's table `name`), ranges by
-path or by the table ("a.*"), labels, and show_if (a setting shown only with another's value)."""
+path or by the table ("a.*"), labels, and show_if (a setting that matters only with another's value: its knob stays
+where it is, out of use until then).
+
+The knobs: 16 places (two rows of 8, in groups of 4), each an option or empty, the same for an algorithm whatever its
+values: its `knobs` (in that order), else the options among its `asks` that a knob can turn, one after another."""
 from __future__ import annotations
 
 import math
@@ -22,6 +26,7 @@ class Param:
     step: float = 1.0
     nullable: str | None = None  # a range that may be empty: what empty means (the notch below lo)
     integer: bool = False
+    off: str = ""  # why it is out of use now ("only with rhythm follow"; empty: in use)
 
     # ---- the value as text, as a position (0..1, for a ring of lights), and one step on
     def text(self, v: Any) -> str:
@@ -164,38 +169,65 @@ def shown(ui: dict, path: str, values: dict) -> bool:
     return True
 
 
-def describe(schema: dict, asks: tuple[str, ...], values: dict, tracks: list[int] = (),
-             own: int | None = None) -> list[Param]:
-    """The turnable parameters among `asks` (each a setting or a group of them), in the setup's order; texts and
-    lists of several choices are left out (the page has them); hidden ones (show_if) too."""
+KNOBS = 16
+
+
+def why_off(ui: dict, path: str, values: dict) -> str:
+    """"" when the setting matters with these values; else when it would (show_if), for a screen."""
+    if shown(ui, path, values):
+        return ""
+    cond = ui.get("show_if", {}).get(path, {})
+    return "only with " + " and ".join(
+        f"{o.replace('_', ' ')} {' / '.join(map(str, w if isinstance(w, list) else [w]))}" for o, w in cond.items())
+
+
+def layout(schema: dict, asks: tuple[str, ...], knobs: tuple = ()) -> list[str | None]:
+    """The option at each of the 16 knobs (None: none there): `knobs` as given, else the turnable leaves of `asks`
+    in the setup's order."""
+    if knobs:
+        out = list(knobs)[:KNOBS]
+    else:
+        out = [path for path, dv in _leaves(schema) if any(path == a or path.startswith(a + ".") for a in asks)
+               and _turnable(schema.get("_ui", {}), path, dv)][:KNOBS]
+    return out + [None] * (KNOBS - len(out))
+
+
+def _turnable(ui: dict, path: str, dv) -> bool:
+    if isinstance(dv, (list, dict)):
+        return False  # (several choices at once, a table: the page only)
+    if path in ui.get("choices", {}) or isinstance(dv, bool) or _range(ui, path):
+        return True
+    return isinstance(dv, (int, float))  # (a text: the page only)
+
+
+def describe(schema: dict, slots: list[str | None], values: dict, tracks: list[int] = (),
+             own: int | None = None) -> list[Param | None]:
+    """The parameter at each knob (`slots`: layout's), None where there is none; one that does not matter with these
+    values (show_if) is there all the same, `off` saying when it would."""
     ui = schema.get("_ui", {})
-    out = []
-    for path, dv in _leaves(schema):
-        if not any(path == a or path.startswith(a + ".") for a in asks):
-            continue
-        if not shown(ui, path, values):
-            continue
-        label = path.replace("_", " ").replace(".", " ")
-        choices = _choices(ui, path, values, list(tracks), own)
-        rng = _range(ui, path)
-        v = get_path(values, path)
-        if isinstance(dv, list) or isinstance(dv, dict):
-            continue  # (several choices at once, a table: the page only)
-        if choices is not None:
-            out.append(Param(path, label, "choice", choices, dict(ui.get("labels", {}).get(path, {}))))
-        elif isinstance(dv, bool):
-            out.append(Param(path, label, "bool"))
-        elif rng:
-            nullable = None
-            if dv is None:
-                nullable = ui.get("placeholders", {}).get(path) or "empty"
-                nullable = nullable[len("empty: "):] if nullable.startswith("empty: ") else nullable
-            integer = all(float(x).is_integer() for x in rng) and not isinstance(dv, float)
-            out.append(Param(path, label, "range", lo=float(rng[0]), hi=float(rng[1]), step=float(rng[2]),
-                             nullable=nullable, integer=integer))
-        elif isinstance(dv, (int, float)) and dv is not None:
-            out.append(Param(path, label, "number", integer=isinstance(dv, int)))
-        elif dv is None and isinstance(v, (int, float)):
-            out.append(Param(path, label, "number", integer=isinstance(v, int)))
-        # (a text: the page only)
-    return out
+    leaves = dict(_leaves(schema))
+    return [_param(ui, path, leaves[path], values, tracks, own) if path in leaves else None for path in slots]
+
+
+def _param(ui: dict, path: str, dv, values: dict, tracks: list[int], own: int | None) -> Param | None:
+    if not _turnable(ui, path, dv):
+        return None
+    label = path.replace("_", " ").replace(".", " ")
+    choices = _choices(ui, path, values, list(tracks), own)
+    rng = _range(ui, path)
+    if choices is not None:
+        p = Param(path, label, "choice", choices, dict(ui.get("labels", {}).get(path, {})))
+    elif isinstance(dv, bool):
+        p = Param(path, label, "bool")
+    elif rng:
+        nullable = None
+        if dv is None:
+            nullable = ui.get("placeholders", {}).get(path) or "empty"
+            nullable = nullable[len("empty: "):] if nullable.startswith("empty: ") else nullable
+        integer = all(float(x).is_integer() for x in rng) and not isinstance(dv, float)
+        p = Param(path, label, "range", lo=float(rng[0]), hi=float(rng[1]), step=float(rng[2]),
+                  nullable=nullable, integer=integer)
+    else:
+        p = Param(path, label, "number", integer=isinstance(dv, int))
+    p.off = why_off(ui, path, values)
+    return p

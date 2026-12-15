@@ -10,10 +10,11 @@ harmony track's (music/align.py: its important hits shared, as many as `match` s
 together with it or in its rests, `feel`).
 
 The chords: those sounding at each note's start on the harmony track (music/harmony.py; its pattern loops under the
-melody), or those chord_progression would write for a progression over the melody's length.
+melody), or those chord_progression would write for a progression over the melody's length (harmony: one of its
+progressions by name, or "custom": the roman numerals in `progression`).
 
-Mode "repeat part": a part of the track's own melody (steps repeat_from..repeat_to) played again at repeat_at, adapted
-to the chords there. Its rhythm is copied; each note's role on its chord (a chord tone: root, third, fifth, seventh;
+repeat_part (its own algorithm, the same reading of the chords and the key): a part of the track's own melody (steps
+repeat_from..repeat_to) played again at repeat_at, adapted to the chords there. Its rhythm is copied; each note's role on its chord (a chord tone: root, third, fifth, seventh;
 else so many scale steps from the nearest chord tone) gives the note with the same role on the new chord (`adapt`).
 The chain then pulls each note towards that goal (phi) and each move towards the original's interval (per-position
 transitions), both as tight as `fidelity` says (1: exactly the goals).
@@ -41,10 +42,49 @@ STYLES = {
     "wide": {0: 0.2, 1: 0.6, 2: 0.7, 3: 0.7, 4: 0.7, 5: 0.6, 7: 0.6, 8: 0.3, 9: 0.3, 12: 0.3},
 }
 OTHER = 0.03
-CHOICES = {"mode": ("new", "repeat part"), "rhythm": ("eighths", "quarters", "mixed", "keep", "follow"),
+CHOICES = {"rhythm": ("eighths", "quarters", "mixed", "keep", "follow"),
            "match": tuple(AL.MATCH), "feel": AL.FEELS, "style": ("singable", "smooth", "wide"),
            "register": ("middle", "low", "high", "custom"), "ending": ("tonic", "chord tone", "free"),
            "method": ("sample", "best")}
+
+
+def progression_names() -> list[str]:
+    """The progressions chord_progression knows by name (its table, the user's included)."""
+    table = REGISTRY["chord_progression"].load_config().values["progressions"]
+    return [k for k in table if not k.startswith("_")]
+
+
+class HarmonyChoices:
+    """For an algorithm whose chords come from `harmony`: auto, a track, one of chord_progression's progressions by
+    name, or "custom" (the roman numerals in `progression`): the choice "#progression" in its _ui is those names."""
+
+    @classmethod
+    def defaults(cls) -> dict:
+        d = super().defaults()
+        for k, c in d.get("_ui", {}).get("choices", {}).items():
+            if "#progression" in c:
+                i = c.index("#progression")
+                c[i:i + 1] = progression_names()
+        return d
+
+
+def check_harmony(cfg: dict, notes: list[str]) -> None:
+    """harmony: auto / a track number / a progression's name / custom. Also taken: "progression" (as before: the name
+    or the numerals in `progression`), and roman numerals written out (custom)."""
+    h = cfg["harmony"]
+    if (isinstance(h, int) and not isinstance(h, bool) and h >= 1) or h in ("auto", "custom"):
+        return
+    names = progression_names()
+    if h == "progression":
+        p = cfg["progression"]
+        cfg["harmony"] = p if p in names else "custom"
+    elif isinstance(h, str) and h in names:
+        return
+    elif isinstance(h, str) and h.strip():
+        cfg["harmony"], cfg["progression"] = "custom", h
+    else:
+        notes.append(f"harmony: {h!r} is not auto / a track number / a progression / custom, using auto")
+        cfg["harmony"] = "auto"
 
 
 # a chord tone's function by its interval above the root (a sixth takes the seventh's place, as in C6)
@@ -119,15 +159,15 @@ class TooShort(ValueError):
 
 
 @register
-class ChordMelody(Generator):
+class ChordMelody(HarmonyChoices, Generator):
     name = "chord_melody"
     description = ("Replaces the sequence with a melody that fits the chords of another track (or of a progression) "
                    "in the track's key: chord tones on the beats, scale tones between them, in a singable line.")
     kinds = ("melodic", "chords")
     order = 1
     initializes = True
-    asks = ("mode", "harmony", "progression", "repeat_from", "repeat_to", "repeat_at", "fidelity", "rhythm", "match",
-            "feel", "extra_notes", "style", "register", "ending", "method")
+    asks = ("harmony", "progression", "rhythm", "match", "feel", "extra_notes", "style", "register", "ending", "method")
+    knobs = ("harmony", "style", "register", "ending", "rhythm", "match", "feel", "extra_notes", "method")
 
     @classmethod
     def check(cls, cfg: dict, notes: list[str]) -> dict:
@@ -135,23 +175,13 @@ class ChordMelody(Generator):
             if cfg[k] not in choices:
                 notes.append(f"{k}: {cfg[k]!r} is not one of {', '.join(choices)}; using {choices[0]}")
                 cfg[k] = choices[0]
-        h = cfg["harmony"]
-        if not (h in ("auto", "progression") or (isinstance(h, int) and not isinstance(h, bool) and h >= 1)):
-            notes.append(f"harmony: {h!r} is not auto / progression / a track number, using auto")
-            cfg["harmony"] = "auto"
+        check_harmony(cfg, notes)
         src = cfg["scale_source"]
         if not (src in ("own", "auto") or (isinstance(src, int) and not isinstance(src, bool) and src >= 1)):
             notes.append(f"scale_source: {src!r} is not own / auto / a track number, using auto")
             cfg["scale_source"] = "auto"
         cfg["density"] = max(0.0, min(1.0, float(cfg["density"])))
         cfg["extra_notes"] = max(0, min(16, int(cfg["extra_notes"])))
-        cfg["fidelity"] = max(0.0, min(1.0, float(cfg["fidelity"])))
-        cfg["repeat_from"] = max(1, int(cfg["repeat_from"]))
-        cfg["repeat_to"] = max(1, int(cfg["repeat_to"]))
-        cfg["repeat_at"] = max(0, int(cfg["repeat_at"]))
-        if cfg["repeat_to"] < cfg["repeat_from"]:
-            cfg["repeat_from"], cfg["repeat_to"] = cfg["repeat_to"], cfg["repeat_from"]
-            notes.append("repeat_from / repeat_to were reversed, swapped")
         cfg["variety"] = max(0.25, min(4.0, float(cfg["variety"])))
         cfg["legato"] = max(0.05, min(1.0, float(cfg["legato"])))
         cfg["velocity"] = max(1, min(127, int(cfg["velocity"])))
@@ -178,8 +208,9 @@ class ChordMelody(Generator):
         step, steps = self._grid(seq)
         h = cfg["harmony"]
         self._from = None
-        if h == "progression":
-            return self._progression_chords(ctx), f"the progression {cfg['progression']}", None
+        if isinstance(h, str) and h != "auto":  # (a progression: by name, or the custom one)
+            text = cfg["progression"] if h == "custom" else h
+            return self._progression_chords(ctx, text), f"the progression {text}", None
         numbers = [h] if isinstance(h, int) else sorted(ctx.tracks)
         if isinstance(h, int) and h not in ctx.tracks:
             raise NoHarmony(f"harmony: there is no other track {h}" + (" (it is this one)" if h == ctx.track else ""))
@@ -196,14 +227,14 @@ class ChordMelody(Generator):
                 return ch, f"track {t}", int(cycle) if cycle.denominator == 1 else None
             if isinstance(h, int):
                 raise NoHarmony(f"track {t} has no chords (two or more notes together): choose another track, or "
-                                "harmony \"progression\"")
-        raise NoHarmony("no other track has chords: put chords on one (e.g. chord_progression), or choose harmony "
-                        "\"progression\"")
+                                "a progression as the harmony")
+        raise NoHarmony("no other track has chords: put chords on one (e.g. chord_progression), or choose a "
+                        "progression as the harmony")
 
-    def _progression_chords(self, ctx: GenContext) -> list[HM.Chord | None]:
-        """The chords chord_progression writes for the progression over this pattern (triads, chord length auto)."""
+    def _progression_chords(self, ctx: GenContext, name: str) -> list[HM.Chord | None]:
+        """The chords chord_progression writes for the progression (a name in its table, or roman numerals) over this
+        pattern (triads, chord length auto)."""
         cp = REGISTRY["chord_progression"]
-        name = self.cfg["progression"]
         conf = cp.load_config({"progression": name, "voicing": "triad", "chord_length": "auto", "repeat": True,
                                "rhythm": "held"})
         if conf.values["progression"] != name:  # (neither a name in its table nor roman numerals)
@@ -329,7 +360,7 @@ class ChordMelody(Generator):
             return w["scale_tone_strong"] if strong else w["scale_tone_weak"]
         return w["outside"]
 
-    # ---------------------------------------------------------- mode "repeat part"
+    # ---------------------------------------------------------- repeat_part's (below)
     def part(self, ctx: GenContext) -> tuple[int, int, int, list[Event]]:
         """-> (the part's first step, its steps, the step it is repeated at (0-based), its notes: the events that
         start in it). NoHarmony when it cannot be repeated."""
@@ -480,8 +511,6 @@ class ChordMelody(Generator):
 
     # ---------------------------------------------------------- plan and run
     def plan(self, ctx: GenContext) -> dict:
-        if self.cfg["mode"] == "repeat part":
-            return self._plan_repeat(ctx)
         try:
             chords, source, cycle = self.chords(ctx)
             notes = self.rhythm(ctx)
@@ -511,8 +540,6 @@ class ChordMelody(Generator):
 
     def apply(self, ctx: GenContext) -> GenResult:
         cfg, seq = self.cfg, ctx.seq
-        if cfg["mode"] == "repeat part":
-            return self._apply_repeat(ctx)
         try:
             chords, source, _ = self.chords(ctx)
             notes = self.rhythm(ctx)
@@ -537,3 +564,46 @@ class ChordMelody(Generator):
                    f"ends on {nm(pitches[-1])}",
                    " ".join(nm(p) for p in pitches[:32]) + (" ..." if len(pitches) > 32 else "")]
         return GenResult(seq, summary, scale_note, key)
+
+
+@register
+class RepeatPart(ChordMelody):
+    """A part of the track's own melody played again elsewhere, adapted to the chords there (see the module's doc)."""
+    name = "repeat_part"
+    description = ("Plays a part of the track's own melody again elsewhere in the pattern, adapted to the chords there "
+                   "(of another track, or of a progression): the rhythm and the shape kept, as closely as fidelity "
+                   "says.")
+    kinds = ("melodic", "chords")
+    order = 3
+    initializes = False
+    asks = ("repeat_from", "repeat_to", "repeat_at", "fidelity", "harmony", "progression", "style", "method")
+    knobs = ("repeat_from", "repeat_to", "repeat_at", "fidelity", "harmony", "style", "method")
+
+    @classmethod
+    def check(cls, cfg: dict, notes: list[str]) -> dict:
+        for k in ("style", "method"):
+            if cfg[k] not in CHOICES[k]:
+                notes.append(f"{k}: {cfg[k]!r} is not one of {', '.join(CHOICES[k])}; using {CHOICES[k][0]}")
+                cfg[k] = CHOICES[k][0]
+        check_harmony(cfg, notes)
+        src = cfg["scale_source"]
+        if not (src in ("own", "auto") or (isinstance(src, int) and not isinstance(src, bool) and src >= 1)):
+            notes.append(f"scale_source: {src!r} is not own / auto / a track number, using auto")
+            cfg["scale_source"] = "auto"
+        cfg["fidelity"] = max(0.0, min(1.0, float(cfg["fidelity"])))
+        cfg["repeat_from"] = max(1, int(cfg["repeat_from"]))
+        cfg["repeat_to"] = max(1, int(cfg["repeat_to"]))
+        cfg["repeat_at"] = max(0, int(cfg["repeat_at"]))
+        if cfg["repeat_to"] < cfg["repeat_from"]:
+            cfg["repeat_from"], cfg["repeat_to"] = cfg["repeat_to"], cfg["repeat_from"]
+            notes.append("repeat_from / repeat_to were reversed, swapped")
+        cfg["variety"] = max(0.25, min(4.0, float(cfg["variety"])))
+        for k in cfg["weights"]:
+            cfg["weights"][k] = max(0.0, float(cfg["weights"][k]))
+        return cfg
+
+    def plan(self, ctx: GenContext) -> dict:
+        return self._plan_repeat(ctx)
+
+    def apply(self, ctx: GenContext) -> GenResult:
+        return self._apply_repeat(ctx)

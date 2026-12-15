@@ -25,6 +25,73 @@ export function showIf(container, draft, ui) {
   }
 }
 
+// the same for an algorithm's options before a run, whose places stay put (a controller's knobs are numbered by them):
+// a setting that does not matter now is shown out of use, saying when it would, instead of hidden
+export function offIf(container, draft, ui) {
+  for (const [path, cond] of Object.entries(ui.show_if || {})) {
+    const el = [...container.querySelectorAll(".field")].find(f => f.dataset.path === path);
+    if (!el) continue;
+    const on = Object.entries(cond).every(([p, v]) => (Array.isArray(v) ? v : [v]).includes(getPath(draft, p)));
+    if (el.dataset.title === undefined) el.dataset.title = el.title || "";
+    el.classList.toggle("off", !on);
+    for (const c of el.children) if (c.tagName !== "LABEL") c.inert = !on;
+    const when = Object.entries(cond).map(([p, v]) => `${humanize(p)} ${(Array.isArray(v) ? v : [v]).join(" / ")}`);
+    el.title = on ? el.dataset.title : `Only with ${when.join(" and ")}` + (el.dataset.title ? `. ${el.dataset.title}` : "");
+  }
+}
+
+// a choice changed elsewhere (a controller's knob): its list shown open under it, the choice marked among its
+// neighbours, until `ms` pass without another change or another option changes (one list at a time; a field that is
+// not a list of choices: none shown, the last one closed)
+let peeked = null;
+export function peekChoice(container, path, ms = 3000) {
+  closePeek();
+  const field = [...container.querySelectorAll(".field")].find(f => f.dataset.path === path);
+  const sel = field && field.querySelector("select");
+  if (!sel) return;
+  const list = h("div", { class: "peek", role: "listbox", "aria-label": `${humanize(path)}, changed on a controller` },
+    ...[...sel.options].map(o => h("div", { class: "peek-item" + (o.selected ? " on" : ""), role: "option",
+      "aria-selected": o.selected ? "true" : "false", text: o.textContent })));
+  sel.after(list);
+  const on = list.querySelector(".on");
+  if (on) list.scrollTop = on.offsetTop - (list.clientHeight - on.offsetHeight) / 2;  // (the choice in the middle)
+  peeked = { list, timer: setTimeout(closePeek, ms) };
+}
+export function closePeek() {
+  if (!peeked) return;
+  clearTimeout(peeked.timer);
+  peeked.list.remove();
+  peeked = null;
+}
+
+// an algorithm's options (fields' elements) at their knobs: groups of 4 numbered places (a controller's two rows of
+// 8), each option always at its place (knobs: the option at each, null: none); the options no knob turns (a text...)
+// after them, unnumbered
+export function knobGrid(els, knobs) {
+  const byPath = new Map(els.map(e => [e.dataset.path, e]));
+  const last = knobs.reduce((m, p, i) => (p && byPath.has(p) ? i : m), -1);
+  const placed = new Set();
+  const groups = [];
+  for (let g = 0; g * 4 <= last; g++) {
+    const cells = [];
+    for (let i = g * 4; i < g * 4 + 4; i++) {
+      const n = h("span", { class: "knob-n", text: String(i + 1), title: `Knob ${i + 1} on a controller` });
+      const el = knobs[i] && byPath.get(knobs[i]);
+      if (el) {
+        placed.add(el);
+        el.classList.add("knob");
+        el.querySelector("label").prepend(n, " ");
+        cells.push(el);
+      } else {
+        cells.push(h("div", { class: "field knob empty", "aria-hidden": "true" }, h("label", {}, n, " —")));
+      }
+    }
+    groups.push(h("div", { class: "knob-group", role: "group", "aria-label": `Knobs ${g * 4 + 1} to ${g * 4 + 4}` }, ...cells));
+  }
+  const rest = els.filter(e => !placed.has(e));
+  return [...groups, ...(rest.length ? [h("div", { class: "knob-extra" }, ...rest)] : [])];
+}
+
 // a setting's [min, max, step] from the _ui hints, its own or its table's
 export function rangeFor(ui, path) {
   const r = ui.ranges || {};

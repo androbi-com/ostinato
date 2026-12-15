@@ -11,6 +11,7 @@ Security (the device server listens on 127.0.0.1 only):
 """
 from __future__ import annotations
 
+import functools
 import json
 import secrets
 from http.cookies import SimpleCookie
@@ -93,6 +94,8 @@ _NEEDS_LOGIN = b"""<!doctype html><meta charset="utf-8"><title>Ostinato</title>
 # ---------------------------------------------------------------------- the API
 
 DRUM_ROWS = 8
+GATHER_S = 0.03  # an event: what changed within this time (a knob turned quickly: one event, not one per tick)
+PING_S = 15.0  # an event stream with nothing to tell: a comment this often
 
 
 def drum_rows(lanes: list[dict], used: list[int], other) -> list[dict]:
@@ -258,6 +261,52 @@ def register(mcp, manager) -> None:
         return out
 
     # ---- state
+    def mix_values(tracks: list[int]) -> dict:
+        """The mix of these tracks, as the state has it (an event carries it: the page needs no other request)."""
+        s = manager.session
+        if s is None or s.not_ready() or not s.backend.mixer:
+            return {}
+        have = {t.track for t in s.tracks()}
+        return {str(t): {"muted": s.track_muted(t), "solo": s.track_soloed(t),
+                         "level": _mix_json(s.track_level(t)), "pan": _mix_json(s.track_pan(t))}
+                for t in tracks if t in have}
+
+    @mcp.custom_route("/api/ui/events", methods=["GET"])
+    async def events(request: Request):
+        # Server-Sent Events: {"version", "other": the page asks for its state again, "mix": {track: values}}, as
+        # soon as something changed (what came within GATHER_S: one event)
+        import asyncio
+
+        from starlette.responses import StreamingResponse
+
+        from .events import EVENTS
+
+        sub = EVENTS.subscribe()
+
+        async def stream():
+            try:
+                yield "retry: 1000\n\n"
+                while True:
+                    if not await sub.wait(PING_S):
+                        yield ": ping\n\n"  # (a closed page is noticed when this cannot be written)
+                        continue
+                    await asyncio.sleep(GATHER_S)
+                    c = sub.take()
+                    if c.closing:
+                        return
+                    data = {"version": c.version, "other": c.other}
+                    if c.tracks:
+                        try:
+                            data["mix"] = await run(mix_values, sorted(c.tracks))
+                        except Exception:
+                            data["other"] = True
+                    yield f"data: {json.dumps(data)}\n\n"
+            finally:
+                EVENTS.unsubscribe(sub)
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"cache-control": "no-store", "x-content-type-options": "nosniff"})
+
     @mcp.custom_route("/api/ui/state", methods=["GET"])
     async def state(request: Request):
         from . import __version__
@@ -267,11 +316,12 @@ def register(mcp, manager) -> None:
         s, cls = m.session, m.backend_cls
         st = m.status()
         out = {"version": __version__, "status": st, "backend": cls.title if cls else None,
-               "capabilities": st.get("capabilities", []), "log_version": 0, "tracks": [], "tempo": None,
+               "capabilities": st.get("capabilities", []), "log_version": 0, "notes_version": 0, "tracks": [], "tempo": None,
                "tempo_range": None, "tempo_note": None, "signatures": list(MT.CHOICES),
                "algorithms": [], "playing": None, "groove": None, "devices": _devices()}
         if s is not None and s is m.session:  # (else the device was changed just now: the next poll has it)
             out["log_version"] = s.version
+            out["notes_version"] = s.notes_version
             # (not connected: as without a device; the last known state is Claude's to ask for)
             if st.get("connected") and not s.not_ready():
                 out["playing"] = s.playing()
@@ -300,7 +350,8 @@ def register(mcp, manager) -> None:
                                        "pan": _mix_json(s.track_pan(t.track)) if s.backend.mixer else None,
                                        "selection": hub.selection(t.track)})
                     algos = [{"name": n, "description": G.REGISTRY[n].description, "kinds": list(G.REGISTRY[n].kinds),
-                              "initializes": G.REGISTRY[n].initializes, "asks": list(G.REGISTRY[n].asks)}
+                              "initializes": G.REGISTRY[n].initializes, "asks": list(G.REGISTRY[n].asks),
+                              "knobs": knob_layout(G.REGISTRY[n])}
                              for n in G.names()]
                     r = s.tempo_range()
                     groove = None
@@ -1085,3 +1136,11 @@ def _mix_json(m) -> dict | None:
 
 def ui_url(info: dict) -> str:
     return f"{info['url']}/ui/login?key={info['token']}"
+
+
+@functools.cache
+def knob_layout(cls) -> list[str | None]:
+    """An algorithm's option at each of a controller's 16 knobs (the page numbers its options so): fixed, as shipped."""
+    from .surfaces.params import layout
+
+    return layout(cls.defaults(), cls.asks, cls.knobs)

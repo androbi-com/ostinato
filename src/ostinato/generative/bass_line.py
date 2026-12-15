@@ -28,7 +28,7 @@ from ..music import markov as MK
 from ..music import meter as MT
 from ..music import scales as SC
 from .base import GenContext, GenResult, Generator, register, weighted_choice
-from .chord_melody import ChordMelody, NoHarmony
+from .chord_melody import ChordMelody, HarmonyChoices, NoHarmony, check_harmony
 from .rhythm_reshaper import S16, RhythmReshaper, slot_weight
 
 ROLES = ("root", "fifth", "third", "seventh", "scale", "outside")
@@ -79,15 +79,16 @@ def role(p: int, chord: HM.Chord | None, root: int | None, in_key) -> int:
 
 
 @register
-class BassLine(Generator):
+class BassLine(HarmonyChoices, Generator):
     name = "bass_line"
     description = ("Replaces the sequence with a bass line over the chords of another track (or of a progression): "
                    "roots on the changes, fifths, approaches to the next chord; roots, root-fifth, walking or funk.")
     kinds = ("melodic",)
     order = 2
     initializes = True
-    asks = ("style", "harmony", "progression", "rhythm", "guide", "match", "extra_notes", "approach", "register",
+    asks = ("harmony", "progression", "style", "approach", "register", "rhythm", "guide", "match", "extra_notes",
             "repeat")
+    knobs = ("harmony", "style", "approach", "register", "rhythm", "guide", "match", "extra_notes", "repeat")
 
     @classmethod
     def check(cls, cfg: dict, notes: list[str]) -> dict:
@@ -95,7 +96,8 @@ class BassLine(Generator):
             if cfg[k] not in choices:
                 notes.append(f"{k}: {cfg[k]!r} is not one of {', '.join(choices)}; using {choices[0]}")
                 cfg[k] = choices[0]
-        for k, also in (("harmony", ("auto", "progression")), ("guide", ("auto",)), ("scale_source", ("own", "auto"))):
+        check_harmony(cfg, notes)
+        for k, also in (("guide", ("auto",)), ("scale_source", ("own", "auto"))):
             v = cfg[k]
             if not (v in also or (isinstance(v, int) and not isinstance(v, bool) and v >= 1)):
                 notes.append(f"{k}: {v!r} is not {' / '.join(also)} / a track number, using {also[0]}")

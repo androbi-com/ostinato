@@ -4,7 +4,8 @@ the user's JSON in <setup folder>/generators/<name>.json).
 
 Adding an algorithm: a module in ostinato/generative/ with a Generator subclass decorated @register, and its defaults in
 ostinato/generative/defaults/<name>.json (also the schema); optionally `check` to clamp values the JSON types cannot,
-and `asks`: the few settings the Tracks view asks for before each run (the rest stay in the Settings tab).
+and `asks`: the few settings the Tracks view asks for before each run (the rest stay in the Settings tab), and
+`knobs`: where they are on a controller's knobs.
 """
 from __future__ import annotations
 
@@ -58,6 +59,9 @@ class Generator(Setup):
     initializes: ClassVar[bool] = False  # it makes a new pattern rather than varying the one there is
     order: ClassVar[int] = 100  # where lists show it (the first that fits a track is the UI's default)
     asks: ClassVar[tuple[str, ...]] = ()  # the settings (paths) to choose before a run in the Tracks view: its dialog
+    # the option on each of a controller's 16 knobs (two rows of 8, in groups of 4; None: none there), the page's
+    # numbers too; empty: the turnable ones among `asks`, in order (surfaces/params.py layout)
+    knobs: ClassVar[tuple[str | None, ...]] = ()
 
     def __init__(self, cfg: dict):
         self.cfg = cfg

@@ -3,9 +3,9 @@
   "style": "roots",
   "_style": "roots: pumping eighths on the roots; root-fifth: root and fifth on beats 1 and 3, a pickup now and then; walking: a note every beat, steps and chord tones, approaching each chord; funk: syncopated sixteenths, octave pops, dead notes.",
   "harmony": "auto",
-  "_harmony": "Where the chords come from: \"auto\" (the first other track with chords), a track number, or \"progression\".",
-  "progression": "ii-V7-I",
-  "_progression": "With harmony \"progression\": a progression's name (as chord_progression knows them) or roman numerals.",
+  "_harmony": "Where the chords come from: \"auto\" (the first other track with chords), a track number, one of chord_progression's progressions by name (ii-V7-I, I-V-vi-IV, 12-bar blues...), or \"custom\" (the roman numerals in progression).",
+  "progression": "I vi IV V7",
+  "_progression": "With harmony \"custom\": the progression in roman numerals (\"I vi IV V7\"); its chords fill the pattern's length.",
   "rhythm": "style",
   "_rhythm": "style: the style's own rhythm; follow chords: the chords' track's rhythm, its important hits shared; follow kick: the kick of a drum track (bass and kick together).",
   "guide": "auto",
@@ -48,7 +48,8 @@
       "harmony": [
         "auto",
         "#track",
-        "progression"
+        "#progression",
+        "custom"
       ],
       "rhythm": [
         "style",
@@ -104,7 +105,7 @@
     },
     "show_if": {
       "progression": {
-        "harmony": "progression"
+        "harmony": "custom"
       },
       "guide": {
         "rhythm": [

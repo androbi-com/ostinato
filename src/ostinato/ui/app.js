@@ -14,7 +14,7 @@ import { Groove } from "./groove.js";
 import { Header } from "./header.js";
 import { html } from "./html.js";
 import { loadSetups } from "./settings.js";
-import { poll, state } from "./store.js";
+import { listen, listening, poll, state } from "./store.js";
 import { followPlayhead } from "./playhead.js";
 
 // the Preact parts of the page
@@ -39,6 +39,9 @@ document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click
 // the notes sounding, lit in the piano rolls while it plays
 followPlayhead();
 
-// start, then keep asking
+// start, then listen to the server's events; polling stays, slower while they come (in case the stream is down)
 poll(true);
-setInterval(poll, 900);
+listen();
+(function keepAsking() {
+  setTimeout(() => { poll(); keepAsking(); }, listening.value ? 3000 : 900);
+})();

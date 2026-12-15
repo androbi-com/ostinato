@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { signal, useSignal } from "@preact/signals";
 import { api, toast } from "./api.js";
-import { clone, fields, getPath, setPath, showIf } from "./form.js";
+import { clone, closePeek, fields, getPath, knobGrid, offIf, peekChoice, setPath } from "./form.js";
 import { NumberField, html } from "./html.js";
 import { drawRoll } from "./roll.js";
 import {
@@ -468,6 +468,7 @@ function GenOptions({ t, st, algo, data, post, clip, selector = null, edits: edi
   const [edits, setEdits] = useState(0);  // (the form changed: ask for the plan again)
   const [rev, setRev] = useState(0);  // (the options changed elsewhere, e.g. a controller's knob: the form again)
   const touched = useRef(0);  // (when the form was last changed here)
+  const changedElsewhere = useRef([]);  // (the options a controller changed: the next form shows the choice's list)
   const sel = t.selection && t.selection.algorithm === algo.name ? t.selection.options || {} : null;
   const sid = encodeURIComponent(`generators:${algo.name}`);
   useEffect(() => {
@@ -485,12 +486,18 @@ function GenOptions({ t, st, algo, data, post, clip, selector = null, edits: edi
     if (!algo.asks.length || !box.current) { setEdits(n => n + 1); return; }  // (no options: only the plan)
     const ui = { ...(setup.schema._ui || {}), ownTrack: t.track };  // (its own track: not a choice of "#track")
     const el = box.current;
-    el.replaceChildren(...fields(setup.schema, d, "", ui, { only: algo.asks, help: false, drag: true }));
-    showIf(el, d, ui);
+    // (each option at its knob's numbered place, whatever the values: one that does not matter now is out of use)
+    el.replaceChildren(...knobGrid(fields(setup.schema, d, "", ui, { only: algo.asks, help: false, drag: true }),
+      algo.knobs || []));
+    offIf(el, d, ui);
+    // a choice changed on a controller: its list open for a moment (another option changed: that one's, or none)
+    if (changedElsewhere.current.length) peekChoice(el, changedElsewhere.current[changedElsewhere.current.length - 1]);
+    changedElsewhere.current = [];
     // a change: the fields that depend on it, and the plan again (typing: after a pause)
     let timer = 0;
     const changed = e => {
-      showIf(el, d, ui);
+      closePeek();
+      offIf(el, d, ui);
       touched.current = Date.now();
       clearTimeout(timer);
       timer = setTimeout(() => {
@@ -502,14 +509,17 @@ function GenOptions({ t, st, algo, data, post, clip, selector = null, edits: edi
     el.addEventListener("change", changed);
     el.addEventListener("input", changed);
     setEdits(n => n + 1);
-    return () => { clearTimeout(timer); el.removeEventListener("change", changed); el.removeEventListener("input", changed); };
+    return () => { clearTimeout(timer); closePeek(); el.removeEventListener("change", changed); el.removeEventListener("input", changed); };
   }, [setup, rev]);
   // options changed elsewhere (a controller): the form again, unless it is being changed here
   useEffect(() => {
     if (!sel || !draft.current || Date.now() - touched.current < 2500) return;
-    const differs = algo.asks.some(p => getPath(sel, p) !== undefined
+    const differs = algo.asks.filter(p => getPath(sel, p) !== undefined
       && JSON.stringify(getPath(sel, p)) !== JSON.stringify(getPath(draft.current, p)));
-    if (differs) setRev(n => n + 1);
+    if (differs.length) {
+      changedElsewhere.current = differs;
+      setRev(n => n + 1);
+    }
   }, [JSON.stringify(sel)]);
   // the plan for these options, on the pattern as it is now
   const steps = data && data.grid ? data.grid.steps : null;
@@ -550,14 +560,16 @@ function GenOptions({ t, st, algo, data, post, clip, selector = null, edits: edi
       ${apply}${selector}
       ${error ? html`<span class="gen-plan error">${error}</span>`
         : asks && html`<div class="gen-fields" ref=${box}>${!setup && "loading…"}</div>`}
-      ${plan && plan.error && html`<span class="gen-plan error" role="alert">${plan.error}</span>`}
       ${misfit && plan.lengths && plan.lengths.map(x => html`<button key=${x.steps} class="ghost small" onClick=${() => generate(x.steps)}
         title=${`Make the pattern ${x.steps} steps long, then apply (one Undo reverts both)`}>${x.text}</button>`)}
       <span class="gen-edits">${editButtons}
         ${asks && html`<button class="ghost small" disabled=${!setup} onClick=${save}
           title="Keep these choices as the algorithm's defaults (Settings tab → Algorithms)">Save as default</button>`}</span>
     </div>
-    ${text && html`
+    ${blocked ? html`
+      <div class="track-line gen-compact-foot">
+        <span class="gen-plan error" role="alert">${plan.error}</span>
+      </div>` : text && html`
       <div class="track-line gen-compact-foot">
         <span class="gen-plan ${misfit ? "misfit" : ""}" title=${text || ""}>${text || ""}</span>
       </div>`}`;

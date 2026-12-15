@@ -156,6 +156,9 @@ class DeviceManager:
         with self._lock:
             old = (self.backend, self.session)
             self.backend = self.backend_cls = self.session = None
+            from .events import EVENTS
+
+            EVENTS.changed()  # (the page: no device now)
             cls = virtual_class()
             if cls is not None:
                 idle = Session(cls(), previous=self._last_session, empty=empty)  # (never started: its tools say so)
@@ -390,6 +393,9 @@ def run(port: int) -> int:
     async def api_shutdown(request: Request):
         srv = holder.get("server")
         if srv is not None:
+            from .events import EVENTS
+
+            EVENTS.close()  # (the pages' event streams end: else the server waits for them)
             srv.should_exit = True
         return JSONResponse({"stopping": True})
 
@@ -403,7 +409,8 @@ def run(port: int) -> int:
             enable_dns_rebinding_protection=True, allowed_hosts=hosts,
             allowed_origins=[f"http://{h}" for h in hosts]))
     app = ui_server.Gate(app, token, port)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on",
+                                           timeout_graceful_shutdown=3))  # (Ctrl+C: open event streams not waited for)
     holder["server"] = server
 
     manager.start()

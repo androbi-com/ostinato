@@ -69,6 +69,8 @@ def _empty(kind: str) -> Sequence:
 
 
 def _level(db: float | None, inactive: str | None = None) -> MixValue:
+    if db is not None and not math.isfinite(db):  # (-inf dB: the fader all the way down)
+        db = None
     v = LEVEL_MIN if db is None else max(LEVEL_MIN + 1, min(LEVEL_MAX, round(db * 10)))
     text = "-inf dB" if db is None else f"{db:.1f}dB"
     return MixValue(v, LEVEL_MIN, LEVEL_MAX, text, 0, 0.1, inactive)

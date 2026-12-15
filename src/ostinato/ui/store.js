@@ -1,5 +1,5 @@
-// What the page knows, as signals: a component that reads one is drawn again when it changes. The server is polled
-// (poll), the notes are loaded when its log moves on or the tracks change.
+// What the page knows, as signals: a component that reads one is drawn again when it changes. The server tells the
+// page what changed (listen: Server-Sent Events) and is polled (poll); the notes are loaded when they changed.
 import { signal } from "@preact/signals";
 import { api, toast } from "./api.js";
 
@@ -35,6 +35,40 @@ export function keepOptions() {
   try { localStorage.setItem("ostinato.options", JSON.stringify(lastOptions.value)); } catch (e) { /* (not kept) */ }
 }
 
+// ---------------------------------------------------------------- events
+// The server tells the page at once that something changed (/api/ui/events): a track's mix comes with its values (shown
+// at once, no request); anything else, the page asks for its state again. While the stream is open, polling is slow.
+export const listening = signal(false);  // the event stream is open
+const mixSeen = {};  // track -> { values, at: the polls asked when they came } (a poll asked before: older values)
+
+export function listen() {
+  const es = new EventSource("/api/ui/events");
+  es.onopen = () => { listening.value = true; poll(); };  // (what changed while it was closed)
+  es.onerror = () => { listening.value = false; };        // (the browser opens it again by itself)
+  es.onmessage = e => {
+    let d;
+    try { d = JSON.parse(e.data); } catch (err) { return; }
+    if (d.mix) patchMix(d.mix);
+    if (d.other) poll();
+  };
+}
+
+function patchMix(mix) {
+  for (const [t, values] of Object.entries(mix)) mixSeen[t] = { values, at: asked };
+  const st = state.value;
+  if (!st) return;
+  state.value = { ...st, tracks: st.tracks.map(t => (mix[t.track] ? { ...t, ...mix[t.track] } : t)) };
+}
+
+// a poll's reply asked before a mix event came has the older mix: the event's values stay
+function overlayMix(st, n) {
+  for (const [t, m] of Object.entries(mixSeen)) {
+    if (n > m.at) { delete mixSeen[t]; continue; }
+    const i = st.tracks.findIndex(x => String(x.track) === t);
+    if (i >= 0) st.tracks[i] = { ...st.tracks[i], ...m.values };
+  }
+}
+
 // ---------------------------------------------------------------- polling
 let asked = 0, shown = 0;  // (replies can arrive out of order: an older one than the one shown is dropped)
 let loadedFor = "";        // what the notes were last loaded for
@@ -52,6 +86,7 @@ export async function poll(force = false) {
   // an older reply than the one on the page: drop it
   if (n < shown) return;
   shown = n;
+  overlayMix(st, n);
   serverError.value = "";
   if (st.playhead) st.playhead.recv = performance.now();  // (the page counts the beats on from here: playhead.js)
   if (holdForSwitch(st, force)) return;
@@ -68,7 +103,7 @@ function show(st, force) {
   }
 }
 
-const notesKey = st => JSON.stringify([st.log_version, st.tracks.map(t => [t.track, t.kind, t.instrument, t.key])]);
+const notesKey = st => JSON.stringify([st.notes_version, st.tracks.map(t => [t.track, t.kind, t.instrument, t.key])]);
 
 // A sequence switch on its way (it waits for the end of the pattern): the server has the next sequence already, but
 // the old one plays until the switch. The page goes on showing what plays (the last state before the switch was
@@ -137,7 +172,7 @@ function putNotes(st, replies) {
     next[t.track] = was && JSON.stringify(was) === JSON.stringify(replies[i]) ? was : replies[i];
   });
   trackData.value = next;
-  notesVersion.value = st.log_version;
+  notesVersion.value = st.notes_version;
 }
 
 // ---------------------------------------------------------------- actions

@@ -566,8 +566,31 @@ button.tag { border: none; cursor: pointer; }
 .gen-compact .gen-edits { margin-left: auto; display: flex; gap: 6px; }
 .gen-compact .gen-fields { column-gap: 10px; }
 .gen-compact .gen-fields select, .gen-compact .gen-fields input:not([type="checkbox"]):not([type="radio"]) { max-width: 150px; }
+/* the options at their knobs: a line of their own under Apply, groups of 4 places of a fixed width (a longer choice
+   is cut, never moving the next option), numbered as the controller's knobs */
+.gen-compact .gen-fields { order: 5; flex: 1 1 100%; align-items: flex-start; gap: 8px 18px; }
+.knob-group { display: grid; grid-template-columns: repeat(4, 160px); gap: 6px 10px; padding-left: 10px;
+  border-left: 2px solid var(--line); }
+.gen-compact .gen-fields .field.knob { flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; }
+.gen-compact .gen-fields .knob select, .gen-compact .gen-fields .knob input:not([type="checkbox"]):not([type="radio"]),
+.gen-compact .gen-fields .knob [role=spinbutton] { width: 100%; max-width: none; box-sizing: border-box; }
+.gen-compact .gen-fields .knob select { text-overflow: ellipsis; }
+.gen-fields .knob > label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.knob-n { text-transform: none; font-variant-numeric: tabular-nums;
+  font-weight: 600; color: var(--ink); }
+.knob.empty { opacity: .35; }
+/* a choice changed on a controller: its list open under it for a moment (to look at, not to click) */
+.gen-fields .knob .ctl { position: relative; }
+.peek { position: absolute; top: 100%; left: 0; right: 0; z-index: 30; max-height: 230px; overflow-y: auto;
+  margin-top: 2px; padding: 4px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: var(--shadow); font-size: 13px; pointer-events: none; }
+.peek-item { padding: 3px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.peek-item.on { background: var(--accent); color: var(--accent-ink); }
+.gen-fields .field.off { opacity: .4; }
+.knob-extra { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-left: 10px; }
 .gen-compact-foot { padding-left: 0; gap: 8px; min-height: 26px; margin-top: 2px; }
 .gen-compact-foot .gen-plan { margin: 0; flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gen-compact-foot .gen-plan.error { white-space: normal; }  /* (an error is read whole) */
 .gen-compact-foot .group { display: flex; align-items: center; gap: 6px; }
 /* the clip in the Edit view */
 .cell.edited .cell-play { outline: 2px solid var(--ink); outline-offset: 1px; }

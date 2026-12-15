@@ -95,6 +95,8 @@ def _mix_target(cur: MixValue, spec, relative: bool, what: str) -> int:
     raise ValueError(f"not a level: {spec!r} (e.g. -12dB, 75%, off; relative: +3dB, -10%)")
 
 
+MIX_KINDS = {"mix", "mute", "solo", "tempo", "transport", "parameter"}  # (log entries that leave the notes alone)
+
 class Session:
     def __init__(self, backend, previous: "Session | None" = None, empty: bool = False):
         """previous: the session of the device used before: its log goes on (so does its numbering, which the page
@@ -106,6 +108,7 @@ class Session:
         self._aside: set[int] = set()  # tracks edited on a clip they do not play (on_clip): kept off the device
         self.log_entries: deque[LogEntry] = deque(maxlen=500)
         self.version = 0
+        self.notes_version = 0  # (the log's version, not moved by what leaves the notes as they are: the page's notes)
         if previous is not None:
             with previous._log_lock:
                 self.log_entries.extend(previous.log_entries)
@@ -178,7 +181,13 @@ class Session:
     def log(self, kind: str, track: int | None, text: str, detail: dict | None = None, source: str = "server") -> None:
         with self._log_lock:
             self.version += 1
+            if kind not in MIX_KINDS:
+                self.notes_version = self.version
             self.log_entries.append(LogEntry(self.version, time.time(), kind, track, text, source, detail or {}))
+            version = self.version
+        from .events import EVENTS
+
+        EVENTS.changed(kind, track, version)  # (the page is told at once)
 
     def _on_device(self, ev: DeviceEvent) -> None:
         """A notice from the device (on its own thread, which may hold the device's lock: what it asks of the

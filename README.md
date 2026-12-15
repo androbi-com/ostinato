@@ -68,7 +68,7 @@ device back.
 
 In the Edit view under the grid, choose an algorithm: the options it asks for, if any, what a run would do, and
 **Apply** (change something, apply again). For a chord progression it can be your own (custom), and when the pattern's length does not suit the
-progression, it offers the lengths that would. All twelve algorithms and their settings are in [ALGORITHMS.md](ALGORITHMS.md).
+progression, it offers the lengths that would. All thirteen algorithms and their settings are in [ALGORITHMS.md](ALGORITHMS.md).
 
 ### 🎛️ Sound and mix
 - **Choose a sound** for each track: one of the 128 General MIDI sounds, or a drum kit (with an external instrument,
@@ -78,11 +78,14 @@ progression, it offers the lengths that would. All twelve algorithms and their s
 ### 🎚️ MIDI controllers
 Turn knobs instead of typing into boxes. A **Novation Launch Control 3** works as soon as it is plugged in (Ostinato puts
 it into its DAW mode):
-- **DAW Mixer mode**: the upper row of encoders pans eight tracks, the lower row sets their levels, the buttons mute
-  them (or solo them, or pick the **active track**: one at a time, Shift + a button). The screen names the tracks.
-- **DAW Control mode**: the first encoder chooses the active track's algorithm, the others set its options (the same
-  ones as on the page); the buttons **Apply**, **Undo**, **Clear** (with Shift), and start **sequences** 1-5 (with
-  Shift 6-8). With Shift: save the options as the default, the previous / next track.
+- **DAW Mixer mode**: the upper row of encoders sets the levels of eight tracks, the lower row pans them, the buttons
+  mute them; **Function** switches the buttons to solo, then to picking the **active track**, then back to mute
+  (Shift + a button: that track active at any time). **Track ◀ ▶** pick the active track, **Page ▲ ▼** the next eight
+  tracks. The screen names the tracks and what the buttons do.
+- **DAW Control mode**: **Page ▲ ▼** choose the active track's algorithm, the 16 encoders set its options (the same
+  ones as on the page, by the numbers shown there: upper row 1-8, lower row 9-16; each option always on the same
+  knob, one out of use dimmed); the buttons **Apply**, **Undo**, **Clear** (with Shift), and start
+  **sequences** 1-5 (with Shift 6-8). With Shift: save the options as the default, the previous / next track.
   The screen shows each option's name and value as you turn it.
 
 Any other controller, such as an **Akai MPC One** in its controller mode, works by **Learn**: in Settings →

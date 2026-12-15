@@ -77,9 +77,10 @@ def _db(param):
     """A mixer volume as Live shows it, in dB (None: -inf)."""
     text = param.str_for_value(param.value)
     try:
-        return float(text.replace("dB", "").strip())
+        db = float(text.replace("dB", "").strip())
     except ValueError:
         return None
+    return db if -1e9 < db < 1e9 else None  # ("-inf dB": float() reads it as -inf)
 
 
 class Ostinato(ControlSurface):

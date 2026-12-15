@@ -99,8 +99,8 @@ def test_state_tracks_staff(ui):
     assert st == 200 and s["backend"].startswith("Virtual device") and len(s["tracks"]) == 4
     assert {"writer", "mixer"} <= set(s["capabilities"]) and "controls" not in s
     assert all(t["muted"] is False for t in s["tracks"])
-    assert [a["name"] for a in s["algorithms"]][:9] == ["chord_progression", "chord_melody", "bass_line",
-                                                    "initialize_fotf", "melodic_swapper", "rhythmic_swapper",
+    assert [a["name"] for a in s["algorithms"]][:10] == ["chord_progression", "chord_melody", "bass_line",
+                                                    "initialize_fotf", "repeat_part", "melodic_swapper", "rhythmic_swapper",
                                                     "rhythm_align", "rhythm_reshaper", "transpose"]
     assert [a["name"] for a in s["algorithms"] if a["initializes"]] == ["chord_progression", "chord_melody",
                                                                               "bass_line", "initialize_fotf"]
@@ -190,6 +190,31 @@ def test_sounds(ui):
     assert st == 400
     st, r = c.json("GET", "/api/ui/track/4/sounds")
     assert st == 200 and all(x["group"] == "KIT" for x in r["sounds"])
+
+
+def test_events(ui):
+    # the page is told at once: a mix change with its values, anything else as "other"; an open stream does not keep
+    # the device server from stopping (the fixture stops it)
+    c, port, _ = ui
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("GET", "/api/ui/events", headers={"Host": f"127.0.0.1:{port}", "Cookie": c.cookie})
+    r = conn.getresponse()
+    assert r.status == 200 and r.getheader("content-type").startswith("text/event-stream")
+
+    def next_event():
+        while True:
+            line = r.readline().decode().strip()
+            if line.startswith("data: "):
+                return json.loads(line[6:])
+
+    assert r.readline().startswith(b"retry:")
+    assert c.json("POST", "/api/ui/track/1/mix", {"level": 90, "pan": 20})[0] == 200
+    e = next_event()
+    assert e["mix"]["1"]["level"]["value"] == 90 and e["mix"]["1"]["pan"]["value"] == 20 and not e["other"]
+    assert c.json("POST", "/api/ui/tempo", {"bpm": 97})[0] == 200
+    assert next_event()["other"]
+    assert c.json("POST", "/api/ui/track/2/active", {"active": True})[0] == 200  # (not in the log: told all the same)
+    assert next_event()["other"]
 
 
 def test_mix(ui):

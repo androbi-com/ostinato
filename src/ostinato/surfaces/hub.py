@@ -16,11 +16,12 @@ from pathlib import Path
 
 from ..config import config_dir
 from .base import Controller, TrackView, View, cc_text
-from .params import Param, describe, get_path, set_path
+from .params import Param, describe, get_path, layout, set_path
 
 log = logging.getLogger("ostinato.surfaces")
 
 SCAN_S = 2.0  # how often the ports are looked at
+SLOW_S = 0.15  # a controller's action or showing slower than this is logged
 REFRESH_S = 0.5  # how often the controllers are shown the state (changes made elsewhere: the page, Claude)
 BANK = 8
 
@@ -50,6 +51,9 @@ class Choices:
                                  encoding="utf-8")
         except OSError:
             log.exception("keeping the algorithm choices")
+        from ..events import EVENTS
+
+        EVENTS.changed("choices")  # (the page: the active track, a track's algorithm or options; not in the log)
 
     def algorithm(self, track: int) -> str | None:
         return (self.tracks.get(str(track)) or {}).get("algorithm")
@@ -117,6 +121,8 @@ class Hub:
         self._q: queue.Queue = queue.Queue()
         self._stop = threading.Event()
         self._lock = threading.RLock()
+        self._mix_pending: dict = {}  # (track, pan/level): (delta, position), the turns not set yet
+        self._mix_flush_queued = False
 
     # ------------------------------------------------------------ life
     def start(self, scan: bool = True) -> None:
@@ -136,13 +142,19 @@ class Hub:
             if item is None:
                 continue
             fn, args = item
+            t0 = time.monotonic()
             try:
                 fn(*args)
             except Exception as e:
                 log.exception("controller action")
                 self.message = str(e)
+            t1 = time.monotonic()
             if self._q.empty():
                 self._show()
+            t2 = time.monotonic()
+            if t2 - t0 > SLOW_S:  # (to find what makes a controller slow)
+                log.warning("controllers: %s took %.0f ms, showing %.0f ms (%d waiting)",
+                            getattr(fn, "__name__", fn), (t1 - t0) * 1000, (t2 - t1) * 1000, self._q.qsize())
 
     def call(self, fn, *args) -> None:
         """Run fn(*args) on the hub's thread (one thing after the other; the controllers are shown the result)."""
@@ -281,9 +293,9 @@ class Hub:
         chosen = self.choices.algorithm(track)
         return chosen if chosen in algos else (algos[0] if algos else None)
 
-    def options(self, track: int, algorithm: str) -> tuple[list[Param], list, dict]:
-        """-> (the turnable params, their values, the options to run with: the settings it asks, as chosen on the
-        track, else as set in the Settings tab)."""
+    def options(self, track: int, algorithm: str) -> tuple[list[Param | None], list, dict]:
+        """-> (the param at each knob (None: none there), their values, the options to run with: the settings it asks,
+        as chosen on the track, else as set in the Settings tab)."""
         from .. import generative as G
 
         cls = G.get(algorithm)
@@ -293,11 +305,12 @@ class Hub:
             v = get_path(chosen, p)
             if v is not None or _has(chosen, p):
                 set_path(values, p, copy.deepcopy(v))
-        params = describe(cls.defaults(), cls.asks, values, self.track_numbers(), own=track)
+        schema = cls.defaults()
+        params = describe(schema, layout(schema, cls.asks, cls.knobs), values, self.track_numbers(), own=track)
         opts = {}
         for p in cls.asks:
             set_path(opts, p, copy.deepcopy(get_path(values, p)))
-        return params, [get_path(values, p.path) for p in params], opts
+        return params, [get_path(values, p.path) if p else None for p in params], opts
 
     def view(self) -> View:
         s = self.session
@@ -343,19 +356,36 @@ class Hub:
         return n if n in self.track_numbers() else None
 
     def turn_mix(self, track: int | None, what: str, delta: int = 0, position: float | None = None) -> None:
+        """A knob turned: gathered with the turns that come before it is set (a device such as Live takes a while
+        for each change: one change for all the ticks that came meanwhile, not one per tick)."""
         if track is None:
             return
+        key = (track, what)
+        d, pos = self._mix_pending.get(key, (0, None))
+        self._mix_pending[key] = (delta, position) if position is not None else (d + delta, pos)
+        if not self._mix_flush_queued:
+            self._mix_flush_queued = True
+            self.call(self._flush_mix)
+
+    def _flush_mix(self) -> None:
+        self._mix_flush_queued = False
+        pending, self._mix_pending = self._mix_pending, {}
+        for (track, what), (delta, position) in pending.items():
+            self._set_mix(track, what, delta, position)
+
+    def _set_mix(self, track: int, what: str, delta: int, position: float | None) -> None:
         s = self.session
+        cur = s.track_pan(track) if what == "pan" else s.track_level(track)
+        if cur is None:
+            return
+        v = round(cur.min + position * (cur.max - cur.min)) if position is not None else cur.value
+        v = max(cur.min, min(cur.max, v + delta))
+        if v == cur.value:
+            return
         if what == "pan":
-            cur = s.track_pan(track)
-            if cur is None:
-                return
-            v = round(cur.min + position * (cur.max - cur.min)) if position is not None else cur.value + delta
-            _, after = s.set_track_pan(track, max(cur.min, min(cur.max, v)), source="controller")
+            _, after = s.set_track_pan(track, v, source="controller")
         else:
-            cur = s.track_level(track)
-            v = round(cur.min + position * (cur.max - cur.min)) if position is not None else cur.value + delta
-            _, after = s.set_track_level(track, max(cur.min, min(cur.max, v)), source="controller")
+            _, after = s.set_track_level(track, v, source="controller")
         self.message = f"track {track} {what} {after.text}"
 
     def press_track(self, track: int | None, what: str) -> None:
@@ -412,9 +442,13 @@ class Hub:
             self.message = "no track active: press R on a track"
             return
         params, values, opts = self.options(track, algo)
-        if i >= len(params):
+        p = params[i] if i < len(params) else None
+        if p is None:
+            self.message = f"knob {i + 1}: nothing on it"
             return
-        p = params[i]
+        if p.off:
+            self.message = f"{p.label}: {p.off}"
+            return
         v = p.from_position(position, values[i]) if position is not None else p.stepped(values[i], delta)
         set_path(opts, p.path, v)
         self.choices.choose(track, algo)
@@ -490,7 +524,13 @@ class Hub:
     def selection(self, track: int) -> dict:
         """For the page: the track's algorithm and the options kept for it (only what was chosen on the track)."""
         algo = self.algorithm(track)
-        return {"algorithm": algo, "options": self.choices.options(track, algo) if algo else {}}
+        chosen = self.choices.options(track, algo) if algo else {}
+        if chosen:  # (as they run: checked, e.g. an older harmony "progression" as the choice it is now)
+            from .. import generative as G
+
+            values = G.get(algo).load_config(chosen).values
+            chosen = {p: copy.deepcopy(get_path(values, p)) for p in chosen}
+        return {"algorithm": algo, "options": chosen}
 
     # ------------------------------------------------------------ learning (the generic mapping)
     def learn(self, controller: str | None, action: str | None) -> None:

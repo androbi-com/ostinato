@@ -1,6 +1,6 @@
 # Generative Algorithms
 
-Ostinato currently provides twelve registered generative algorithms. Algorithm setups are JSON files in
+Ostinato currently provides thirteen registered generative algorithms. Algorithm setups are JSON files in
 `%APPDATA%\ostinato\generators\` on Windows (or `~/.config/ostinato/generators/` on other platforms). Set
 `OSTINATO_CONFIG_DIR` to use a different setup folder.
 
@@ -22,6 +22,11 @@ ending and method). On the page, choosing an algorithm in a track opens its area
 ran on the track (else as set in the Settings tab), and what a run would do: **Apply** runs it (the area stays open
 to change something and apply again), and **Save as default** keeps the choices in the Settings tab (which generative
 mode also uses).
+Each option has a fixed, numbered place there, in groups of 4: the knob a MIDI controller turns it with (knobs 1-8 the
+Launch Control 3's upper row, 9-16 its lower one). An option keeps its place whatever the others say: one that does
+not matter with them (a followed rhythm's guide while the style's own rhythm plays) is shown out of use, saying when it
+would be, and its knob does nothing until then. Options no knob can set (a custom progression's text) come after the
+numbered ones.
 Through Claude they are `ostinato_generate` `options`; `ostinato_generators` lists them with their choices.
 
 As the options change, an algorithm with a plan says what a run would do (`chord_progression`: the chords, their
@@ -88,9 +93,8 @@ root, the seventh, the third, never the bass. The result is always the same for 
 
 ## `chord_melody`
 
-**Track kinds:** melodic and chord tracks. **Asks before a run:** `mode`, `harmony`, `progression` (shown when the
-harmony is "progression"); for a new melody `rhythm`, `style`, `register`, `ending`; to repeat a part `repeat_from`,
-`repeat_to`, `repeat_at`, `fidelity`; and `method`.
+**Track kinds:** melodic and chord tracks. **Asks before a run** (knobs 1-9): `harmony`, `style`, `register`,
+`ending` | `rhythm`, `match`, `feel`, `extra_notes` | `method`; and `progression` (with harmony `"custom"`).
 
 Replaces the sequence with a melody that fits the chords of another track, in the track's key: chord tones on the
 beats, scale tones between them, in a line that moves by steps and small leaps. Put chords on one track (e.g. with
@@ -99,7 +103,7 @@ beats, scale tones between them, in a line that moves by steps and small leaps. 
 The chords are those sounding on the harmony track at each note's start (two or more notes together; between chords,
 over rests and single notes, the last one goes on). Its pattern loops under the melody: when the two lengths do not
 match (a melody of 16 steps over chords of 64 hears only the first chord), the plan says so and offers the lengths
-that hold the harmony whole. With harmony `"progression"` there is no chord track: the chords are those
+that hold the harmony whole. With a progression as the harmony there is no chord track: the chords are those
 `chord_progression` would write for that progression over the melody's length.
 
 How it chooses: every note of the key in the register (and a chord's own notes outside the key, e.g. the leading tone
@@ -111,8 +115,8 @@ the `style`. A constrained Markov chain combines the two: the first note is alwa
 
 | Parameter | Default | Description / accepted values |
 |---|---:|---|
-| `harmony` | `"auto"` | Where the chords come from: `"auto"` (the first other track with chords, not a drum track), a track number, or `"progression"`. No chords there: the run says why and writes nothing. |
-| `progression` | `"ii-V7-I"` | With harmony `"progression"`: a name in `chord_progression`'s table, or roman numerals (`"I vi IV V7"`). |
+| `harmony` | `"auto"` | Where the chords come from: `"auto"` (the first other track with chords, not a drum track), a track number, one of `chord_progression`'s progressions by name (`"ii-V7-I"`, `"12-bar blues"`...), or `"custom"` (`progression`). No chords there: the run says why and writes nothing. (`"progression"`, as before, still works: the name or the numerals in `progression`.) |
+| `progression` | `"I vi IV V7"` | With harmony `"custom"`: roman numerals (`"I vi IV V7"`). |
 | `rhythm` | `"eighths"` | Which steps start a note: `"keep"` (the track's own notes: only their pitches change), `"quarters"` (every beat), `"eighths"` (every half beat), `"mixed"` (every beat, and half beats by `density`), `"follow"` (the rhythm of the harmony track: its important hits shared, see `rhythm_align`; not with a progression). |
 | `match` | `"key hits"` | With rhythm `"follow"`: `"key hits"`, `"most hits"`, `"all hits"` of each bar shared (as in `rhythm_align`). |
 | `feel` | `"together"` | With rhythm `"follow"`: the other notes `"together"` with its hits, or `"answer"` (in its rests). |
@@ -136,8 +140,13 @@ the `style`. A constrained Markov chain combines the two: the first note is alwa
 
 The result names the chords, how many notes landed on chord tones, the range, the last note and the melody itself.
 
-**Repeat a part** (mode `"repeat part"`): plays a part of the track's own melody again elsewhere, adapted to the chords
-there: bars 1-4 that you like, again in bars 5-8 over other chords. The part's rhythm, lengths, velocities and extras
+## `repeat_part`
+
+**Track kinds:** melodic and chord tracks. **Asks before a run** (knobs 1-7): `repeat_from`, `repeat_to`, `repeat_at`,
+`fidelity` | `harmony`, `style`, `method`; and `progression` (with harmony `"custom"`).
+
+Plays a part of the track's own melody again elsewhere, adapted to the chords
+there (read as `chord_melody` reads them): bars 1-4 that you like, again in bars 5-8 over other chords. The part's rhythm, lengths, velocities and extras
 are copied. Each of its notes has a role on the chord under it: a chord tone (root, third, fifth, seventh), or so many
 scale steps from the nearest one (a passing or neighbour note). The repeat aims each note at the note with the same
 role on the new chord, nearest to where it was: at `fidelity` 1 exactly that (C5 B4 over Cmaj7, root and seventh,
@@ -148,17 +157,19 @@ the plan offers the length that holds it.
 
 | Parameter | Default | Description / accepted values |
 |---|---:|---|
-| `mode` | `"new"` | `"new"`: a new melody; `"repeat part"`: the part below, again at `repeat_at`. |
 | `repeat_from` / `repeat_to` | `1` / `16` | The part: its first and last step (1 is the first). |
 | `repeat_at` | `0` | Where it plays again: its first step there; `0` right after the part. It may not overlap the part. |
 | `fidelity` | `0.8` | Range `0..1`: 1 plays every note's role exactly on the new chord; lower lets it vary. |
+| `harmony` / `progression` | `"auto"` / `"I vi IV V7"` | As in `chord_melody`. |
+| `style` | `"singable"` | How freely the repeat may move where it departs from the part (as in `chord_melody`). |
+| `method`, `variety`, `weights`, `scale_source`, `seed` | | As in `chord_melody`. |
 
-The style, register and ending are not used in this mode; `method` and `variety` are.
+Before, this was `chord_melody`'s mode `"repeat part"`.
 
 ## `bass_line`
 
-**Track kinds:** melodic tracks. **Asks before a run:** `style`, `harmony`, `progression`, `rhythm`, `guide`, `match`,
-`extra_notes`, `approach`, `register`, `repeat`.
+**Track kinds:** melodic tracks. **Asks before a run** (knobs 1-9): `harmony`, `style`, `approach`, `register` |
+`rhythm`, `guide`, `match`, `extra_notes` | `repeat`; and `progression` (with harmony `"custom"`).
 
 Replaces the sequence with a bass line over the chords of another track (or of a progression), as `chord_melody` reads
 them (a chord holds until the next one; the pattern loops), in the track's key. Like `chord_melody` it draws the line
@@ -182,8 +193,8 @@ Funk and a followed rhythm put the pattern onto 1/16 when its step is coarser (w
 | Parameter | Default | Description / accepted values |
 |---|---:|---|
 | `style` | `"roots"` | `"roots"`, `"root-fifth"`, `"walking"`, `"funk"`. |
-| `harmony` | `"auto"` | `"auto"` (the first other track with chords), a track number, or `"progression"`. |
-| `progression` | `"ii-V7-I"` | With harmony `"progression"`: a name `chord_progression` knows, or roman numerals. |
+| `harmony` | `"auto"` | As in `chord_melody`: `"auto"`, a track number, a progression's name, or `"custom"`. |
+| `progression` | `"I vi IV V7"` | With harmony `"custom"`: roman numerals (`"I vi IV V7"`). |
 | `rhythm` | `"style"` | `"style"`, `"follow chords"`, `"follow kick"`. |
 | `guide` | `"auto"` | With a followed rhythm: a track number; `"auto"`: the chords' track, or the first drum track. |
 | `match` | `"most hits"` | With a followed rhythm: `"key hits"`, `"most hits"`, `"all hits"` of each bar shared. |

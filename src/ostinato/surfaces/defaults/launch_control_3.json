@@ -1,9 +1,9 @@
 {
-  "_": "Novation Launch Control 3, in its DAW mode (Ostinato switches it there and back). DAW Mixer mode: the upper row of encoders pans the 8 tracks of the bank, the lower row sets their levels, the buttons mute them (Solo/Arm: they solo; Record: they choose the active track, one at a time; Shift + a button: that track active). DAW Control mode: the first encoder chooses the active track's algorithm, the others set its options before a run (upper row the first 7, lower row the next 8), the buttons run the actions below (Apply, Undo, Clear with Shift; scenes 1-5, with Shift 6-8).",
+  "_": "Novation Launch Control 3, in its DAW mode (Ostinato switches it there and back). DAW Mixer mode: the upper row of encoders sets the levels of the 8 tracks of the bank, the lower row pans them, the buttons mute them (Function: they solo, then choose the active track, then mute again; Shift + a button: that track active; Track < >: the active track; Page up/down: the bank). DAW Control mode: Page up/down chooses the active track's algorithm, the 16 encoders set its options before a run (upper row the first 8, lower row the next 8), the buttons run the actions below (Apply, Undo, Clear with Shift; scenes 1-5, with Shift 6-8).",
   "enabled": true,
-  "input": "MIDIIN2 (Launch Control 3|Launch Control 3 DAW|LC3 DAW",
+  "input": "MIDIIN2 (Launch Control 3|MIDIIN2 (LC3|Launch Control 3 DAW|LC3 DAW",
   "_input": "the DAW port (its second MIDI interface): parts of the name, | between alternatives",
-  "output": "MIDIOUT2 (Launch Control 3|Launch Control 3 DAW|LC3 DAW",
+  "output": "MIDIOUT2 (Launch Control 3|MIDIOUT2 (LC3|Launch Control 3 DAW|LC3 DAW",
   "pan_step": 2,
   "level_step": 1,
   "control_buttons": {
@@ -30,16 +30,17 @@
   "_shift_buttons": "DAW Control mode: what they do with Shift held (nothing: as without Shift)",
   "side_buttons": {
     "_open": true,
-    "bank_prev": "",
-    "bank_next": "",
-    "active_prev": "",
-    "active_next": "",
+    "buttons_cycle": "cc 1/66",
+    "bank_prev": "cc 1/106",
+    "bank_next": "cc 1/107",
+    "active_prev": "cc 1/103",
+    "active_next": "cc 1/102",
     "buttons_mute": "",
     "buttons_solo": "",
     "buttons_active": "",
     "play": ""
   },
-  "_side_buttons": "the buttons beside the encoders (Page, Track, Record, Solo/Arm, Mute/Select, Play): the guide does not say what they send in DAW mode. Learn them in Settings > Controllers (press Learn, then the button)",
+  "_side_buttons": "the buttons left of the encoders, as Live uses them: Function (DAW) the buttons' function (mute, solo, active track: buttons_cycle), Page up/down the bank, Track < > the active track. The guide does not say what they send in DAW mode: these are what a Launch Control 3 sent. Learn others in Settings > Controllers (press Learn, then the button)",
   "_ui": {
     "choices": {
       "control_buttons.1": [

@@ -408,7 +408,7 @@ after Pachet, Roy & Barbieri 2011) over the key's notes in the register: transit
 first note a chord tone, the ending). The backward pass makes sampling exact and dead-end free; `best` is the
 Viterbi path; `Unsatisfiable` names the earliest position no melody can fill. `plan` gives the harmony's length to
 `fit_lengths` when it comes from a track.
-Mode "repeat part" copies a part's rhythm to another place: `adapt` maps each note's role on its chord (the chord
+`repeat_part` (a subclass of `chord_melody`, the same chords and key) copies a part's rhythm to another place: `adapt` maps each note's role on its chord (the chord
 function, or scale steps from the nearest chord tone) onto the chord there; the chain's phi is a Gaussian around those
 goals (hard at fidelity 1) times the fit weights to the power 1 - fidelity, its per-position transitions a Gaussian
 around the original's intervals.
@@ -429,7 +429,9 @@ around the original's intervals.
 Control surfaces for the page's knobs and buttons.
 - `params.py`: an algorithm's options before a run (its `asks`) as turnable params, by the same `_ui` rules as the
   page's form (choices, `#track`, `@table`, ranges by path or `a.*`, labels, `show_if`). Lists, tables and texts are
-  left to the page. A setting that may be empty (`null`) with a range gets one notch below the range: empty (the page
+  left to the page. `layout`: the option at each of 16 knobs, fixed whatever the values (the algorithm's `knobs`, else
+  its turnable `asks` in order; the page numbers its options by it, in groups of 4); an option `show_if` rules out
+  stays at its knob with `off` saying when it would matter (a turn there only says so). A setting that may be empty (`null`) with a range gets one notch below the range: empty (the page
   shows the same notch on its slider, named by the placeholder).
 - `hub.py`: `Choices` keeps per track the algorithm chosen and, per algorithm, the options set for it, and the active
   track (one at a time), in `<setup folder>/choices.json`. The page reads them from `/api/ui/state` (`tracks[].selection`,
@@ -444,11 +446,17 @@ Control surfaces for the page's knobs and buttons.
   Learn fills (`POST /api/ui/controllers/learn {controller, action}`: the next control touched; `/api/ui/controllers`:
   state, bindings, the last messages).
 - `launch_control_3.py`: Novation Launch Control 3 (programmer's guide v1.1) on its DAW port: DAW mode on start
-  (`9F 0C 7F`), off on stop; both encoder rows relative (CC 77-92, 64 = still). Mixer mode (CC 30 = 1): row 1 pan,
-  row 2 level of the bank's tracks, buttons 37-44 mute / solo / active (Shift + button: active). Control mode
-  (CC 30 = 2): encoder 1 the active track's algorithm, encoders 2-16 its params 1-15, buttons = `control_buttons`. Screen: the stationary display (title +
+  (`9F 0C 7F`), off on stop; both encoder rows asked to be relative (CC 77-92, 64 = still); absolute ones (CC 13-28,
+  what a Launch Control 3 sent all the same) count as a step from the last value, and the encoders are sent the mix's
+  value (`BF cc value`: they pick it up), so a knob never jumps. Mixer mode (CC 30 = 1): row 1 (CC 13-20) level, row 2
+  pan of the bank's tracks, buttons 37-44 mute / solo / active (Function: cycles them; Shift + button: active).
+  Control mode (CC 30 = 2): encoders 1-16 the active track's knobs 1-16 (an empty one dark, one out of use dim), Page up/down its algorithm
+  (`algorithm_prev` / `algorithm_next`), buttons = `control_buttons`. The stationary display is triggered
+  (`04 35 7F`) after its text changes, else the old text stays. Screen: the stationary display (title +
   8 names), each encoder's temporary display (title, name, value), the overlay for an action's result; LEDs by
-  palette index. The side buttons' CCs are not in the guide: `side_buttons` is learned.
+  palette index. The side buttons' CCs are not in the guide; `side_buttons` has what a Launch Control 3 sent (ch 1):
+  Function CC 66 (`buttons_cycle`), Page up/down CC 106/107 (`bank_prev` / `bank_next`), Track < > CC 103/102
+  (`active_prev` / `active_next`); others are learned.
 - Sequences: the actions `sequence 1`..`sequence 8` start the project's first eight (its order) with
   `Session.load_state`, as the page's Sequence list and its buttons 1-8 do. Launch Control 3 control mode: buttons 4-8
   sequences 1-5, Shift + 4-6 sequences 6-8 (`shift_buttons`: Shift + 1 save as default, Shift + 3 clear, Shift + 7/8
