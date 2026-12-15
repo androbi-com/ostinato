@@ -1,8 +1,8 @@
 // The header: the device, play / stop, the tempo, restart / close the device.
-import { useRef } from "preact/hooks";
-import { useSignal } from "@preact/signals";
+import { useEffect, useRef } from "preact/hooks";
+import { signal, useSignal } from "@preact/signals";
 import { html } from "./html.js";
-import { act, isVirtual, serverError, state } from "./store.js";
+import { act, isVirtual, projectOp, serverError, state } from "./store.js";
 import { MainMenu } from "./mainmenu.js";
 
 // the line next to the dot: which device, or what the server is doing
@@ -12,7 +12,7 @@ function deviceText(st) {
   const s = st.status || {};
   if (s.connected) return `${st.backend} · ${s.firmware} · ${s.port}`;
   if (isVirtual(st)) return `${st.backend} · ${s.sync}`;
-  return "the device is closed";
+  return s.fresh ? "no device yet: choose one" : "the device is closed";
 }
 
 // the whole header; drawn again with every poll
@@ -27,7 +27,12 @@ export function Header() {
     <div class="brand"><span class="mark" aria-hidden="true">𝄆</span> Ostinato</div>
     <${MainMenu} />
     <div class="device"><span class="dot ${dot}"></span><span>${deviceText(st)}</span>
-      ${st && st.link && st.link.link === "waits" && html`<span class="tag warn link-tag" title=${st.link.why || ""}>not linked</span>`}</div>
+      ${st && st.link && st.link.link === "waits" && html`<span class="tag warn link-tag" title=${st.link.why || ""}>not linked</span>`}
+      ${st && st.link && st.link.link === "confirm" && html`
+        <button class="tag warn link-tag" title=${st.link.why || ""} onClick=${() => (linkHidden.value = "")}>
+          not linked: confirm…</button>`}
+      ${st && st.project && html`<${OtherDevices} st=${st} />`}</div>
+    ${st && st.link && st.link.link === "confirm" && st.link.consent && html`<${LinkDialog} st=${st} />`}
     <div class="top-actions">
       <!-- play / stop -->
       ${st && st.playing != null && html`
@@ -41,12 +46,66 @@ export function Header() {
       <!-- the tempo -->
       ${st && st.tempo && html`<${Tempo} st=${st} editable=${!!st.tempo_range && connected} />`}
       <!-- the device: start it again, or close it -->
-      ${st && (virtual && connected
+      ${st && !s.fresh && (virtual && connected
         ? html`<button class="ghost" title="Close the device (Ostinato's patterns are kept)"
             onClick=${() => act("/api/ui/disconnect", {}, "Close")}>Close</button>`
         : html`<button class="ghost" title="Start the device the settings choose (again)"
             onClick=${() => act("/api/ui/virtual", {}, "Start")}>${virtual ? "Restart" : "Start"}</button>`)}
     </div>`;
+}
+
+// the other devices, to switch to (Ableton Live is only written to once the user confirms it: LinkDialog)
+function OtherDevices({ st }) {
+  const others = (st.devices || []).filter(d => d.title !== st.backend);
+  return others.map(d => html`
+    <button key=${d.id} class="ghost small" title=${d.id === "virtual"
+        ? "Play the project on the virtual device (General MIDI sounds on this computer)"
+        : `Connect ${d.title}: nothing is written there before you confirm it`}
+      onClick=${() => act("/api/ui/virtual", { device: d.id }, d.title)}>${d.id === "virtual" ? "Use the virtual device" : `Connect ${d.title}…`}</button>`);
+}
+
+// the dialog closed with "Not now": for which set (its marker and clips), so another one asks again
+const linkHidden = signal("");
+const consentKey = c => JSON.stringify([c.relation, c.marker, c.replaced]);
+
+// Ableton Live is connected and waits for the user: what its set has, and what confirming does
+function LinkDialog({ st }) {
+  const c = st.link.consent;
+  const box = useRef(null);
+  const key = consentKey(c);
+  const hidden = linkHidden.value === key;
+  const busy = useSignal(false);
+  useEffect(() => { if (!hidden && box.current && !box.current.open) box.current.showModal(); }, [hidden]);
+  if (hidden) return null;
+  const project = st.project.name;
+  const run = async f => { busy.value = true; await f(); busy.value = false; };
+  const later = () => { linkHidden.value = key; };
+  const title = { same: "Connect this Live set?", other: "This Live set belongs to another project",
+                  unmarked: "Replace clips in this Live set?", empty: "Write the project into Live?" }[c.relation];
+  return html`
+    <dialog class="save-as link-dialog" ref=${box} onCancel=${later} onClose=${later}>
+      <h3>${title || "Confirm Ableton Live"}</h3>
+      <p>${c.text}</p>
+      ${c.replaced.length > 0 && html`
+        <ul class="hint">${c.tracks.filter(t => c.replaced.includes(t.track)).map(t => html`
+          <li key=${t.track}>MIDI track ${t.track} (${t.name}): ${t.clip.name || "a clip"}${
+            t.clip.notes != null ? `, ${t.clip.notes} notes` : ""}</li>`)}</ul>`}
+      <p class="hint">In Live, open the set you saved for "${project}", or start an empty one (File, New Live Set);
+        Ostinato asks again when Live connects.</p>
+      <div class="dialog-buttons">
+        <button type="button" class="ghost" disabled=${busy.value}
+          title="Leave Live alone: the project plays on the virtual device"
+          onClick=${() => run(() => act("/api/ui/virtual", { device: "virtual" }, "Virtual device"))}>Use the virtual device</button>
+        <button type="button" class="ghost" onClick=${later} title="Leave Live connected, not written to">Not now</button>
+        ${c.open && html`
+          <button type="button" class="ghost" disabled=${busy.value}
+            title=${`Open the project "${c.open}" in Ostinato; Live is written to once you confirm again`}
+            onClick=${() => run(() => projectOp("open", { name: c.open }, "Open project"))}>Open "${c.open}"</button>`}
+        <button type="button" class=${c.relation === "same" || c.relation === "empty" ? "primary" : "danger"}
+          disabled=${busy.value} onClick=${() => run(() => act("/api/ui/link/confirm", {}, "Connect Live"))}>
+          ${c.relation === "same" || c.relation === "empty" ? "Connect" : `Write "${project}" into Live`}</button>
+      </div>
+    </dialog>`;
 }
 
 // a tempo as text, at most two decimals

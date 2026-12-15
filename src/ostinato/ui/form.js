@@ -92,8 +92,9 @@ export function dragBox(get0, set0, range, isInt, empty = null) {
   const digits = isInt ? 0 : Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
   const clamp = v => Math.min(hi, Math.max(lo, Math.round((v - lo) / step) * step + lo));
   const text = v => (v == null ? "" : empty != null && v <= lo + step / 2 ? empty : Number(v).toFixed(digits));
+  // (no title of its own: the field's, what the value does, shows on it)
   const box = h("div", { class: "drag-box", tabindex: "0", role: "spinbutton", "aria-valuemin": lo,
-    "aria-valuemax": hi, title: "Drag up or down, scroll, or use the arrow keys (Shift: finer); double-click to type" });
+    "aria-valuemax": hi });
   const fill = h("span", { class: "fill" });
   const shown = h("span", { class: "v" });
   box.append(fill, shown);
@@ -286,7 +287,9 @@ export function fields(schema, draft, prefix, ui, opts = {}) {
     }
     const first = ctl.querySelector("select, input, [role=spinbutton]");  // (named for screen readers)
     if (first && !first.getAttribute("aria-label")) first.setAttribute("aria-label", humanize(k));
-    out.push(h("div", { class: "field", "data-path": path }, h("label", { text: humanize(k), title: opts.help === false ? schema["_" + k] : null }), ctl,
+    // (without the help below it: what the value does shows over the whole field, its control included)
+    out.push(h("div", { class: "field", "data-path": path, title: opts.help === false ? schema["_" + k] : null },
+      h("label", { text: humanize(k) }), ctl,
       help ? h("div", { class: "help", text: help }) : null));
   }
   return out;
@@ -299,7 +302,7 @@ function subRows(dv, parent, k, path, ui, label, root) {
   return Object.entries(dv).filter(([kk]) => !kk.startsWith("_")).flatMap(([kk, ddv]) => {
     const name = (label ? label + " " : "") + humanize(kk);
     if (ddv && typeof ddv === "object" && !Array.isArray(ddv)) return subRows(ddv, sub, kk, `${path}.${kk}`, ui, name, root);
-    return [h("div", { class: "row" }, h("span", { class: "k", text: name, title: name }),
+    return [h("div", { class: "row", title: dv["_" + kk] || null }, h("span", { class: "k", text: name, title: dv["_" + kk] || name }),
       ...control(ddv, () => sub[kk], v => (sub[kk] = v), `${path}.${kk}`, ui, root))];
   });
 }
@@ -309,7 +312,8 @@ function subRows(dv, parent, k, path, ui, label, root) {
 function openTable(draft, k, path, ui, dv) {
   const box = h("fieldset", { class: "sub" });
   const proto = Object.entries(dv || {}).find(([kk]) => !kk.startsWith("_"));
-  const texts = proto ? typeof proto[1] === "string" : Object.values(draft[k] || {}).some(v => typeof v === "string");
+  const texts = proto ? typeof proto[1] === "string"
+    : !!dv._texts || Object.values(draft[k] || {}).some(v => typeof v === "string");
   const changed = () => box.dispatchEvent(new Event("change", { bubbles: true }));
   const render = () => {
     const tbl = draft[k] || {};
@@ -325,8 +329,14 @@ function openTable(draft, k, path, ui, dv) {
       box.replaceChildren(...Object.keys(tbl).map(kk => {
         const n = h("input", { type: "text", value: kk, class: "k-edit", style: "width:12em", "aria-label": "Name" });
         n.onchange = e => { e.stopPropagation(); rename(kk, n); };
-        const v = h("input", { type: "text", value: tbl[kk], style: "flex:1", "aria-label": `${kk}` });
-        v.oninput = () => (tbl[kk] = v.value);
+        // (an entry may be an object, e.g. the instrument guide's with aliases: edited as its JSON)
+        const v = h("input", { type: "text", value: typeof tbl[kk] === "string" ? tbl[kk] : JSON.stringify(tbl[kk]),
+          style: "flex:1", "aria-label": `${kk}` });
+        v.oninput = () => {
+          let x = v.value;
+          if (x.trim().startsWith("{")) { try { x = JSON.parse(x); } catch { /* (a text, until it parses) */ } }
+          tbl[kk] = x;
+        };
         return h("div", { class: "row" }, n, v,
           h("button", { class: "small", type: "button", title: "Remove", onclick: () => { delete tbl[kk]; changed(); render(); } }, "×"));
       }), h("div", { class: "row" }, name, h("button", { class: "small", type: "button", onclick: () => {

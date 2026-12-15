@@ -1,8 +1,9 @@
 """The connection to Ostinato's Remote Script inside Ableton Live: JSON lines over TCP on this computer (see
 remote_script/Ostinato/__init__.py for the other end).
 
-It connects by itself, and again when Live is started again: `on_up` is called (on the link's own thread) each time it
-is connected, `on_down` when it is lost. `request` waits for the reply; `send` does not (writes: the script takes
+It connects only when asked (`connect`: one attempt), never by itself: not when Live is started meanwhile, not after
+the connection was lost (the user asks again: see connection.md). `on_up` is called when it is connected, `on_down`
+when it is lost. `request` waits for the reply; `send` does not (writes: the script takes
 requests in order, so a later request sees them); the replies of either may carry an error, which `on_error` gets.
 Events from the script go to `on_event`.
 """
@@ -18,7 +19,6 @@ from typing import Any, Callable
 
 log = logging.getLogger("ostinato.live")
 
-RETRY_S = 2.0
 GREETING_S = 3.0  # the script greets within a tick (100 ms); Live may be busy loading a set
 
 
@@ -37,63 +37,49 @@ class LiveLink:
         self._ids = itertools.count(1)
         self._waiting: dict[int, dict] = {}  # id -> {"done": Event, "reply": dict | None}
         self._wanted = False
-        self._wake = threading.Event()
-        self.error: str | None = None  # why it is not connected (the last attempt)
-        self._thread: threading.Thread | None = None
+        self._clock = threading.Lock()  # (one attempt at a time)
+        self.error: str | None = None  # why it is not connected (the last attempt, or why it was lost)
 
     @property
     def connected(self) -> bool:
         return self._sock is not None
 
-    # ---- life
-    def start(self) -> None:
-        self._wanted = True
-        if self._thread is None or not self._thread.is_alive():
-            self._thread = threading.Thread(target=self._keep, name="ostinato-live-link", daemon=True)
-            self._thread.start()
-        self._wake.set()
+    # ---- life: one attempt each time it is asked (connect); never again by itself (Live started meanwhile, or
+    # the connection lost: the user asks again)
+    def connect(self) -> bool:
+        """Connect now, if it is not connected: one attempt (Live answers at once, or it is not there). -> whether
+        it is connected. on_up is called (on this thread) when it is."""
+        with self._clock:
+            self._wanted = True
+            if self._sock is not None:
+                return True
+            try:
+                s = socket.create_connection((self.host, self.port), timeout=1.0)
+                s.settimeout(None)
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError as e:
+                self.error = (f"Ableton Live does not answer on port {self.port}: is Live running, with the "
+                              f"control surface \"Ostinato\" chosen in its settings? ({e.strerror or e})")
+                return False
+            first, rest, why = self._greeting(s)
+            if why:
+                self.error = why
+                s.close()
+                return False
+            self.error = None
+            self._sock = s
+            threading.Thread(target=self._read, args=(s, rest), name="ostinato-live-read", daemon=True).start()
+        try:
+            self.on_up()
+        except Exception:
+            log.exception("Live connected: taking it")
+        return True
+
+    start = connect  # (the same: one attempt)
 
     def stop(self) -> None:
         self._wanted = False
-        self._wake.set()
         self._drop("closed")
-
-    def try_now(self, wait_s: float = 1.5) -> bool:
-        """Connect now if it is not connected (and wait a little for it). -> connected."""
-        self.start()
-        end = time.monotonic() + wait_s
-        while not self.connected and time.monotonic() < end:
-            time.sleep(0.05)
-        return self.connected
-
-    def _keep(self) -> None:
-        while self._wanted:
-            if self._sock is None:
-                try:
-                    s = socket.create_connection((self.host, self.port), timeout=1.0)
-                    s.settimeout(None)
-                    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                except OSError as e:
-                    self.error = (f"Ableton Live does not answer on port {self.port}: is Live running, with the "
-                                  f"control surface \"Ostinato\" chosen in its settings? ({e.strerror or e})")
-                else:
-                    first, rest, why = self._greeting(s)
-                    if why:
-                        self.error = why
-                        s.close()
-                        self._wake.wait(RETRY_S)
-                        self._wake.clear()
-                        continue
-                    self.error = None
-                    self._sock = s
-                    threading.Thread(target=self._read, args=(s, rest), name="ostinato-live-read",
-                                     daemon=True).start()
-                    try:
-                        self.on_up()
-                    except Exception:
-                        log.exception("Live connected: taking it")
-            self._wake.wait(RETRY_S)
-            self._wake.clear()
 
     def _greeting(self, s: socket.socket) -> tuple[dict | None, bytes, str | None]:
         """The script's first line: hello, or busy (it has another client and closes this connection).
@@ -150,7 +136,6 @@ class LiveLink:
                 self.on_down(why)
             except Exception:
                 log.exception("Live gone")
-            self._wake.set()
 
     def _take(self, msg: dict) -> None:
         if "event" in msg:

@@ -8,6 +8,7 @@ from urllib.parse import urljoin
 import pytest
 
 from ostinato import device_server as daemon
+from conftest import wait_for
 from test_daemon import free_port, start_daemon
 
 
@@ -111,6 +112,27 @@ def test_state_tracks_staff(ui):
     st, hd, svg = c.req("GET", "/api/ui/track/1/staff.svg")
     assert st == 200 and hd["content-type"].startswith("image/svg") and b"<svg" in svg
     assert c.json("GET", "/api/ui/track/9")[0] == 400
+
+
+def test_choosing_the_device(ui, tmp_path):
+    """The devices to choose from are in the state; starting one chooses it (and keeps it in the settings)."""
+    c, _, _ = ui
+    (tmp_path / "ableton_live").mkdir(exist_ok=True)  # (Live on a port where nothing answers: never the user's Live)
+    (tmp_path / "ableton_live" / "device.json").write_text(json.dumps({"port": free_port(),
+                                                                       "user_library": str(tmp_path / "lib")}))
+    (tmp_path / "lib").mkdir()
+    _, s = c.json("GET", "/api/ui/state")
+    assert [(d["id"], d["current"]) for d in s["devices"]] == [("virtual", True), ("ableton live", False)]
+    assert [d["title"] for d in s["devices"]] == ["Virtual device", "Ableton Live"]
+    st, r = c.json("POST", "/api/ui/virtual", {"device": "ableton live"})
+    assert st == 200 and r["text"] == "Using Ableton Live"
+    _, s = c.json("GET", "/api/ui/state")
+    assert s["backend"] == "Ableton Live" and not s["status"]["connected"]
+    assert [d["id"] for d in s["devices"] if d["current"]] == ["ableton live"]
+    assert c.json("POST", "/api/ui/virtual", {"device": "nothing"})[0] == 400
+    st, r = c.json("POST", "/api/ui/virtual", {"device": "virtual"})
+    assert st == 200 and r["text"] == "Using Virtual device"
+    assert wait_for(lambda: c.json("GET", "/api/ui/state")[1]["status"]["connected"], 10)
 
 
 def test_generate_undo_arm(ui):
@@ -471,4 +493,4 @@ def test_the_link(ui):
     st, r = c.json("GET", "/api/ui/transfer")
     assert st == 404
     _, s = c.json("GET", "/api/ui/state")
-    assert s["link"] == {"link": "on", "why": None}
+    assert s["link"] == {"link": "on", "why": None, "consent": None}  # (the virtual device: nothing to confirm)

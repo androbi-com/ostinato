@@ -25,14 +25,40 @@ import Live
 from _Framework.ControlSurface import ControlSurface
 
 PROTOCOL = 1
-VERSION = "1.2.0"  # (Ostinato installs a newer copy when this changes)
+VERSION = "1.5.1"  # (Ostinato installs a newer copy when this changes)
 DEFAULT_PORT = 9888
+MARK_KEY = "ostinato"  # (Song.set_data: which of Ostinato's projects the set was written from, kept with the set)
 BIG = 100000.0  # beats: "the whole clip" for note queries
 
 # Clip.launch_quantization
 Q_NONE, Q_BAR, Q_HALF, Q_BEAT, Q_EIGHTH, Q_SIXTEENTH = 1, 5, 6, 8, 10, 12
 Q_BEATS = {Q_HALF: 2.0, Q_BEAT: 1.0, Q_EIGHTH: 0.5, Q_SIXTEENTH: 0.25}
 APPLY_LEAD_S = 0.17  # a switch is made this long before its beat (a tick is 100 ms)
+LOAD_TICKS = 150  # an instrument loaded is waited for this many ticks (15 s: a sample library, its program list)
+
+
+# the browser's folders, as a path's first name (Live's Browser attributes)
+BROWSER_ROOTS = ["instruments", "drums", "sounds", "plugins", "user_library", "packs", "current_project",
+                 "audio_effects", "midi_effects", "max_for_live"]
+ROOTS = dict((k.replace("_", " "), k) for k in BROWSER_ROOTS)
+ROOTS.update({"plug-ins": "plugins", "plug ins": "plugins", "user library": "user_library", "max for live": "max_for_live"})
+
+
+def _norm(s):
+    return " ".join(str(s).replace("_", " ").lower().split())
+
+
+def _stem(name):
+    """A file's name without its extension (Operator.adv -> Operator); a folder's as it is."""
+    base, ext = os.path.splitext(name)
+    return base if ext[1:].isalnum() and len(ext) <= 12 else name  # (.adv, .adg, .vstpreset, .fxp...)
+
+
+class _Later(object):
+    """A request answered in a later tick: step() -> the result, or None (not yet); after `ticks` ticks: timeout."""
+
+    def __init__(self, step, ticks, timeout):
+        self.step, self.ticks, self.timeout, self.id = step, ticks, timeout, None
 
 
 def create_instance(c_instance):
@@ -68,6 +94,7 @@ class Ostinato(ControlSurface):
         self._dirty = {"notes": set(), "mix": set()}
         self._tracks_changed = False
         self._scheduled = []  # [{"at", "q", "writes", "fire", "job"}]
+        self._later = []  # [_Later]: requests answered when Live is ready
         self._last = {"playing": None, "tempo": None}
         self._song.add_tracks_listener(self._on_tracks)
         self._song.add_is_playing_listener(self._noop)
@@ -203,6 +230,7 @@ class Ostinato(ControlSurface):
             self._bind()
         for msg in self._receive():
             self._handle(msg)
+        self._run_later()
         self._run_scheduled()
         self._events()
         self._send()
@@ -213,9 +241,35 @@ class Ostinato(ControlSurface):
         try:
             if fn is None:
                 raise ValueError("no command %r" % cmd)
-            self._say({"id": msg.get("id"), "ok": True, "result": fn(msg)})
+            result = fn(msg)
+            if isinstance(result, _Later):  # (answered in a later tick: see _run_later)
+                result.id = msg.get("id")
+                self._later.append(result)
+                return
+            self._say({"id": msg.get("id"), "ok": True, "result": result})
         except Exception as e:
             self._say({"id": msg.get("id"), "ok": False, "error": "%s: %s" % (type(e).__name__, e)})
+
+    def _run_later(self):
+        """The requests that wait for Live (e.g. a plug-in that is still loading): each asked again every tick."""
+        if not self._later:
+            return
+        keep = []
+        for job in self._later:
+            try:
+                result = job.step()
+            except Exception as e:
+                self._say({"id": job.id, "ok": False, "error": "%s: %s" % (type(e).__name__, e)})
+                continue
+            if result is not None:
+                self._say({"id": job.id, "ok": True, "result": result})
+            elif job.ticks <= 0:
+                why = job.timeout() if callable(job.timeout) else job.timeout
+                self._say({"id": job.id, "ok": False, "error": why})
+            else:
+                job.ticks -= 1
+                keep.append(job)
+        self._later = keep
 
     def _events(self):
         if self._tracks_changed:
@@ -264,6 +318,7 @@ class Ostinato(ControlSurface):
             self._listen(t, "solo", mix)
             self._listen(t.mixer_device.volume, "value", mix)
             self._listen(t.mixer_device.panning, "value", mix)
+            self._listen(t, "devices", mix)  # (another instrument: Ostinato reads the track again)
             if len(t.clip_slots):
                 slot = t.clip_slots[0]
                 self._listen(slot, "has_clip", lambda n=n: self._clip_changed(n))
@@ -293,20 +348,52 @@ class Ostinato(ControlSurface):
         return t, slot, (slot.clip if slot.has_clip else None)
 
     @staticmethod
-    def _instrument(t):
+    def _instrument_device(t):
         devs = list(t.devices)
         inst = next((d for d in devs if d.type == Live.Device.DeviceType.instrument), None)
-        d = inst or (devs[0] if devs else None)
+        return inst or (devs[0] if devs else None)
+
+    @staticmethod
+    def _programs(d):
+        """A plug-in's programs (as it shows them to Live), or None (not a plug-in, or none)."""
+        names = list(getattr(d, "presets", None) or []) if d is not None else []
+        return names or None
+
+    def _program(self, d):
+        names = self._programs(d)
+        i = getattr(d, "selected_preset_index", -1)
+        return names[i] if names and 0 <= i < len(names) else None
+
+    def _instrument(self, t):
+        d = self._instrument_device(t)
         return (d.name if d is not None else None), bool(d is not None and d.can_have_drum_pads)
 
     def _track_info(self, n, t):
         inst, drums = self._instrument(t)
         slot = t.clip_slots[0] if len(t.clip_slots) else None
         clip = slot.clip if slot is not None and slot.has_clip else None
-        return {"track": n, "name": t.name, "instrument": inst, "drum_rack": drums, "mute": t.mute, "solo": t.solo,
+        return {"track": n, "name": t.name, "instrument": inst, "drum_rack": drums,
+                "program": self._program(self._instrument_device(t)), "mute": t.mute, "solo": t.solo,
                 "db": _db(t.mixer_device.volume), "pan": t.mixer_device.panning.value,
                 "clip": None if clip is None else {"length": clip.loop_end, "playing": clip.is_playing,
-                                                   "midi": clip.is_midi_clip, "name": clip.name}}
+                                                   "midi": clip.is_midi_clip, "name": clip.name,
+                                                   "notes": self._count(clip)}}
+
+    @staticmethod
+    def _count(clip):
+        try:
+            return len(clip.get_notes_extended(0, 128, 0.0, BIG)) if clip.is_midi_clip else None
+        except Exception:
+            return None
+
+    def _marker(self):
+        """Which of Ostinato's projects the set was written from (see _cmd_mark), or None."""
+        try:
+            text = self._song.get_data(MARK_KEY, "")
+            data = json.loads(text) if text else None
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
 
     def _position(self):
         s = self._song
@@ -328,8 +415,14 @@ class Ostinato(ControlSurface):
     def _cmd_state(self, m):
         s = self._song
         return {"tempo": s.tempo, "signature": [s.signature_numerator, s.signature_denominator],
-                "playing": s.is_playing, "beat": s.current_song_time,
+                "playing": s.is_playing, "beat": s.current_song_time, "marker": self._marker(),
                 "tracks": [self._track_info(i + 1, t) for i, t in enumerate(self._midi_tracks())]}
+
+    def _cmd_mark(self, m):
+        """The set was confirmed for one of Ostinato's projects (m["data"]: {"project", "created_at",
+        "written_at"}): kept in the set (saved with it)."""
+        self._song.set_data(MARK_KEY, json.dumps(m.get("data") or {}))
+        return {"marker": self._marker()}
 
     def _cmd_ensure_tracks(self, m):
         """At least m["count"] MIDI tracks: new ones at the end, named from m["names"]."""
@@ -502,3 +595,120 @@ class Ostinato(ControlSurface):
 
     def _cmd_position(self, m):
         return self._position()
+
+    # ------------------------------------------------------------------ the browser: instruments for the tracks
+    @staticmethod
+    def _browser():
+        return Live.Application.get_application().browser
+
+    def _item(self, path):
+        """The browser item at a path of names: ["instruments", "Operator"], ["plugins", "VST3", "Serum"]... (a
+        file's extension may be left out; case does not count)."""
+        if not path:
+            raise ValueError("an empty browser path")
+        root = ROOTS.get(_norm(path[0]))
+        node = getattr(self._browser(), root, None) if root else None
+        if node is None:
+            raise ValueError("no browser folder %r (one of: %s)" % (path[0], ", ".join(sorted(set(ROOTS.values())))))
+        for depth, name in enumerate(path[1:], 1):
+            want = _norm(name)
+            kids = list(node.children)
+            hit = next((c for c in kids if _norm(c.name) == want), None) \
+                or next((c for c in kids if _norm(_stem(c.name)) == want), None)
+            if hit is None:
+                raise ValueError("no %r in %s" % (name, "/".join(path[:depth])))
+            node = hit
+        return node
+
+    def _cmd_browse(self, m):
+        """The items in a browser folder (path: [] lists the roots)."""
+        path = m.get("path") or []
+        if not path:
+            return {"items": [{"name": k, "folder": True, "loadable": False} for k in BROWSER_ROOTS]}
+        node = self._item(path)
+        return {"items": [{"name": c.name, "folder": bool(c.is_folder or len(c.children)), "loadable": bool(c.is_loadable)}
+                          for c in node.children]}
+
+    def _cmd_tree(self, m):
+        """What is inside a browser item, down to m["depth"] levels and at most m["max"] items in all: [{"name",
+        "loadable", "items": [...] (only where it has any)}], and whether it stopped at the limit."""
+        depth, limit = int(m.get("depth", 4)), int(m.get("max", 5000))
+        seen = [0]
+
+        def walk(node, d):
+            out = []
+            for c in node.children:
+                if seen[0] >= limit:
+                    break
+                seen[0] += 1
+                x = {"name": c.name, "loadable": bool(c.is_loadable)}
+                if d > 1 and (c.is_folder or len(c.children)):
+                    kids = walk(c, d - 1)
+                    if kids:
+                        x["items"] = kids
+                out.append(x)
+            return out
+
+        node = self._item(m.get("path") or [])
+        items = walk(node, depth)
+        return {"loadable": bool(getattr(node, "is_loadable", False)), "items": items, "cut": seen[0] >= limit}
+
+    def _cmd_programs(self, m):
+        """The programs of a track's instrument, if it is a plug-in that shows them; and the one it plays."""
+        d = self._instrument_device(self._track(m["track"]))
+        return {"instrument": d.name if d is not None else None, "programs": self._programs(d) or [],
+                "program": self._program(d)}
+
+    def _cmd_load(self, m):
+        """A browser item onto a track (it takes the place of the track's instrument), then, for a plug-in, one of
+        its programs. Answered when the instrument is there (a plug-in may take a while)."""
+        n = int(m["track"])
+        t = self._track(n)
+        item = self._item(m["path"])
+        if not item.is_loadable:
+            raise ValueError("%s cannot be loaded (a folder?)" % "/".join(m["path"]))
+        view = self._song.view
+        before = view.selected_track
+        view.selected_track = t
+        try:
+            self._browser().load_item(item)
+        finally:
+            try:
+                view.selected_track = before
+            except Exception:
+                pass
+        program = m.get("program")
+        loaded = _stem(item.name)
+
+        want = _norm(program) if program else None
+
+        def step():
+            d = self._instrument_device(t)
+            if d is None:
+                return None
+            if program:
+                # A plug-in that is still opening lists no programs, or only a placeholder ("Default") until its
+                # own list is read (a sample library takes a while): waited for, until the program is there.
+                names = self._programs(d) or []
+                i = next((k for k, x in enumerate(names) if _norm(x) == want), None)
+                if i is None:
+                    return None
+                if d.selected_preset_index != i:
+                    d.selected_preset_index = i
+                    return None  # (looked at again in the next tick: the plug-in has taken it)
+            return {"loaded": loaded, **self._track_info(n, t)}
+
+        def timeout():
+            if not program:
+                return "%s did not open within %d s" % (loaded, LOAD_TICKS // 10)
+            d = self._instrument_device(t)
+            names = (self._programs(d) or []) if d is not None else []
+            i = next((k for k, x in enumerate(names) if _norm(x) == want), None)
+            if i is not None:
+                return "%s did not take the program %r within %d s (it plays %r)" % (
+                    d.name, program, LOAD_TICKS // 10, self._program(d))
+            return "%s has no program %r (after %d s it lists: %s)" % (
+                d.name if d is not None else loaded, program, LOAD_TICKS // 10,
+                ", ".join(names[:12]) + (" ..." if len(names) > 12 else "") if names else "none")
+
+        return _Later(step, ticks=LOAD_TICKS, timeout=timeout)

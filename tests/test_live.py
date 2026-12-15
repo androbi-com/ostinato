@@ -75,11 +75,18 @@ def linked(live):
     b = LiveBackend()
     b.start()
     s = Session(b)
+    confirm(s)
     assert wait_for(lambda: s.link == "on" and all(live.clip(t) is not None for t in range(1, 5)), 20), s.link_why
     assert wait_for(lambda: len(live.clip(4).notes) == 12, 10)  # (8 hats, 2 kicks, 2 snares)
     yield live, b, s
     s.close()
     b.stop()
+
+
+def confirm(s):
+    """The user confirms that Live's set is given the project (it waits for that first)."""
+    assert wait_for(lambda: s.link == "confirm", 20), (s.link, s.link_why)
+    s.confirm_link()
 
 
 def pitches(clip):
@@ -140,7 +147,133 @@ def test_writes_the_first_row(linked):
     assert {36, 38, 42} == set(pitches(live.clip(4)))  # (General MIDI drum notes, as they are)
     assert all(t.clip_slots[1].clip is None for t in live.song.tracks)  # (only the first row)
     assert [x.track for x in b.tracks.list_tracks()] == [1, 2, 3, 4]
-    assert b.instruments.instrument(1) == "Bass (Operator)"
+    assert b.instruments.instrument(1) == "Operator"  # (one of the favorites: by its name)
+    assert b.instruments.instrument(2) == "Keys (Electric)"  # (not one: the track and its instrument)
+
+
+def test_nothing_is_written_before_the_user_confirms(live):
+    """Live's set is the user's: connecting (Ostinato or Live started) writes nothing into it; confirming does, and
+    marks the set as the project's."""
+    import time
+
+    from fake_live import Clip, Note as LN
+    from ostinato.backends.ableton_live.backend import LiveBackend
+    from ostinato.session import Session
+
+    four_tracks(notes=True)
+
+    def mine():
+        live.song.tracks[0].clip_slots[0].clip = Clip(8.0)
+        live.clip(1).name = "my bass"
+        live.clip(1).notes = [LN(40, 0.0, 1.0, 100, False), LN(43, 2.0, 1.0, 100, False)]
+        live.song.tempo = 93.0
+        live.song.tracks.pop()  # (three MIDI tracks: Ostinato has four)
+    live.do(mine)
+    b = LiveBackend()
+    b.start()
+    s = Session(b)
+    try:
+        assert wait_for(lambda: s.link == "confirm", 20), (s.link, s.link_why)
+        time.sleep(0.5)
+        assert pitches(live.clip(1)) == [40, 43] and live.clip(1).loop_end == 8.0
+        assert live.clip(2) is None and live.song.tempo == 93.0 and len(live.song.tracks) == 3
+        assert live.song.data == {} and live.browser.loads == []
+        c = s.consent()
+        assert c["relation"] == "unmarked" and c["replaced"] == [1]
+        assert "'my bass', 2 notes" in c["text"] and "1 MIDI track(s) are added" in c["text"]
+        assert "ostinato_connect(confirm=True)" in s.confirm_text()
+        with pytest.raises(ValueError, match="not linked yet"):
+            s.set_playing("play")
+        s.write(1, seq(Event(F(0), F(1, 4), [Note(50)])), "an edit meanwhile")  # (Ostinato's project only)
+        time.sleep(0.3)
+        assert pitches(live.clip(1)) == [40, 43]
+
+        s.confirm_link()
+        assert wait_for(lambda: s.link == "on" and pitches(live.clip(1)) == [50], 20)
+        assert wait_for(lambda: len(live.song.tracks) == 4 and live.clip(4) is not None, 10)
+        assert live.song.tempo == s.project.tempo
+        mark = json.loads(live.song.data["ostinato"])
+        assert mark["project"] == s.project.name and mark["created_at"] == s.project.created_at
+        assert s.consent() is None
+    finally:
+        s.close()
+        b.stop()
+
+
+def test_live_started_later_is_connected_only_when_asked(cfgdir, monkeypatch):
+    """Live not running: one attempt, and none by itself after it, even once Live runs (the user presses Try
+    again)."""
+    import time
+
+    import fake_live
+    from ostinato.backends.ableton_live.backend import LiveBackend
+    from ostinato.session import Session
+
+    port = fake_live.free_port()
+    (cfgdir / "ableton_live").mkdir()
+    (cfgdir / "UserLibrary").mkdir()
+    (cfgdir / "ableton_live" / "device.json").write_text(json.dumps({"port": port,
+                                                                     "user_library": str(cfgdir / "UserLibrary")}))
+    four_tracks(notes=True)
+    b = LiveBackend()
+    b.start()
+    s = Session(b)
+    monkeypatch.setattr(fake_live, "free_port", lambda: port)
+    live = fake_live.FakeLive()  # (Live started now)
+    try:
+        assert s.link == "waits" and "does not try again by itself" in b.connection.not_ready()
+        time.sleep(2.5)  # (it used to try every 2 s)
+        assert not b.dev.connected and s.link == "waits"
+        assert "Using Ableton Live" in b.connection.connect()  # (Try again)
+        assert wait_for(lambda: s.link == "confirm", 10), (s.link, s.link_why)
+        assert live.clip(1) is None  # (and nothing written before the user confirms)
+    finally:
+        s.close()
+        b.stop()
+        live.close()
+
+
+def test_a_lost_connection_is_not_made_again_by_itself(linked):
+    """The connection to Live is lost: the link waits; Ostinato connects again only when asked, and asks for the
+    user's confirmation again (the set is known as the project's)."""
+    import time
+
+    live, b, s = linked
+    b.dev.link._drop("Live went away")
+    assert wait_for(lambda: s.not_ready() is not None, 10)
+    time.sleep(2.5)
+    assert not b.dev.connected and "Live went away" in s.not_ready()
+    b.connection.connect()  # (Try again)
+    assert wait_for(lambda: s.link == "confirm", 20), (s.link, s.link_why)
+    assert s.consent()["relation"] == "same"
+    s.write(1, seq(Event(F(0), F(1, 4), [Note(51)])), "while not linked")
+    time.sleep(0.4)
+    assert 51 not in pitches(live.clip(1))
+    s.confirm_link()
+    assert wait_for(lambda: pitches(live.clip(1)) == [51], 10)
+
+
+def test_another_project_waits_for_the_user(linked):
+    """Another project opened while linked: Live's set belongs to the one left, so it is not written over."""
+    import time
+
+    live, b, s = linked
+    left = s.project.name
+    before = pitches(live.clip(1))
+    s.new_project("Other")
+    assert s.link == "confirm"
+    time.sleep(0.4)
+    assert pitches(live.clip(1)) == before
+    c = s.consent()
+    assert c["relation"] == "other" and c["open"] == left and left in c["text"]
+    s.open_project(left)  # (the set's own project: still asked, once)
+    assert s.link == "confirm" and s.consent()["relation"] == "same"
+    s.save_project_as("Copy")  # (not linked: nothing written)
+    assert pitches(live.clip(1)) == before
+    s.confirm_link()
+    assert s.link == "on" and json.loads(live.song.data["ostinato"])["project"] == "Copy"
+    s.save_project_as("Copy 2")  # (linked: the same work, the set goes with it)
+    assert s.link == "on" and json.loads(live.song.data["ostinato"])["project"] == "Copy 2"
 
 
 def test_adds_missing_tracks(live):
@@ -154,6 +287,9 @@ def test_adds_missing_tracks(live):
     b.start()
     s = Session(b)
     try:
+        assert wait_for(lambda: s.link == "confirm", 20)
+        assert len(live.song.tracks) == 4  # (none added before the user confirms)
+        s.confirm_link()
         assert wait_for(lambda: s.link == "on" and live.clip(5) is not None and len(live.clip(5).notes) == 12, 20)
         assert live.song.tracks[4].name == "Drums 4" and live.song.tracks[3].clip_slots[0].clip is None
     finally:
@@ -224,3 +360,224 @@ def test_play_and_a_switch_at_the_bar(linked):
     assert wait_for(lambda: b.cue() is None, 5)
     b.transport.set_playing("stop")
     assert not live.song.is_playing
+
+
+def favor(cfgdir, live, **favs):
+    """Favorites in the setting (Settings, Ableton Live), the rest of it as the fixture wrote it."""
+    p = cfgdir / "ableton_live" / "device.json"
+    conf = json.loads(p.read_text())
+    conf["favorites"] = favs
+    p.write_text(json.dumps(conf))
+
+
+def test_favorites_load_in_live(linked, cfgdir):
+    live, b, s = linked
+    favor(cfgdir, live, **{"Pad": "sounds/Pad/Warm Pad", "Synthy Bass": "plugins/VST3/Synthy | Warm Bass",
+                           "909": "drums/909 Core Kit", "Bad program": "plugins/VST3/Synthy | Nothing"})
+    assert [n for _, n in s.sounds(1)] == ["Pad", "Synthy Bass", "Bad program"]  # (the drum kit: drum tracks only)
+    assert ("Drums", "909") in s.sounds(4) and ("Plug-ins", "Synthy Bass") in s.sounds(1)
+    s.set_sound(1, "Synthy Bass")  # (a plug-in, then its program once it has opened)
+    dev = live.song.tracks[0].devices[0]
+    assert dev.name == "Synthy" and dev.presets[dev.selected_preset_index] == "Warm Bass"
+    assert s.instrument(1) == "Synthy Bass" and s.project.track(1).sound == "Synthy Bass"
+    assert live.song.view.selected_track is None  # (Live's selection as it was)
+    s.set_sound(4, "909")
+    assert live.song.tracks[3].devices[0].name == "909 Core Kit" and s.instrument(4) == "909"
+    with pytest.raises(ValueError, match="no program 'Nothing'"):
+        s.set_sound(2, "Bad program")
+    with pytest.raises(ValueError, match="no favorite"):
+        s.set_sound(2, "Acoustic Grand Piano")
+    loads = len(live.browser.loads)
+    s.attach()  # (linked again: what is there already is not loaded again)
+    assert len(live.browser.loads) == loads
+
+
+def test_a_program_listed_late_is_waited_for(linked, cfgdir):
+    """A sample library lists only "Default" while it opens: the program asked for is chosen once it is listed."""
+    live, b, s = linked
+    guide_setting(cfgdir, Congas="plugins/VST3/DURO SAMPLES/Merengue Set | Quinto Y Conga",
+                  Guira="plugins/VST3/DURO SAMPLES/Merengue Set | Guira - RD 1")
+    s.set_sound(1, "Congas")
+    dev = live.song.tracks[0].devices[0]
+    assert dev.name == "Merengue Set" and dev.presets[dev.selected_preset_index] == "Quinto Y Conga"
+    assert s.instrument(1) == "Congas" and b.dev.loaded[1] == ("Congas", "Merengue Set", "Quinto Y Conga")
+    s.set_sound(2, "Guira")  # (the same plug-in, another program: told apart by it)
+    assert s.instrument(2) == "Guira" and s.instrument(1) == "Congas"
+    guide_setting(cfgdir, Nothing="plugins/VST3/DURO SAMPLES/Merengue Set | Timbales")
+    with pytest.raises(ValueError, match=r"no program 'Timbales' \(after \d+ s it lists: Guira - RD 1, Quinto"):
+        s.set_sound(3, "Nothing")
+
+
+def test_an_instrument_chosen_in_live_is_kept(linked, cfgdir):
+    from fake_live import Device
+
+    live, b, s = linked
+    favor(cfgdir, live, Pad="sounds/Pad/Warm Pad")
+    s.set_sound(2, "Pad")
+    assert s.instrument(2) == "Pad"
+    live.do(lambda: setattr(live.song.tracks[1], "devices", [Device("Analog")]))  # (the user loads another)
+    assert wait_for(lambda: s.project.track(2).sound is None, 10)
+    assert s.instrument(2) == "Keys (Analog)"
+    loads = len(live.browser.loads)
+    s.attach()
+    assert len(live.browser.loads) == loads and live.song.tracks[1].devices[0].name == "Analog"
+    live.do(lambda: setattr(live.song.tracks[1], "devices", [Device("Warm Pad")]))  # (a favorite, loaded in Live)
+    assert wait_for(lambda: s.project.track(2).sound == "Pad", 10)
+
+
+def test_a_plugin_preset_is_known_after_a_restart(live, cfgdir):
+    """A plug-in's preset is named after the plug-in in Live: which favorite it is, Ostinato keeps."""
+    from ostinato.backends.ableton_live.backend import LiveBackend
+    from ostinato.session import Session
+
+    four_tracks(notes=True)
+    favor(cfgdir, live, Arp="user_library/Synthy Arp")  # (the file's extension left out)
+    b = LiveBackend()
+    b.start()
+    s = Session(b)
+    try:
+        confirm(s)
+        assert wait_for(lambda: s.link == "on", 20), s.link_why
+        s.set_sound(2, "Arp")
+        assert live.song.tracks[1].devices[0].name == "Synthy" and s.instrument(2) == "Arp"
+    finally:
+        s.close()
+        b.stop()
+    loads = len(live.browser.loads)
+    b = LiveBackend()  # (Ostinato started again)
+    b.start()
+    s = Session(b)
+    try:
+        confirm(s)
+        assert wait_for(lambda: s.link == "on", 20), s.link_why
+        assert b.instruments.instrument(2) == "Arp" and s.instrument(2) == "Arp"
+        assert len(live.browser.loads) == loads  # (not loaded again)
+    finally:
+        s.close()
+        b.stop()
+
+
+def test_notes_live_shortens_are_not_taken_for_edits(linked):
+    """A note moved into the next one of its pitch (a groove, an offset) is shortened by Live: written so already,
+    it is not an edit, and nothing goes back and forth."""
+    import time
+
+    live, b, s = linked
+    two = seq(Event(F(0), F(1, 4), [Note(29)], offset=F(1, 32)), Event(F(1, 4), F(1, 4), [Note(29)]),
+              Event(F(1, 2), F(1, 2), [Note(41)], offset=F(1, 32)), Event(F(1), F(1, 4), [Note(41)]))
+    s.write(2, two, "pushed notes")
+    assert wait_for(lambda: len(live.clip(2).notes) == 4, 10)
+    durs = sorted((n.pitch, round(n.start_time, 4), round(n.duration, 4)) for n in live.clip(2).notes)
+    assert durs == [(29, 0.0312, 0.2188), (29, 0.25, 0.25), (41, 0.5312, 0.4688), (41, 1.0, 0.25)]
+    v = s.version
+    time.sleep(1.5)
+    assert not [e for e in s.events_since(v) if e.track == 2 and e.kind in ("sequence", "write")]
+    live.do(lambda: live.clip(2).edit(lambda ns: [n for n in ns if n.start_time < 1.0]))  # (a real edit: kept as such)
+    assert wait_for(lambda: len(s.project.track(2).seq.events) == 3, 10)
+    kept = sorted((e.start, e.offset) for e in s.project.track(2).seq.events)
+    assert kept == [(F(0), F(1, 32)), (F(1, 4), F(0)), (F(1, 2), F(1, 32))]  # (their offsets as they were)
+
+
+def test_the_presets_inside_a_favorite(linked, cfgdir):
+    live, b, s = linked
+    favor(cfgdir, live, Operator="instruments/Operator")
+    got = s.sounds(1)
+    assert got == [("Instruments", "Operator"), ("Operator / Bass", "Deep Bass"), ("Operator / Brass", "Analog Brass"),
+                   ("Operator / Brass", "Block Brass")]
+    s.set_sound(1, "Analog Brass")
+    assert live.song.tracks[0].devices[0].name == "Analog Brass" and s.instrument(1) == "Analog Brass"
+    assert live.browser.loads[-1] == ("Bass", "Analog Brass.adv")
+
+
+def test_all_of_lives_instruments(linked, cfgdir):
+    live, b, s = linked
+    favor(cfgdir, live, Instruments="instruments")
+    got = s.sounds(1)
+    assert ("Instruments", "Operator") in got and ("Instruments", "Wavetable") in got
+    assert ("Instruments / Operator / Brass", "Analog Brass") in got  # (inside an instrument: its presets)
+    assert not [n for g, n in got if n == "Instruments"]  # (the folder itself cannot be loaded: not offered)
+    s.set_sound(3, "Block Brass")
+    assert live.song.tracks[2].devices[0].name == "Block Brass"
+
+
+def guide_setting(cfgdir, **entries):
+    """The instrument guide in the setting (Settings, Ableton Live), the rest of it as it was."""
+    p = cfgdir / "ableton_live" / "device.json"
+    conf = json.loads(p.read_text())
+    conf["instrument_guide"] = entries
+    p.write_text(json.dumps(conf))
+
+
+def tool(b, name):
+    import functools
+
+    import anyio
+
+    fn = next(f for f, meta in b.extra_tools() if meta["name"] == name)
+    return lambda **kw: anyio.run(functools.partial(fn, **kw))
+
+
+def test_finding_an_instrument_in_the_guide():
+    from ostinato.backends.ableton_live.backend import GuideEntry, find_in_guide
+
+    g = [GuideEntry("Bongos (traditional)", {"path": "plugins/X | Bongos", "aliases": ["bongo drums"]}),
+         GuideEntry("Nylon guitar, lead", {"path": "plugins/Y | Lead", "aliases": ["requinto"]}),
+         GuideEntry("Nylon guitar, rhythm", "plugins/Y | Rhythm")]
+    names = lambda q: [e.name for e in find_in_guide(q, g)]
+    assert names("bongos") == ["Bongos (traditional)"]  # (a plural, a word of the name)
+    assert names("Requinto") == ["Nylon guitar, lead"]  # (an alias)
+    assert names("nylon guitar") == ["Nylon guitar, lead", "Nylon guitar, rhythm"]
+    assert names("nylon guitar, rhythm") == ["Nylon guitar, rhythm"]  # (the name itself: only it)
+    assert names("guitar strings") == ["Nylon guitar, lead", "Nylon guitar, rhythm"]  # (one word in common)
+    assert names("congas") == [] and names("  ") == []
+
+
+def test_the_instrument_guide_loads_in_live(linked, cfgdir):
+    live, b, s = linked
+    favor(cfgdir, live, Pad="sounds/Pad/Warm Pad")
+    guide_setting(cfgdir, **{"Bongos (traditional)": {"path": "plugins/VST3/Synthy | Glass Lead",
+                                                      "aliases": ["bongo"], "kind": "melodic"},
+                             "Latin kit": "drums/909 Core Kit"})
+    assert s.sounds(1) == [("Instrument guide", "Bongos (traditional)"), ("Sounds", "Pad")]  # (the kit: drum tracks)
+    assert ("Instrument guide", "Latin kit") in s.sounds(4)
+    s.set_sound(1, "Bongos (traditional)")
+    dev = live.song.tracks[0].devices[0]
+    assert dev.name == "Synthy" and dev.presets[dev.selected_preset_index] == "Glass Lead"
+    assert s.instrument(1) == "Bongos (traditional)"
+    s.set_sound(4, "Latin kit")
+    assert live.song.tracks[3].devices[0].name == "909 Core Kit" and s.instrument(4) == "Latin kit"
+
+
+def test_the_instrument_guide_tool(linked, cfgdir):
+    live, b, s = linked
+    look = tool(b, "ostinato_instrument_guide")
+    assert "is empty" in look()
+    guide_setting(cfgdir, **{"Bongos (traditional)": {"path": "plugins/VST3/Synthy | Glass Lead",
+                                                      "aliases": ["bongo"], "notes": "high drum on C3"},
+                             "Congas": "plugins/VST3/Nothing here"})
+    got = look(instrument="bongos")
+    assert "Bongos (traditional): plugins/VST3/Synthy | Glass Lead" in got and "high drum on C3" in got
+    assert "in Live: yes" in got and "Congas" not in got
+    assert "not in Live's browser" in look(instrument="conga")
+    assert "Nothing for 'requinto'" in look(instrument="requinto")
+    every = look(check=False)
+    assert "Instrument guide (2)" in every and "in Live:" not in every
+
+
+def test_the_instrument_guide_is_kept_from_a_call(linked, cfgdir):
+    from ostinato.backends.ableton_live.backend import guide
+
+    live, b, s = linked
+    put = tool(b, "ostinato_instrument_guide_set")
+    got = put(instrument="Bongos (traditional)", path="plugins/VST3/Synthy | Glass Lead", aliases=["bongo"])
+    assert "added to the instrument guide" in got
+    assert "not in Live's browser" in put(instrument="Congas", path="plugins/VST3/Nothing here")
+    assert "a folder" in put(instrument="Plug-ins", path="plugins/VST3")
+    assert "changed in" in put(instrument="bongos (traditional)", notes="high drum on C3")  # (its path kept)
+    [e] = guide()
+    assert (e.name, e.text, e.aliases, e.notes) == ("Bongos (traditional)", "plugins/VST3/Synthy | Glass Lead",
+                                                    ["bongo"], "high drum on C3")
+    saved = json.loads((cfgdir / "ableton_live" / "device.json").read_text())["instrument_guide"]
+    assert saved["Bongos (traditional)"]["path"] == "plugins/VST3/Synthy | Glass Lead"
+    assert "removed" in put(instrument="Bongos (traditional)", path="")
+    assert guide() == [] and "Not changed: no 'Congas'" in put(instrument="Congas", path="")

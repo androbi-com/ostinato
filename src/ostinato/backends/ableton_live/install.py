@@ -52,6 +52,7 @@ def install(port: int, setting: str = "") -> tuple[bool, str]:
     except OSError as e:
         return False, f"Ostinato's Remote Script could not be copied to {dest}: {e}"
     if changed:
-        return True, (f"Ostinato's Remote Script was installed in {dest}: start Live again (or choose the control "
-                      "surface again), then choose Control Surface \"Ostinato\" in Live's Settings, Link, Tempo & MIDI")
+        # (start Live again: choosing the control surface again keeps the script Live has read already)
+        return True, (f"Ostinato's Remote Script was installed in {dest}: start Live again (it reads the script when "
+                      "it starts), with Control Surface \"Ostinato\" chosen in Live's Settings, Link, Tempo & MIDI")
     return False, f"Ostinato's Remote Script is installed in {dest}"

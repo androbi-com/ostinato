@@ -194,6 +194,10 @@ class Project:
     name: str | None = field(default=None, compare=False)  # its folder (None: the project in use)
     fresh: bool = field(default=False, compare=False)  # made from nothing just now (the first start)
     converted: list[str] = field(default_factory=list, compare=False)  # made from a project of before: what to know
+    # not in its folder yet (the empty project Ostinato starts with): written there, as a new project under `name`,
+    # once it differs from `pristine` (what it was when the session was made), or when it must be (save(force))
+    unsaved: bool = field(default=False, compare=False)
+    pristine: dict | None = field(default=None, compare=False, repr=False)
 
     def new_id(self) -> int:
         n = self.next_id
@@ -825,10 +829,26 @@ class Project:
             log.warning("the virtual device's patterns (%s): %s", path, e)
             return None
 
-    def save(self) -> None:
-        """Into its folder (the project in use, when it has no name yet)."""
+    def save(self, force: bool = False) -> None:
+        """Into its folder (the project in use, when it has no name yet). One not in its folder yet (unsaved) is
+        created there only once it was changed (or force)."""
         from . import projects as PJ
 
+        if self.unsaved:
+            self.normalize()
+            if not force and (self.pristine is None or self.to_dict() == self.pristine):
+                return  # (as it started: nothing to keep)
+            name = self.name if self.name and self.name.lower() not in {
+                n.lower() for n in PJ.list_projects()} else PJ.unique_project_name("Untitled")
+            try:
+                PJ.create(name, self)
+                PJ.set_current(name)
+            except (OSError, ValueError) as e:
+                log.warning("creating the project %r: %s", name, e)
+                return
+            self.unsaved, self.pristine = False, None
+            log.info("the new project %r is kept in its folder now", name)
+            return
         if self.name is None:
             self.name = PJ.current()
         self.normalize()

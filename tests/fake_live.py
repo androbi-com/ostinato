@@ -91,6 +91,14 @@ class Clip(Obs):
     def add_new_notes(self, specs):
         for s in specs:
             self.notes.append(Note(s.pitch, s.start_time, s.duration, s.velocity, s.mute))
+        by_pitch = {}  # (as Live: a note does not run into the next one of its pitch; it is shortened)
+        for n in self.notes:
+            by_pitch.setdefault(n.pitch, []).append(n)
+        for ns in by_pitch.values():
+            ns.sort(key=lambda n: n.start_time)
+            for a, b in zip(ns, ns[1:]):
+                if b.start_time > a.start_time and a.start_time + a.duration > b.start_time:
+                    a.duration = b.start_time - a.start_time
         if specs:
             self.notify("notes")
 
@@ -128,8 +136,53 @@ class Slot(Obs):
 
 
 class Device:
-    def __init__(self, name, drums=False):
-        self.name, self.type, self.can_have_drum_pads = name, 1, drums
+    def __init__(self, name, drums=False, presets=None, kind=1):
+        self.name, self.type, self.can_have_drum_pads = name, kind, drums
+        self.presets = list(presets or [])  # (a plug-in's programs: none until it has opened)
+        self.selected_preset_index = 0
+
+
+class Item:
+    """An entry of Live's browser: a folder, or something to load (an instrument, a preset, a plug-in)."""
+
+    def __init__(self, name, children=(), make=None):
+        self.name, self.children, self.make = name, list(children), make
+        self.is_folder = bool(children)
+        self.is_loadable = make is not None
+
+
+class Browser:
+    """Live's browser: its folders, and load_item (onto the selected track, in place of its instrument; a plug-in
+    shows its programs a few ticks later, as one that is still opening)."""
+
+    def __init__(self, live):
+        self.live = live
+        synth = ["Init", "Warm Bass", "Glass Lead"]
+        op = [Item("Bass", [Item("Deep Bass.adv", make=lambda: Device("Deep Bass"))]),
+              Item("Brass", [Item("Analog Brass.adv", make=lambda: Device("Analog Brass")),
+                             Item("Block Brass.adg", make=lambda: Device("Block Brass"))])]
+        self.instruments = Item("Instruments", [Item("Operator", op, make=lambda: Device("Operator")),
+                                                Item("Wavetable", make=lambda: Device("Wavetable"))])
+        self.drums = Item("Drums", [Item("909 Core Kit.adg", make=lambda: Device("909 Core Kit", drums=True))])
+        self.sounds = Item("Sounds", [Item("Pad", [Item("Warm Pad.adg", make=lambda: Device("Warm Pad"))])])
+        # (a sample library: while it opens it lists one program, "Default", then its own)
+        merengue = ["Guira - RD 1", "Quinto Y Conga", "Tambora"]
+        self.plugins = Item("Plug-ins", [Item("VST3", [
+            Item("Synthy", make=lambda: ("plugin", "Synthy", synth)),
+            Item("DURO SAMPLES", [Item("Merengue Set", make=lambda: ("plugin", "Merengue Set", merengue, ["Default"]))])])])
+        self.user_library = Item("User Library", [Item("Synthy Arp.vstpreset", make=lambda: Device("Synthy"))])
+        self.packs = self.current_project = self.audio_effects = self.midi_effects = self.max_for_live = Item("x", [])
+        self.loads = []  # (track name, item name)
+
+    def load_item(self, item):
+        track = self.live.song.view.selected_track
+        made = item.make()
+        if isinstance(made, tuple):  # (a plug-in: its programs come once it has opened)
+            _, name, presets, *meanwhile = made
+            made = Device(name, presets=meanwhile[0] if meanwhile else None)
+            self.live.opening.append([made, presets, 10 if meanwhile else 3])
+        track.devices = [made] + [d for d in track.devices if d.type != 1]
+        self.loads.append((track.name, item.name))
 
 
 class Mixer:
@@ -139,7 +192,7 @@ class Mixer:
 
 
 class Track(Obs):
-    WATCH = ("mute", "solo")
+    WATCH = ("mute", "solo", "devices")
 
     def __init__(self, live, name, midi=True, devices=()):
         self.name, self.has_midi_input, self.is_foldable = name, midi, False
@@ -159,6 +212,14 @@ class Song(Obs):
         self.signature_numerator, self.signature_denominator = 4, 4
         self.is_playing = False
         self.current_song_time = 0.0
+        self.view = types.SimpleNamespace(selected_track=None)
+        self.data: dict = {}  # (Song.set_data: kept with the set)
+
+    def get_data(self, key, default):
+        return self.data.get(key, default)
+
+    def set_data(self, key, value):
+        self.data[key] = value
 
     def create_midi_track(self, index):
         self.tracks.append(Track(self.live, f"{len(self.tracks) + 1}-MIDI"))
@@ -179,12 +240,12 @@ class Song(Obs):
                     s.clip.is_playing = False
 
 
-def _modules():
+def _modules(browser=None):
     ns = types.SimpleNamespace
     live = types.ModuleType("Live")
     live.Clip = ns(MidiNoteSpecification=lambda **kw: ns(**kw))
     live.Device = ns(DeviceType=ns(instrument=1))
-    app = ns(get_major_version=lambda: 11, get_minor_version=lambda: 3, get_bugfix_version=lambda: 43)
+    app = ns(get_major_version=lambda: 11, get_minor_version=lambda: 3, get_bugfix_version=lambda: 43, browser=browser)
     live.Application = ns(get_application=lambda: app)
     fw = types.ModuleType("_Framework")
     cs = types.ModuleType("_Framework.ControlSurface")
@@ -225,12 +286,14 @@ class FakeLive:
         for name, inst, drums in tracks:
             self.song.tracks.append(Track(self, name, devices=[Device(inst, drums)]))
         self.fired: list = []
+        self.opening: list = []  # [device, its programs, ticks to go]: plug-ins still opening
+        self.browser = Browser(self)
         self.port = free_port()
         self.tick = tick
         self._jobs: queue.Queue = queue.Queue()
         self._stop = threading.Event()
         saved = {k: sys.modules.get(k) for k in _modules()}
-        sys.modules.update(_modules())
+        sys.modules.update(_modules(self.browser))
         try:
             spec = importlib.util.spec_from_file_location("ostinato_live_script_under_test", SCRIPT)
             mod = importlib.util.module_from_spec(spec)
@@ -259,6 +322,11 @@ class FakeLive:
                     if c is not None and c.is_playing:
                         c.playing_position = (c.playing_position + d) % c.length
             last = now
+            for o in list(self.opening):  # (a plug-in that has opened shows its programs)
+                o[2] -= 1
+                if o[2] <= 0:
+                    o[0].presets = o[1]
+                    self.opening.remove(o)
             while True:
                 try:
                     fn, box = self._jobs.get_nowait()

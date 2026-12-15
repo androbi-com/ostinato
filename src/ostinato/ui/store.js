@@ -142,6 +142,9 @@ function putNotes(st, replies) {
 
 // ---------------------------------------------------------------- actions
 // Send an action, say what came of it, and wait until the page shows the new state. -> the reply, or undefined.
+// an operation on the project (save as, open, tracks, cells...): act on /api/ui/project/<op>
+export const projectOp = (op, body, label) => act(`/api/ui/project/${op}`, body, label);
+
 export async function act(path, body, label) {
   try {
     const r = await api(path, "POST", body);

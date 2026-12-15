@@ -41,13 +41,26 @@ def event_notes(e: Event, length: Fraction) -> list[LiveNote]:
     return out
 
 
+def rendered(events: list[Event], length: Fraction) -> list[tuple[int, LiveNote]]:
+    """The events' notes as Live holds them: (the event's index, the note). Live lets no note run into the next one
+    of the same pitch (it shortens it): Ostinato's notes are shortened the same way before they are written (a groove
+    or an offset can move a note into the next), so that what Live keeps is what was written."""
+    out = [(i, n) for i, e in enumerate(events) if e.notes for n in event_notes(e, length)]
+    by_pitch: dict[int, list[LiveNote]] = {}
+    for _, n in out:
+        by_pitch.setdefault(n[0], []).append(n)
+    for ns in by_pitch.values():
+        ns.sort(key=lambda n: n[1])
+        for a, b in zip(ns, ns[1:]):
+            gap = b[1] - a[1]
+            if gap > 1e-9 and a[2] > gap:
+                a[2] = gap
+    return out
+
+
 def to_notes(seq: Sequence) -> list[LiveNote]:
     """A sequence as the notes of a Live clip of seq.length beats, in time order."""
-    out = []
-    for e in seq.events:
-        if e.notes:
-            out += event_notes(e, seq.length)
-    return sorted(out, key=lambda n: (n[1], n[0]))
+    return sorted((n for _, n in rendered(seq.events, seq.length)), key=lambda n: (n[1], n[0]))
 
 
 def note_key(n) -> tuple:
@@ -67,10 +80,12 @@ def from_notes(base: Sequence, notes: list[LiveNote], length: float) -> Sequence
     L = q * steps
     pool = Counter(note_key(n) for n in notes)
     kept = []
-    for e in base.events:
-        if not e.notes or not 0 <= e.start < L:
-            continue
-        keys = Counter(note_key(n) for n in event_notes(e, L))
+    inside = [e for e in base.events if e.notes and 0 <= e.start < L]
+    per_event: dict[int, Counter] = {}
+    for i, n in rendered(inside, L):  # (as Ostinato wrote them: shortened as Live shortens them)
+        per_event.setdefault(i, Counter())[note_key(n)] += 1
+    for i, e in enumerate(inside):
+        keys = per_event.get(i, Counter())
         if all(pool[k] >= c for k, c in keys.items()):
             pool -= keys
             kept.append(e)

@@ -8,23 +8,46 @@ import { clone, fields, getPath, setPath, showIf } from "./form.js";
 import { NumberField, html } from "./html.js";
 import { drawRoll } from "./roll.js";
 import {
-  act, algoChoice, can, isVirtual, keepOptions, lastOptions, notesVersion, rememberOptions,
+  act, algoChoice, can, isVirtual, keepOptions, lastOptions, notesVersion, projectOp, rememberOptions,
   setKey, state,
 } from "./store.js";
 
 
-// no tracks (yet): why, and what to do (the Session tab's)
+// no tracks (yet): why, and what to do (the Session tab's): while the device is not there, the devices to choose
+// from (the one of the last time may not be there now, e.g. Live not running)
 export function DeviceNotice({ st }) {
+  const started = isVirtual(st), devices = st.devices || [];
+  const use = d => act("/api/ui/virtual", { device: d.id }, d.title);
+  if (st.status.fresh) return html`
+      <div class="notice">
+        <p>No device is connected yet. Choose the one that plays the project (an empty one: the main menu opens
+          another once a device is connected).</p>
+        <div class="device-choice">
+          ${devices.map(d => html`
+            <button key=${d.id} class=${d.current ? "primary" : "ghost"} onClick=${() => use(d)}
+              title=${d.id === "virtual" ? "General MIDI sounds on this computer, or the notes sent to an instrument of yours"
+                : `${d.title} plays the project with its own tracks and instruments; nothing is written there before you confirm it`}>
+              ${d.id === "virtual" ? "Use the virtual device" : `Connect ${d.title}…`}</button>`)}
+        </div>
+      </div>`;
   return html`
       <div class="notice">
         <p>${
           st.status.connected ? "The device is still being read."
-          : isVirtual(st) ? `The device is not ready (${st.status.sync || "stopped"}). Restart tries again; the patterns are kept.`
+          : started ? `${st.backend || "The device"} is not ready (${st.status.sync || "stopped"}). The patterns are kept.`
           : "The device is closed; its patterns are kept."}</p>
-        ${!st.status.connected && !isVirtual(st) && html`
+        ${!st.status.connected && html`
           <p>The device plays the project: the virtual device (General MIDI sounds on this computer, or the notes sent
-            to an instrument of yours), or Ableton Live (Settings, General: device).</p>
-          <button class="primary" onClick=${() => act("/api/ui/virtual", {}, "Device")}>Start the device</button>`}
+            to an instrument of yours), or Ableton Live (its tracks and instruments). Choose one; it stays chosen
+            (Settings, General: device).</p>
+          <div class="device-choice">
+            ${devices.map(d => html`
+              <button class=${d.current ? "primary" : "ghost"} onClick=${() => use(d)}
+                title=${d.current ? (started ? "Try again" : "Start it") : `Play on ${d.title} from now on`}>${
+                d.current ? (started ? `Try ${d.title} again` : `Start ${d.title}`) : `Use ${d.title}`}</button>`)}
+            ${!devices.length && html`
+              <button class="primary" onClick=${() => act("/api/ui/virtual", {}, "Device")}>Start the device</button>`}
+          </div>`}
       </div>`;
 }
 
@@ -244,27 +267,85 @@ function loadSounds(t) {
   return sounds.value[kind] || [];
 }
 
+// A long menu (e.g. Ableton Live's instruments and their presets, "Instruments / Operator / Bass") is shown a folder
+// at a time: that folder's sounds, its folders (each opens it), and a way back up; a small folder is shown whole.
+const LONG_MENU = 60, SMALL_GROUP = 3, SEP = " / ";
+
+// the folders one level below a folder ("" = the top) -> how many sounds each holds, in all
+function subFolders(names, sizes, at) {
+  const out = new Map();
+  for (const g of names) {
+    if (g === at || (at && !g.startsWith(at + SEP))) continue;
+    const key = (at ? at + SEP : "") + (at ? g.slice(at.length + SEP.length) : g).split(SEP)[0];
+    out.set(key, (out.get(key) || 0) + sizes[g]);
+  }
+  return out;
+}
+
 // the sound menu, grouped, with the track's sound chosen
 export function SoundSelect({ t }) {
   const [shown, , commit] = usePending(null, v => {
     const [group, name] = JSON.parse(v);
     return act(`/api/ui/track/${t.track}/sound`, { name, group }, "Sound");
   });
+  const [opened, setOpened] = useState(null);  // (the folder opened from the menu; null: the track's sound's)
+  const sel = useRef(null);
   const cur = t.instrument || "";
   // sort the sounds into their groups, and find the one the track has
   const groups = {};
-  let found = "";
+  let found = "", foundGroup = null, count = 0;
   for (const x of loadSounds(t)) {
     const value = JSON.stringify([x.group, x.name]);
     (groups[x.group] ||= []).push({ value, name: x.name });
-    if (!found && (cur === `${x.group} ${x.name}` || cur === x.name || (x.group === "KIT" && cur.endsWith(` ${x.name}`)))) found = value;
+    count++;
+    if (!found && (cur === `${x.group} ${x.name}` || cur === x.name || (x.group === "KIT" && cur.endsWith(` ${x.name}`)))) {
+      found = value;
+      foundGroup = x.group;
+    }
+  }
+  const optgroup = (g, label) => html`
+    <optgroup key=${g} label=${label}>${groups[g].map(x => html`<option key=${x.value} value=${x.value}>${x.name}</option>`)}</optgroup>`;
+  const change = e => {
+    const v = e.target.value;
+    if (v.startsWith("folder:")) {  // (a folder: the menu shows it, and opens again)
+      setOpened(v.slice(7));
+      e.target.value = shown ?? found;
+      requestAnimationFrame(() => { try { sel.current && sel.current.showPicker && sel.current.showPicker(); } catch (_) { /* (not allowed: a click opens it) */ } });
+      return;
+    }
+    if (v) commit(v);
+  };
+  const names = Object.keys(groups);
+  let body;
+  let listed = !found;  // (the track's sound is in the menu)
+  if (count <= LONG_MENU) {
+    body = names.map(g => optgroup(g, g));
+    listed = true;
+  } else {
+    const sizes = Object.fromEntries(names.map(g => [g, groups[g].length]));
+    const has = f => !f || names.some(g => g === f || g.startsWith(f + SEP));
+    const at = opened != null && has(opened) ? opened : (foundGroup ?? "");
+    const up = at.includes(SEP) ? at.slice(0, at.lastIndexOf(SEP)) : "";
+    const whole = [], folders = [];
+    if (groups[at]) whole.push(at);
+    for (const [f, n] of subFolders(names, sizes, at)) {
+      const leaf = !names.some(g => g.startsWith(f + SEP));
+      (leaf && groups[f] && n <= SMALL_GROUP ? whole : folders).push([f, n]);
+    }
+    const wholeNames = whole.map(x => (Array.isArray(x) ? x[0] : x));
+    listed = listed || wholeNames.includes(foundGroup);
+    body = html`
+      ${at && html`<option value=${"folder:" + up}>◂ ${up || "All folders"}</option>`}
+      ${wholeNames.map(g => optgroup(g, g))}
+      ${folders.length > 0 && html`<optgroup label=${at ? `Folders in ${at}` : "Folders"}>${folders.map(([f, n]) => html`
+        <option key=${"folder:" + f} value=${"folder:" + f}>${at ? f.slice(at.length + SEP.length) : f} (${n}) …</option>`)}</optgroup>`}`;
   }
   return html`
-    <select class="track-title sound" aria-label=${`Sound of track ${t.track}`} title="Choose this track's sound"
-      value=${shown ?? found} onChange=${e => e.target.value && commit(e.target.value)}>
+    <select ref=${sel} class="track-title sound" aria-label=${`Sound of track ${t.track}`} title="Choose this track's sound"
+      value=${shown ?? found} onChange=${change}>
       ${!found && html`<option value="">${cur || t.name}</option>`}
-      ${Object.entries(groups).map(([g, list]) => html`
-        <optgroup key=${g} label=${g}>${list.map(x => html`<option key=${x.value} value=${x.value}>${x.name}</option>`)}</optgroup>`)}
+      ${found && !listed && html`<option value=${found}>${cur}</option>`}
+      ${body}
     </select>`;
 }
 

@@ -96,9 +96,11 @@ def _mix_target(cur: MixValue, spec, relative: bool, what: str) -> int:
 
 
 class Session:
-    def __init__(self, backend, previous: "Session | None" = None):
+    def __init__(self, backend, previous: "Session | None" = None, empty: bool = False):
         """previous: the session of the device used before: its log goes on (so does its numbering, which the page
-        and ostinato_changes follow), and the state loaded from a file stays loaded. Undo does not."""
+        and ostinato_changes follow), and the state loaded from a file stays loaded. Undo does not.
+        empty (without previous): start with an empty project, not in its folder until it is changed (the device
+        server's start), instead of the project used last."""
         self.backend = backend
         self.history: dict[int, list[tuple[str, Sequence]]] = {}  # a sequence's id -> its undo (newest last)
         self._aside: set[int] = set()  # tracks edited on a clip they do not play (on_clip): kept off the device
@@ -123,7 +125,19 @@ class Session:
 
         # the project in use (kept over a change of device; on the first start, what the virtual device kept before
         # it was a player, if anything, else empty: ostinato.projects), and the link to the device
-        self.project = previous.project if previous is not None else Project.load()
+        if previous is not None:
+            self.project = previous.project
+        elif empty:
+            self.project = self._empty_project()
+            self.project.unsaved = True
+            from . import projects as PJ
+
+            self.project.name = PJ.unique_project_name("Untitled")
+            self.project.created_at = time.strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            self.project = Project.load()
+        if self.project.unsaved:  # (what is set up here is no change of the user's: see the end)
+            self.project.pristine = None
         if self.project.name_clips_once():
             self.project.save()
         first = self.project.fresh
@@ -149,6 +163,9 @@ class Session:
                 self.loaded = self._scene_state(self.project.scene)
             except ValueError as e:
                 log.warning("the project's current scene: %s", e)
+        if self.project.unsaved:  # (making a session is no change of the project's: it is kept once it is changed)
+            self.project.normalize()
+            self.project.pristine = self.project.to_dict()
         self._built.set()
 
     def close(self) -> None:
@@ -193,6 +210,8 @@ class Session:
                 self._take_edit(ev.track)
             elif ev.kind == "mix" and self.backend.mixer is not None:
                 self._take_mix(ev.track)
+            elif ev.kind == "sound" and self.backend.instruments is not None:
+                self._take_sound(ev.track)
             elif ev.kind == "parameter" and not ev.track and "tempo" in (ev.detail or {}):
                 bpm = self.backend.tempo.tempo() if self.backend.tempo is not None else None
                 if bpm and abs(bpm - self.project.tempo) > 1e-6:
@@ -234,6 +253,26 @@ class Session:
             if (muted, db, p) == (t.muted, t.level_db, t.pan):
                 return
             t.muted, t.level_db, t.pan = muted, db, p
+            self.project.save()
+
+    def _take_sound(self, track: int) -> None:
+        """The track's instrument changed on the device (Ableton Live): one of the device's sounds (a favorite) becomes
+        the track's sound; another instrument leaves the track without one, so that Ostinato does not load the old one
+        again (a sound the device does not offer, e.g. a General MIDI one, is kept for its own device)."""
+        with self._lock:
+            if track not in self._on_device_tracks():
+                return
+            t = self.project.track(track)
+            now = self.backend.instruments.instrument(track)
+            hit = self._offered(track, now) if now else None
+            if hit is not None:
+                if t.sound == hit[1]:
+                    return
+                t.sound_group, t.sound = hit
+            elif t.sound and self._offered(track, t.sound):
+                t.sound = t.sound_group = None
+            else:
+                return
             self.project.save()
 
     def events_since(self, version: int) -> list[LogEntry]:
@@ -382,6 +421,69 @@ class Session:
             out[t.track] = FIT.fits(t.seq, self.limits(t.track))
         return out
 
+    # A device that holds work of its own (Ableton Live: its set) is written to only once the user has confirmed it,
+    # for each connection ("confirm": Connection.consent says what the device has; confirm_link gives it).
+    def consent(self) -> dict | None:
+        """What the device has, while it waits for the user's confirmation before it is written to (None: it does
+        not wait)."""
+        f = getattr(self.backend.connection, "consent", None)
+        if f is None or self.backend.connection.not_ready():
+            return None
+        c = f(self.project_identity())
+        if c is not None and c.get("relation") == "other":  # (that project, if Ostinato has it: to open instead)
+            from . import projects as PJ
+
+            other = (c.get("marker") or {}).get("project")
+            c["open"] = other if other in PJ.list_projects() else None
+        return c
+
+    def _wait_for_consent(self) -> bool:
+        """The link waits for the user's confirmation, if the device asks for it. -> whether it does."""
+        c = self.consent()
+        if c is None:
+            return False
+        self.link, self.link_why = "confirm", c.get("why") or "the device waits for your confirmation"
+        set_kinds = getattr(self.backend, "set_track_kinds", None)
+        if set_kinds is not None:  # (what the device is to play, so far as it is told without writing anything)
+            set_kinds(self.track_kinds())
+        return True
+
+    def project_identity(self) -> dict:
+        return {"project": self.project.name, "created_at": self.project.created_at}
+
+    def confirm_text(self) -> str:
+        """While the link waits for the user's confirmation: what the device has, and what confirming does."""
+        c = self.consent()
+        if c is None:
+            return ""
+        return (c.get("text") or c.get("why") or "") + (
+            f"\n\nConfirming writes Ostinato's project {self.project.name!r} into it. Ask the user first: "
+            "ostinato_connect(confirm=True) once they agree; ostinato_disconnect (or the virtual device) leaves it "
+            "alone.")
+
+    def confirm_link(self, source: str = "server") -> list[str]:
+        """The user confirmed: the device (Ableton Live's set) is given Ostinato's project, in place of what it has,
+        and is linked from now on (until it connects again, or another project is opened). -> what was done."""
+        give = getattr(self.backend.connection, "give_consent", None)
+        if give is None or self.consent() is None:
+            why = self.backend.connection.not_ready()
+            if why:
+                raise ValueError(f"the device is not ready: {why}")
+            return ["nothing to confirm: " + ("linked already" if self.link == "on" else f"the link is {self.link}")]
+        with self._lock:
+            if self.project.unsaved:  # (a set now belongs to it: it is kept)
+                self.project.save(force=True)
+            give(self.project_identity())
+            out = [f"{getattr(self.backend, 'title', 'the device')}: confirmed for the project "
+                   f"{self.project.name!r}", self._replay()]
+        self.log("link", None, out[0], source=source)
+        return out
+
+    def _withdraw_consent(self) -> None:
+        w = getattr(self.backend.connection, "withdraw_consent", None)
+        if w is not None:
+            w()
+
     def attach(self) -> str:
         """(Re)consider the link to the device: on where it can be, else why it waits. -> the link."""
         b = self.backend
@@ -391,6 +493,8 @@ class Session:
                 self.link_why = "this device cannot be written to"
             elif b.connection.not_ready():
                 self.link, self.link_why = "waits", b.connection.not_ready()
+            elif self._wait_for_consent():
+                pass
             elif any(self.fit_report().values()):
                 bad = {t: w for t, w in self.fit_report().items() if w}
                 self.link, self.link_why = "waits", "Ostinato's sequence does not fit the device: " + "; ".join(
@@ -434,7 +538,8 @@ class Session:
                 continue
             try:
                 if b.sounds is not None and t.sound and b.instruments is not None \
-                        and not self._sound_fixed(t.track) and b.instruments.instrument(t.track) != t.sound:
+                        and not self._sound_fixed(t.track) and self._offered(t.track, t.sound) \
+                        and b.instruments.instrument(t.track) != t.sound:
                     b.sounds.set_sound(t.track, t.sound, t.sound_group)
             except (ValueError, RuntimeError) as e:
                 self.log("link", t.track, f"sound {t.sound!r} not on the device: {e}")
@@ -721,11 +826,23 @@ class Session:
     def instrument(self, track: int) -> str | None:
         """The track's sound by name: Ostinato's sequence's, or else what the device has."""
         t = self.project.track(track)
-        if t.sound and not self._sound_fixed(track):
+        if t.sound and not self._sound_fixed(track) and (self.backend.sounds is None or self._offered(track, t.sound)):
             return t.sound
         if self.backend.instruments is None or track not in self._on_device_tracks():
             return None
         return self.backend.instruments.instrument(track)
+
+    def _offered(self, track: int, name: str) -> tuple[str, str] | None:
+        """(group, name) of a sound this device offers the track, by name; None: not one of its sounds (e.g. a General
+        MIDI sound of the virtual device's while Ableton Live is the device: kept for when it is again)."""
+        if self.backend.sounds is None or not name:
+            return None
+        try:
+            choices = self.backend.sounds.sounds(track)
+        except (ValueError, RuntimeError):
+            return None
+        key = name.strip().lower()
+        return next(((g, n) for g, n in choices if n.lower() == key), None)
 
     def _sound_fixed(self, track: int) -> str | None:
         """Why the device's sound is not chosen from here (e.g. an external instrument), else None."""
@@ -1677,6 +1794,8 @@ class Session:
             raise NotSupported("this device cannot be started / stopped from here")
         if how not in ("play", "stop", "toggle"):
             raise ValueError(f"not play / stop / toggle: {how!r}")
+        if self.link == "confirm":  # (it would play what the device has, not the project)
+            raise ValueError(f"not linked yet: {self.link_why}")
         now = t.set_playing(how)
         self.log("transport", None, "playing" if now else "stopped")
         return now
@@ -1925,7 +2044,10 @@ class Session:
         from . import projects as PJ
 
         p = self.project
-        return {"name": p.name or PJ.current(), "sequence": p.scene, "sequences": p.scene_names(),
+        name = p.name or PJ.current()
+        last = PJ.last()
+        return {"name": name, "unsaved": p.unsaved, "last": last if last != name else None,
+                "sequence": p.scene, "sequences": p.scene_names(),
                 # the tracks play clips of several scenes (not just the current one's)
                 "mixed": bool(p.scene and p.has_scene(p.scene) and p.playing_differs(p.scene)),
                 "cued": self.cued(), "projects": PJ.list_projects(), "folder": str(PJ.projects_dir()),
@@ -2034,6 +2156,18 @@ class Session:
         """An empty project (one melodic track with the plainest sound, one scene, no key); it becomes the project
         in use (the one left is kept)."""
         from . import projects as PJ
+
+        p = self._empty_project()
+        name = PJ.create(name or PJ.unique_project_name(), p)
+        self.keep_current()
+        PJ.set_current(name)
+        out = [f"new project {name!r}"] + self._open(PJ.load(name), source)
+        with self._lock:
+            self.history = {}  # (another project: no undo into the one left)
+        return out
+
+    def _empty_project(self):
+        """An empty project: one melodic track with the plainest sound the device offers, one scene, no key."""
         from .project import Project
 
         p = Project.default()
@@ -2042,13 +2176,7 @@ class Session:
         hit = self._plain_sound("melodic")
         if hit:
             p.tracks[0].sound_group, p.tracks[0].sound = hit
-        name = PJ.create(name or PJ.unique_project_name(), p)
-        self.keep_current()
-        PJ.set_current(name)
-        out = [f"new project {name!r}"] + self._open(PJ.load(name), source)
-        with self._lock:
-            self.history = {}  # (another project: no undo into the one left)
-        return out
+        return p
 
     def save_project_as(self, name: str | None = None, scenes: list[str] | None = None,
                         source: str = "server") -> list[str]:
@@ -2072,7 +2200,7 @@ class Session:
         self.keep_current()
         PJ.set_current(name)
         out = [f"project {left!r} saved as {name!r}" + (f" ({len(p.scenes)} scene(s))" if scenes is not None else "")]
-        out += self._open(PJ.load(name), source)
+        out += self._open(PJ.load(name), source, same_work=True)
         with self._lock:
             self.history = {}  # (another project: no undo into the one left)
         for n in sorted(silent, reverse=True):  # (the tracks no scene plays)
@@ -2100,14 +2228,23 @@ class Session:
             self.history = {}  # (another project: no undo into the one left)
         return out
 
-    def _open(self, p, source: str = "server") -> list[str]:
+    def _open(self, p, source: str = "server", same_work: bool = False) -> list[str]:
         """A project becomes the one in use: its tracks, sounds, mix, tempo, keys and grooves; then played on the
-        device as far as it fits. -> what was done."""
+        device as far as it fits. A device that waits for the user's confirmation (Ableton Live: its set belongs to
+        the project left) waits for it again, unless same_work (a copy of the project left: the set is given to it).
+        -> what was done."""
         from .keys import KeyStore
 
         out = []
         with self._lock:
+            relink = same_work and self.link == "on"
+            if not relink:
+                self._withdraw_consent()
             self.project = p
+            if relink:
+                give = getattr(self.backend.connection, "give_consent", None)
+                if give is not None:
+                    give(self.project_identity())
             if p.name_clips_once():
                 p.save()
             self._signatures = self._load_signatures()
@@ -2498,6 +2635,8 @@ class Session:
         if self.backend.connection.not_ready():
             self.attach()
             return f"the device is not ready ({self.link_why}); it gets the sequence when it is"
+        if self._wait_for_consent():
+            return f"not written to the device: {self.link_why}"
         if bad:
             self.link, self.link_why = "waits", "Ostinato's sequence does not fit the device: " + "; ".join(
                 f"track {t}: {w}" for t, w in bad.items())

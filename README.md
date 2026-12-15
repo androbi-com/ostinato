@@ -16,8 +16,16 @@ to an instrument of yours (a DAW, an MPC, a hardware synth). You need no hardwar
 > *"Make track 2 a 6/8 vibraphone melody."*  ·  *"Take the hi-hats out of the drums."*  ·
 > *"Save this as 'before the gig'."*
 
-Ostinato starts with the virtual device. **Close** in the page's header closes it (your patterns are there the next
-time); **Start** (on the page, in the tray menu, or ask Claude) starts it again.
+Ostinato starts with no device and an empty project ("Untitled 1", kept as a project once you change it; the main
+menu reopens the one you used last). Choose the device on the page (or ask Claude): the virtual device, or Ableton
+Live. **Close** in the page's header closes it (your patterns are there the next time); **Start** (on the page, in
+the tray menu, or ask Claude) starts it again.
+
+Ableton Live is only used when you choose it (on the page, or **Connect Ableton Live…** in the header), and nothing is written into
+your Live set until you confirm it: Ostinato shows what the set has and which clips would be replaced, each time
+Live connects and after you open another project. In Live, open the set you saved for the project (Ostinato marks
+the set as the project's when you confirm), or start an empty one. Ostinato never connects by itself: if Live is
+not running, start it and press **Try again**. [connection.md](connection.md) describes it all.
 
 Earlier versions also worked with the M-VAVE FM-1 groovebox running SLOOP; that version is kept as the git tag
 `fm1-last` (and the branch `fm1`). [DeviceFM-1.md](DeviceFM-1.md) says what was removed and how to bring a hardware

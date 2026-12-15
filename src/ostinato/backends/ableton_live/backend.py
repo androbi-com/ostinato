@@ -11,14 +11,18 @@ what was written is taken into Ostinato's project (`reader`, and a "sequence" ev
 pan and tempo ("mix" and "parameter" events).
 
 Live is not started from here: the backend connects whenever Live runs with the control surface "Ostinato" chosen,
-and says why not meanwhile (not_ready). The script is installed into Live's User Library (install.py) when this
+and says why not meanwhile (not_ready). Nothing is written into Live's set before the user confirms it, for each
+connection (consent: what the set has; give_consent marks the set as the project's, in the set itself, kept when it
+is saved): a set of the user's is never overwritten unasked, when Live or Ostinato starts, or another set is opened. The script is installed into Live's User Library (install.py) when this
 backend starts.
 """
 from __future__ import annotations
 
 import itertools
+import json
 import logging
 import math
+import os
 import queue
 import threading
 import time
@@ -40,6 +44,7 @@ HOST = "127.0.0.1"
 QUIET_S = 0.35  # an edit in Live is read once its notes have been still this long (a drag sends many)
 SWITCH_LEAD_S = 0.3  # a switch is put at a beat at least this far ahead (Live takes it in 100 ms ticks)
 Q_NONE, Q_BAR, Q_HALF, Q_BEAT, Q_EIGHTH, Q_SIXTEENTH = 1, 5, 6, 8, 10, 12  # (Live's Clip.launch_quantization)
+LOAD_TIMEOUT_S = 30.0  # a big instrument (a sampler, a plug-in) takes Live a while to load
 LEVEL_MIN, LEVEL_MAX = -701, 60  # tenths of a dB (Live: -inf .. +6 dB); at LEVEL_MIN: off
 
 
@@ -89,6 +94,10 @@ class _Live:
         self.hello: dict | None = None
         self.state: dict | None = None  # Live's: tempo, signature, playing, tracks
         self.kinds: list[str] = []  # Ostinato's tracks' kinds (set_track_kinds)
+        # track -> (favorite, instrument, program): loaded from Ostinato (kept: a preset of a plug-in is named after
+        # the plug-in, not after itself, so only this says which favorite it is)
+        self.loaded: dict[int, tuple] = read_loaded()
+        self.expanded: dict[tuple, list] = {}  # favorite -> it and the presets inside it (expand), this connection's
         self.seqs: dict[int, Sequence] = {}  # track -> its sequence as written (grooves in), or as read back
         self.live: dict[int, tuple] = {}  # track -> what its clip in Live holds (render.notes_key), as far as known
         self.writes: dict[int, int] = {}  # track -> writes sent (a read that crossed one is not taken)
@@ -99,6 +108,9 @@ class _Live:
         self.pos: dict | None = None  # Live's last position (its "pos" event), with "at": time.monotonic()
         self.tempo_told: float | None = None  # the tempo Ostinato knows Live has (set, or told)
         self.note: str | None = None  # about the script's installation
+        # the project the user confirmed this connection's set for ({"project", "created_at"}); None: nothing is
+        # written into Live (each connection, another set too, is confirmed again)
+        self.consented: dict | None = None
         self.wanted = False
         self._jobs: queue.Queue = queue.Queue()
         self._job_ids = itertools.count(1)
@@ -121,7 +133,7 @@ class _Live:
             self.link = LiveLink(HOST, self.conf["port"], self._on_event, lambda: self._jobs.put(("up", None)),
                                  lambda why: self._jobs.put(("down", why)),
                                  lambda text: self.emit(DeviceEvent("connection", None, f"Live: {text}")))
-        self.link.try_now(1.5)
+        self.link.connect()  # (one attempt: not again by itself, see connection.md)
 
     def close(self) -> None:
         self.wanted = False
@@ -171,6 +183,8 @@ class _Live:
                 log.exception("Live: %s", job[0] if job else "an edit")
 
     def _on_up(self, _) -> None:
+        with self.lock:
+            self.expanded = {}  # (Live may have other presets now)
         try:
             self.hello = self.rq("hello")
             st = self.rq("state")
@@ -183,17 +197,17 @@ class _Live:
             self.live.clear()  # (what its clips hold is not known: written again)
             self.pending.clear()
             self.switch = self.cue = None
+            self.consented = None  # (maybe another set: the user confirms it first)
         self.emit(DeviceEvent("connection", None, f"Ableton Live {self.hello.get('live', '')} connected"))
         if self.hello.get("version") != INSTALL_VERSION():
             self.emit(DeviceEvent("connection", None, "Live runs an older Ostinato Remote Script: start Live again "
                                                       "to use the installed one"))
-        if self.kinds:
-            self._ensure_tracks()
-        self.emit(DeviceEvent("connection", None, "ready"))  # (the session gives it Ostinato's sequence)
+        self.emit(DeviceEvent("connection", None, "ready"))  # (the session asks for the user's confirmation)
 
     def _on_down(self, why: str) -> None:
         with self.lock:
             self.state = None
+            self.consented = None
             self.pos = None
             self.pending.clear()
             self.switch = self.cue = None
@@ -223,11 +237,17 @@ class _Live:
         if old is None:
             return
         key = lambda x: (x["mute"], x["solo"], x["db"], round(x["pan"], 3))
-        before = {x["track"]: key(x) for x in old["tracks"]}
+        inst = lambda x: (x.get("instrument"), x.get("program"))
+        before = {x["track"]: (key(x), inst(x)) for x in old["tracks"]}
         for x in self.state["tracks"]:  # (any track: a refresh for another one may have seen this one's change)
             t = x["track"]
-            if t <= len(self.kinds) and before.get(t) != key(x):
+            if t > len(self.kinds) or t not in before:
+                continue
+            if before[t][0] != key(x):
                 self.emit(DeviceEvent("mix", t, f"track {t}'s mix changed in Live"))
+            if before[t][1] != inst(x):
+                self.emit(DeviceEvent("sound", t, f"track {t}'s instrument in Live: {_instrument(x)}"
+                                      + (f", program {x['program']}" if x.get("program") else "")))
 
     def _on_tempo(self, m: dict) -> None:
         with self.lock:
@@ -303,11 +323,84 @@ class _Live:
     def set_kinds(self, kinds: list[str]) -> None:
         with self.lock:
             self.kinds = list(kinds)
-        if self.connected:
+        if self.connected and self.consented is not None:
             self._ensure_tracks()
 
+    # ---- the user's confirmation: nothing is written into Live's set before it (this connection's)
+    def consent(self, project: dict) -> dict | None:
+        """While this connection's set is not confirmed: what Live's set has, against the project to be written
+        (project: {"project", "created_at"}): {"why", "text", "relation" ("same": the set was written from this
+        project before; "other": from another one, "marker" says which; "empty": nothing in Ostinato's row;
+        "unmarked": clips of its own there), "marker", "replaced": the tracks whose clip would be replaced, "tracks":
+        Live's MIDI tracks as far as Ostinato's go}. None: confirmed, or not connected."""
+        with self.lock:
+            st = self.state
+            if self.consented is not None or st is None or not self.connected:
+                return None
+            marker = st.get("marker") if isinstance(st.get("marker"), dict) else None
+            n = len(self.kinds)
+            rows = []
+            for x in st["tracks"][:max(n, 1)]:
+                c = x.get("clip")
+                rows.append({"track": x["track"], "name": x["name"], "instrument": x.get("instrument"),
+                             "clip": None if c is None else {"name": c.get("name") or "", "length": c.get("length"),
+                                                             "notes": c.get("notes")}})
+        replaced = [r["track"] for r in rows if r["clip"] is not None and r["track"] <= n]
+        name = project.get("project")
+        if marker and marker.get("project") == name and marker.get("created_at") == project.get("created_at"):
+            relation = "same"
+            text = (f"This Live set was written from the project {name!r} before"
+                    + (f" (last on {marker['written_at']})" if marker.get("written_at") else "") + ".")
+        elif marker and marker.get("project"):
+            relation = "other"
+            text = (f"This Live set belongs to another of Ostinato's projects: {marker['project']!r} (Ostinato uses "
+                    f"{name!r}).")
+        elif replaced:
+            relation = "unmarked"
+            text = "This Live set has clips of its own in the first row, which Ostinato's tracks use."
+        else:
+            relation = "empty"
+            text = "This Live set has nothing in the first row Ostinato uses."
+        if replaced:
+            text += " Confirming replaces the first clip of Live's MIDI track " + ", ".join(
+                f"{r['track']} ({r['name']}: {(r['clip']['name'] or 'a clip')!r}"
+                + (f", {r['clip']['notes']} notes" if r['clip'].get('notes') is not None else "") + ")"
+                for r in rows if r["track"] in replaced) + "."
+        missing = n - len(st["tracks"])
+        if missing > 0 and self.conf.get("create_tracks"):
+            text += f" {missing} MIDI track(s) are added in Live."
+        text += (" Ostinato's sounds, mix and tempo are set in Live too. Live's other clips are left alone."
+                 if n else "")
+        return {"why": "Ableton Live is connected; Ostinato writes into its set once you confirm it",
+                "text": text, "relation": relation, "marker": marker, "replaced": replaced, "tracks": rows,
+                "live": (self.hello or {}).get("live")}
+
+    def give_consent(self, project: dict) -> None:
+        """The user confirmed this connection's set for the project: it is marked in the set as that project's (kept
+        with the set when it is saved), and written to from now on."""
+        if not self.connected:
+            raise RuntimeError(self.why() or "Ableton Live is not connected")
+        mark = {**project, "written_at": time.strftime("%Y-%m-%d %H:%M")}
+        try:
+            self.rq("mark", data=mark)
+        except LiveGone:
+            raise
+        except RuntimeError as e:  # (an older Remote Script: the set is not marked)
+            log.info("Live: the set could not be marked: %s", e)
+        with self.lock:
+            self.consented = dict(project)
+            if self.state is not None:
+                self.state["marker"] = mark
+        if self.kinds:
+            self._ensure_tracks()
+
+    def withdraw_consent(self) -> None:
+        with self.lock:
+            self.consented = None
+
     def _ensure_tracks(self) -> None:
-        if not self.conf["create_tracks"] or self.state is None or len(self.state["tracks"]) >= len(self.kinds):
+        if self.consented is None or not self.conf["create_tracks"] or self.state is None \
+                or len(self.state["tracks"]) >= len(self.kinds):
             return
         names = [f"{'Drums' if k == 'drums' else 'Track'} {i + 1}" for i, k in enumerate(self.kinds)]
         try:
@@ -316,14 +409,16 @@ class _Live:
             self.emit(DeviceEvent("connection", None, f"MIDI tracks could not be added in Live: {e}"))
             return
         with self.lock:
-            self.state = {k: st[k] for k in ("tempo", "signature", "playing", "beat", "tracks")}
+            self.state = {**{k: st[k] for k in ("tempo", "signature", "playing", "beat", "tracks")},
+                          "marker": st.get("marker", (self.state or {}).get("marker"))}
         self.emit(DeviceEvent("connection", None, f"{st['made']} MIDI track(s) added in Live"))
 
     def why(self) -> str | None:
         if self.connected:
             return None
-        return (self.link.error if self.link is not None and self.link.error else None) or \
+        why = (self.link.error if self.link is not None and self.link.error else None) or \
             "Ableton Live is not connected yet"
+        return why + " (Ostinato does not try again by itself: Try again on the page, or ostinato_connect)"
 
     # ---- sequences
     def seq(self, track: int) -> Sequence:
@@ -494,7 +589,8 @@ class _Connection(_Part):
                 if self.dev.connected:
                     break
                 time.sleep(0.05)
-        return ("Using Ableton Live.\n\n" if self.dev.connected else "Ableton Live is chosen as the device, but: "
+        return ("Using Ableton Live (nothing is written into its set before the user confirms it).\n\n"
+                if self.dev.connected else "Ableton Live is chosen as the device, but: "
                 + (self.dev.why() or "") + "\n\n") + self.overview()
 
     def disconnect(self) -> str:
@@ -506,7 +602,8 @@ class _Connection(_Part):
         live = (d.hello or {}).get("live")
         return {"connected": d.connected, "port": f"Ableton Live ({HOST}:{d.conf['port']})",
                 "firmware": f"Ableton Live {live}" if live else "Ableton Live",
-                "sync": "ready" if d.connected else (d.why() or "not started")}
+                "sync": ("ready" if d.consented is not None else "waits for your confirmation") if d.connected
+                else (d.why() or "not started")}
 
     def overview(self) -> str:
         d = self.dev
@@ -532,6 +629,15 @@ class _Connection(_Part):
 
     def not_ready(self) -> str | None:
         return self.dev.why()
+
+    def consent(self, project: dict) -> dict | None:
+        return self.dev.consent(project)
+
+    def give_consent(self, project: dict) -> None:
+        self.dev.give_consent(project)
+
+    def withdraw_consent(self) -> None:
+        self.dev.withdraw_consent()
 
 
 class _Tracks(_Part):
@@ -571,7 +677,336 @@ class _Reader(_Part):
 
 class _Instruments(_Part):
     def instrument(self, track: int) -> str | None:
-        return _instrument(self.dev.info(track))
+        """The track's instrument: the favorite it is (as loaded from Ostinato, or matching one), else Live's name."""
+        x = self.dev.info(track)
+        fav = favorite_of(x, self.dev.loaded.get(track), choices(self.dev))
+        return fav.name if fav is not None else _instrument(x)
+
+
+class Favorite:
+    """An instrument of the setting "favorites": a name, the browser path of what to load, and for a plug-in one of
+    its programs (as it shows them to Live)."""
+
+    def __init__(self, name: str, text: str):
+        path, _, program = str(text).partition("|")
+        self.name = name.strip()
+        self.path = [p.strip() for p in path.strip().strip("/").split("/") if p.strip()]
+        self.program = program.strip() or None
+        root = _norm(self.path[0]).replace(" ", "_").replace("-", "_") if self.path else ""
+        self.group = ROOT_TITLES.get(root, self.path[0] if self.path else "?")
+        self.drums_only = root == "drums"
+
+    def inner(self, rel: list[str]) -> "Favorite":
+        """A preset inside this favorite's folder (rel: the folders below it, then its file): named after its file,
+        listed under this favorite's name and its folders ("Operator / Brass")."""
+        f = Favorite(_stem(rel[-1]), "/".join(self.path + rel))
+        f.group = " / ".join([self.name] + rel[:-1])
+        f.drums_only = self.drums_only
+        return f
+
+    @property
+    def device_name(self) -> str:
+        """The name Live gives the device it loads (a preset's or rack's file name, a plug-in's name)."""
+        return _stem(self.path[-1]) if self.path else ""
+
+    def matches(self, x: dict) -> bool:
+        if not x.get("instrument") or _norm(x["instrument"]) != _norm(self.device_name):
+            return False
+        return self.program is None or _norm(x.get("program") or "") == _norm(self.program)
+
+
+ROOT_TITLES = {"instruments": "Instruments", "drums": "Drums", "sounds": "Sounds", "plugins": "Plug-ins",
+               "plug_ins": "Plug-ins", "user_library": "User Library", "packs": "Packs",
+               "current_project": "Current Project", "max_for_live": "Max for Live"}
+
+
+def _norm(s: str) -> str:
+    return " ".join(str(s).replace("_", " ").lower().split())
+
+
+def _stem(name: str) -> str:
+    """A file's name without its extension (Warm Pad.adg -> Warm Pad); a plug-in's as it is."""
+    base, ext = os.path.splitext(name)
+    return base if ext[1:].isalnum() and len(ext) <= 12 else name  # (.adv, .adg, .vstpreset, .fxp...)
+
+
+def favorites() -> list[Favorite]:
+    """The setting "favorites" (Settings, Ableton Live)."""
+    conf = LiveSetup.load_config().values
+    return [Favorite(k, v) for k, v in (conf.get("favorites") or {}).items()
+            if not str(k).startswith("_") and isinstance(v, str) and v.strip()]
+
+
+GUIDE_GROUP = "Instrument guide"
+KINDS = ("melodic", "drums")
+
+
+class GuideEntry(Favorite):
+    """An entry of the setting "instrument_guide": a generic instrument ("Bongos (traditional)") and what to load for
+    it, written as a favorite; as an object also its aliases, notes and the kind of track it is for."""
+
+    def __init__(self, name: str, value: str | dict):
+        x = value if isinstance(value, dict) else {"path": value}
+        super().__init__(name, str(x.get("path") or ""))
+        aliases = x.get("aliases") or []
+        self.aliases = [str(a).strip() for a in (aliases if isinstance(aliases, list) else [aliases]) if str(a).strip()]
+        self.notes = str(x.get("notes") or "").strip()
+        kind = str(x.get("kind") or "").strip().lower()
+        self.kind = kind if kind in KINDS else ("drums" if self.drums_only else None)
+        self.drums_only = self.kind == "drums" and self.drums_only  # (a drum kit; a melodic one: any track)
+        self.group = GUIDE_GROUP
+        self.text = str(x.get("path") or "").strip()
+
+    def as_setting(self) -> str | dict:
+        if not (self.aliases or self.notes or self.kind and not self.drums_only):
+            return self.text
+        out: dict = {"path": self.text}
+        if self.aliases:
+            out["aliases"] = self.aliases
+        if self.notes:
+            out["notes"] = self.notes
+        if self.kind:
+            out["kind"] = self.kind
+        return out
+
+
+def _guide_table(conf: dict | None = None) -> dict:
+    conf = conf if conf is not None else LiveSetup.load_config().values
+    g = conf.get("instrument_guide")
+    return g if isinstance(g, dict) else {}
+
+
+def guide() -> list[GuideEntry]:
+    """The setting "instrument_guide" (Settings, Ableton Live)."""
+    out = []
+    for k, v in _guide_table().items():
+        if str(k).startswith("_") or not str(k).strip():
+            continue
+        if not (isinstance(v, str) and v.strip() or isinstance(v, dict) and str(v.get("path") or "").strip()):
+            log.info("Live: instrument guide %s: no path, ignored", k)
+            continue
+        out.append(GuideEntry(str(k), v))
+    return out
+
+
+def _words(s: str) -> set[str]:
+    """A name's words, lower case, a plural's s dropped ("Bongos (traditional)" -> bongo, traditional)."""
+    out = set()
+    for w in "".join(c if c.isalnum() else " " for c in str(s).lower()).split():
+        out.add(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+    return out
+
+
+def find_in_guide(query: str, entries: list[GuideEntry]) -> list[GuideEntry]:
+    """The entries for an instrument, best first: its name or an alias; else those having every word of it; else
+    those having one of its words."""
+    want, words = _norm(query), _words(query)
+    if not words:
+        return []
+    scored = []
+    for e in entries:
+        names = [e.name] + e.aliases
+        have = set().union(*(_words(n) for n in names))
+        if any(_norm(n) == want for n in names):
+            score = 3
+        elif words <= have:
+            score = 2
+        elif words & have:
+            score = 1
+        else:
+            continue
+        scored.append((score, e))
+    best = max((s for s, _ in scored), default=0)
+    return [e for s, e in scored if s == best]
+
+
+def in_browser(dev: "_Live", f: Favorite) -> str:
+    """Whether Live's browser has what a favorite loads: "yes", or why not, or why it was not asked."""
+    if not dev.connected:
+        return "not checked (Ableton Live is not connected)"
+    try:
+        tree = dev.rq("tree", path=f.path, depth=1, max=1, timeout=LOAD_TIMEOUT_S)
+    except LiveGone:
+        return "not checked (Ableton Live is not connected)"
+    except RuntimeError as e:
+        return "not checked (an older Remote Script)" if "no command" in str(e) else f"not in Live's browser: {e}"
+    if not tree.get("loadable"):
+        return "a folder in Live's browser, not something to load"
+    return "yes" + (f" (its program {f.program!r} is checked when it is loaded)" if f.program else "")
+
+
+def set_guide(dev: "_Live", name: str, path: str | None, aliases: list[str] | None = None,
+              notes: str | None = None, kind: str | None = None) -> str:
+    """Add, change (path None: keep it) or remove (path "") an entry of the instrument guide, in the user's settings."""
+    name = " ".join(str(name).split())
+    if not name or name.startswith("_"):
+        raise ValueError("an instrument's name is needed")
+    conf = LiveSetup.load_config().values
+    table = dict(_guide_table(conf))
+    old_key = next((k for k in table if _norm(k) == _norm(name)), None)
+    old = GuideEntry(old_key, table[old_key]) if old_key is not None else None
+    if path is not None and not path.strip():
+        if old is None:
+            raise ValueError(f"no {name!r} in the instrument guide")
+        del table[old_key]
+        LiveSetup.save({**conf, "instrument_guide": table})
+        return f"{old_key} removed from the instrument guide."
+    if path is None and old is None:
+        raise ValueError(f"no {name!r} in the instrument guide yet: give its path")
+    if kind is not None and kind not in KINDS:
+        raise ValueError(f"kind: one of {', '.join(KINDS)}")
+    name = old_key if old_key is not None else name  # (an entry keeps its name as the user wrote it, and its place)
+    e = GuideEntry(name, {"path": path if path is not None else old.text,
+                          "aliases": aliases if aliases is not None else (old.aliases if old else []),
+                          "notes": notes if notes is not None else (old.notes if old else ""),
+                          "kind": kind if kind is not None else (old.kind if old else None)})
+    if not e.path:
+        raise ValueError("an empty path")
+    found = in_browser(dev, e)
+    if found.startswith(("not in", "a folder")):
+        raise ValueError(f"{e.text}: {found}")
+    table[name] = e.as_setting()
+    LiveSetup.save({**conf, "instrument_guide": table})
+    verb = "changed in" if old is not None else "added to"
+    return f"{name} {verb} the instrument guide: {e.text}" + ("" if found == "yes" else f" ({found})") + "."
+
+
+def describe_guide(dev: "_Live", entries: list[GuideEntry], check: bool = True) -> list[str]:
+    out = []
+    for e in entries:
+        line = f"- {e.name}: {e.text}"
+        extra = []
+        if e.aliases:
+            extra.append("also: " + ", ".join(e.aliases))
+        if e.kind:
+            extra.append(f"for a {e.kind} track")
+        if e.notes:
+            extra.append("notes: " + e.notes)
+        if check:
+            extra.append("in Live: " + in_browser(dev, e))
+        out.append(line + "".join(f"\n    {x}" for x in extra))
+    return out
+
+
+EXPAND_MAX = 10000  # presets taken from a favorite's folders (Live's browser can hold many thousands)
+EXPAND_DEPTH = 4
+
+
+def expand(dev: "_Live", f: Favorite) -> list[Favorite]:
+    """A favorite and, where Live's browser has items inside it (a folder, an instrument with its presets), every
+    item that can be loaded in there, by Live's browser (asked once a connection: see _Live.expanded)."""
+    key = (f.name, tuple(f.path), f.program)
+    with dev.lock:
+        if key in dev.expanded:
+            return dev.expanded[key]
+    if f.program or not dev.connected:
+        return [f]
+    try:
+        tree = dev.rq("tree", path=f.path, depth=EXPAND_DEPTH, max=EXPAND_MAX, timeout=LOAD_TIMEOUT_S)
+        out = [f] if tree.get("loadable") else []  # (a folder itself is not offered: what is in it is)
+        if tree.get("cut"):
+            log.info("Live: favorite %s: only its first %d items are offered", f.name, EXPAND_MAX)
+
+        def walk(items: list, rel: list[str]) -> None:
+            for it in items:
+                if it["loadable"]:  # (an instrument, and its presets inside it)
+                    out.append(f.inner(rel + [it["name"]]))
+                walk(it.get("items") or [], rel + [it["name"]])
+
+        walk(tree.get("items") or [], [])
+    except LiveGone:
+        return [f]
+    except RuntimeError as e:
+        if "no command" not in str(e):  # (not in Live's browser: the favorite as it is, its error when loaded)
+            log.info("Live: favorite %s: %s", f.name, e)
+            out = [f]
+        else:
+            out = _expand_by_folders(dev, f)  # (an older script: a folder a request)
+    with dev.lock:
+        dev.expanded[key] = out
+    return out
+
+
+def _expand_by_folders(dev: "_Live", f: Favorite) -> list[Favorite]:
+    out, todo = [f], [[]]
+    try:
+        while todo and len(out) < EXPAND_MAX:
+            rel = todo.pop(0)
+            for it in dev.rq("browse", path=f.path + rel)["items"]:
+                if it["loadable"]:
+                    out.append(f.inner(rel + [it["name"]]))
+                if it["folder"] and len(rel) + 1 < EXPAND_DEPTH:
+                    todo.append(rel + [it["name"]])
+    except RuntimeError as e:
+        log.info("Live: favorite %s: %s", f.name, e)
+    return out
+
+
+def choices(dev: "_Live") -> list[Favorite]:
+    """The instrument guide's entries, then the favorites, each with what is inside it in Live's browser."""
+    return [*guide(), *(x for f in favorites() for x in expand(dev, f))]
+
+
+def _loaded_path() -> Path:
+    return LiveSetup.user_path().parent / "loaded.json"
+
+
+def read_loaded() -> dict[int, tuple]:
+    """What Ostinato loaded on Live's tracks (write_loaded), as it was the last time."""
+    try:
+        data = json.loads(_loaded_path().read_text(encoding="utf-8"))
+        return {int(k): tuple(v) for k, v in data.items() if isinstance(v, list) and len(v) == 3}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def write_loaded(loaded: dict[int, tuple]) -> None:
+    try:
+        p = _loaded_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({str(k): list(v) for k, v in sorted(loaded.items())}, indent=1), encoding="utf-8")
+    except OSError as e:
+        log.warning("Live: what was loaded could not be kept: %s", e)
+
+
+def favorite_of(x: dict, loaded: tuple | None, favs: list[Favorite]) -> Favorite | None:
+    """The favorite a track's instrument is: the one Ostinato loaded there if it is still there (loaded: (name,
+    instrument, program) as Live had them after loading it), else the first whose name and program it has."""
+    if loaded and (x.get("instrument"), x.get("program")) == tuple(loaded[1:]):
+        hit = next((f for f in favs if f.name == loaded[0]), None)
+        if hit is not None:
+            return hit
+    return next((f for f in favs if f.matches(x)), None)
+
+
+class _Sounds(_Part):
+    """The favorites as the tracks' sounds: choosing one loads it in Live (in place of the track's instrument)."""
+
+    def fixed(self, track: int) -> str | None:
+        return None
+
+    def sounds(self, track: int) -> list[tuple[str, str]]:
+        kinds = self.dev.kinds
+        drums = 0 < track <= len(kinds) and kinds[track - 1] == "drums"
+        return [(f.group, f.name) for f in choices(self.dev) if drums or not f.drums_only]
+
+    def set_sound(self, track: int, name: str, group: str | None = None) -> str:
+        favs = [f for f in choices(self.dev)
+                if _norm(f.name) == _norm(name) and (group is None or _norm(f.group) == _norm(group))]
+        if not favs:
+            names = ", ".join(f.name for f in [*guide(), *favorites()]) or "none yet: Settings, Ableton Live: favorites"
+            raise ValueError(f"no favorite {name!r} (instrument guide and favorites: {names})")
+        f, d = favs[0], self.dev
+        try:
+            res = d.rq("load", track=track, path=f.path, program=f.program, timeout=LOAD_TIMEOUT_S)
+        except LiveGone:
+            raise
+        except RuntimeError as e:
+            raise ValueError(f"{f.name}: {e}") from e
+        d.loaded[track] = (f.name, res.get("instrument"), res.get("program"))
+        write_loaded(d.loaded)
+        d._refresh()
+        return f.name
 
 
 class _Mixer(_Part):
@@ -655,11 +1090,21 @@ class LiveBackend(Backend):
     virtual = False
     instructions = """\
 Ableton Live is the device: Ostinato's track n plays on Live's n-th MIDI track (audio and group tracks are not
-counted), in its first clip slot (the first scene's row), with the instrument the user loaded there in Live: the
-sounds are chosen in Live, not here. Ostinato writes the clip each of its tracks plays into that row and launches it
+counted), in its first clip slot (the first scene's row), with the instrument loaded there in Live. A track's sound can be
+chosen here from the user's favorites (Settings, Ableton Live: favorites; ostinato_instruments lists them, ostinato_set_instrument loads one): it is
+loaded in Live in place of the track's instrument, for a plug-in with one of its programs; any other instrument is
+chosen in Live itself, and an instrument changed in Live is kept. Ostinato writes the clip each of its tracks plays into that row and launches it
 (scenes and clips are started in Ostinato); Live's other clips are left alone. Edits made in Live to that row's clips,
 and Live's mute, solo, level, pan and tempo, come back into Ostinato's project. Drum tracks send General MIDI drum notes
-(36 kick, 38 snare, 42 closed hat ...), as Live's Drum Racks have them."""
+(36 kick, 38 snare, 42 closed hat ...), as Live's Drum Racks have them.
+Nothing is written into Live's set before the user confirms it (each time Live connects, and after another project is
+opened): ostinato_status then says what the set has and what would be replaced. Tell the user, and only once they
+agree call ostinato_connect(confirm=True).
+Choosing sounds: for each instrument a piece needs (bongos, nylon guitar, bass...), look it up first with
+ostinato_instrument_guide (the user's choice of plug-in and preset for it, whatever the style) and load its entry with
+ostinato_set_instrument; don't load instruments for Ostinato's tracks with other tools that load into Live. Only for
+an instrument the guide doesn't have, choose from ostinato_instruments, and offer to add the choice to the guide
+(ostinato_instrument_guide_set)."""
 
     def __init__(self):
         d = self.dev = _Live()
@@ -668,6 +1113,7 @@ and Live's mute, solo, level, pan and tempo, come back into Ostinato's project. 
         self.writer = _Writer(d)
         self.reader = _Reader(d)
         self.instruments = _Instruments(d)
+        self.sounds = _Sounds(d)
         self.mixer = _Mixer(d)
         self.tempo = self.tempo_control = _Tempo(d)
         self.transport = _Transport(d)
@@ -681,6 +1127,57 @@ and Live's mute, solo, level, pan and tempo, come back into Ostinato's project. 
 
     def setups(self) -> list:
         return [LiveSetup]
+
+    def extra_tools(self) -> list[tuple[Callable, dict]]:
+        import anyio
+        from mcp.types import ToolAnnotations
+
+        dev = self.dev
+
+        async def ostinato_instrument_guide(instrument: str | None = None, check: bool = True) -> str:
+            """The instrument guide (Settings, Ableton Live): what the user wants loaded in Live for a generic
+            instrument, whatever the style ("Bongos (traditional)" -> a plug-in and its program). Look an instrument
+            up here before choosing a sound for it: instrument = what the music needs ("bongos", "requinto", "nylon
+            guitar", "upright bass"), matched by the entries' names and aliases; omitted: every entry. Each entry
+            says the kind of track it is for (if given), the user's notes, and whether Live's browser has it now
+            (check=False: not asked). Load an entry with ostinato_set_instrument(track, its name). Nothing found:
+            choose from ostinato_instruments, and offer the user to add the choice (ostinato_instrument_guide_set)."""
+            def run() -> str:
+                entries = guide()
+                if not entries:
+                    return ("The instrument guide is empty (Settings, Ableton Live: instrument guide). Choose from "
+                            "ostinato_instruments; ostinato_instrument_guide_set adds an entry.")
+                if instrument is None or not str(instrument).strip():
+                    return "\n".join([f"Instrument guide ({len(entries)}):"] + describe_guide(dev, entries, check))
+                hits = find_in_guide(instrument, entries)
+                if not hits:
+                    return (f"Nothing for {instrument!r} in the instrument guide (it has: "
+                            f"{', '.join(e.name for e in entries)}). Choose from ostinato_instruments.")
+                return "\n".join([f"Instrument guide for {instrument!r}:"] + describe_guide(dev, hits, check)
+                                 + ["Load one with ostinato_set_instrument(track, its name)."])
+            return await anyio.to_thread.run_sync(run)
+
+        async def ostinato_instrument_guide_set(instrument: str, path: str | None = None,
+                                                aliases: list[str] | None = None, notes: str | None = None,
+                                                kind: str | None = None) -> str:
+            """Add or change an entry of the instrument guide (saved in the user's settings): instrument = a generic
+            name ("Bongos (traditional)"); path = where it is in Live's browser, as a favorite is written
+            ("plugins/VST3/Vendor/Percussion | Bongos Natural": a plug-in and one of its programs;
+            "drums/Latin Kit"; "user_library/Presets/Instruments/My Pad"); omitted: kept as it is; "" removes the
+            entry. aliases: other names it is asked for by ("bongo"); notes: for whoever writes its notes (range,
+            which keys); kind: "melodic" or "drums" (the kind of Ostinato track it is for). Only when the user asks
+            or agrees. While Live is connected, a path its browser does not have is refused."""
+            def run() -> str:
+                return set_guide(dev, instrument, path, aliases, notes, kind)
+            try:
+                return await anyio.to_thread.run_sync(run)
+            except ValueError as e:
+                return f"Not changed: {e}"
+
+        return [(ostinato_instrument_guide, {"name": "ostinato_instrument_guide", "annotations": ToolAnnotations(
+                    readOnlyHint=True, openWorldHint=False)}),
+                (ostinato_instrument_guide_set, {"name": "ostinato_instrument_guide_set", "annotations": ToolAnnotations(
+                    readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)})]
 
     def held(self, at: str, bar: float, tracks: list[int] | None = None):
         return self.dev.held(at, bar, tracks)
@@ -706,6 +1203,6 @@ and Live's mute, solo, level, pan and tempo, come back into Ostinato's project. 
         self.dev.set_kinds(kinds)
 
     def setup_changed(self, cls) -> None:
-        if cls is LiveSetup and self.dev.wanted:
+        if cls is LiveSetup and self.dev.wanted and self.dev.connected:  # (not connected: only when asked)
             self.dev.open()
             self.dev.emit(DeviceEvent("connection", None, "settings applied"))

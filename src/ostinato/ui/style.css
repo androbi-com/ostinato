@@ -91,6 +91,7 @@ input[type="range"] { accent-color: var(--accent); width: 160px; vertical-align:
   color: var(--muted); margin-bottom: 16px; }
 .notice p { margin: 0 0 10px; }
 .notice p:last-child { margin: 0; }
+.notice .device-choice { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* ---- track cards */
 .track {
@@ -501,6 +502,16 @@ dialog.save-as .check { display: flex; align-items: center; gap: 8px; padding: 3
 dialog.save-as .hint { color: var(--muted); font-size: 12px; margin: 6px 0; }
 dialog.save-as .hint.warn { color: var(--warn); }
 dialog.save-as .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+/* ---- Ableton Live connected, waiting for the user's confirmation (header.js) */
+dialog.link-dialog { width: min(560px, 94vw); }
+dialog.link-dialog p { font-size: 14px; line-height: 1.45; margin: 0 0 10px; }
+dialog.link-dialog ul.hint { padding-left: 18px; }
+dialog.link-dialog .dialog-buttons { flex-wrap: wrap; }
+button.danger { border-radius: 8px; padding: 6px 12px; cursor: pointer; font-weight: 600; border: 1px solid transparent;
+  background: var(--warn); color: #fff; }
+button.tag { border: none; cursor: pointer; }
+.device button.small { margin-left: 8px; }
 
 /* chosen while nothing plays: it plays when the playback starts (grid.js) */
 .cell.ready .cell-play { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ok) 45%, transparent); }

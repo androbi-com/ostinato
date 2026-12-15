@@ -3,11 +3,10 @@
 import { useEffect, useRef } from "preact/hooks";
 import { signal } from "@preact/signals";
 import { html } from "./html.js";
-import { act, state } from "./store.js";
+import { act, projectOp, state } from "./store.js";
 import { FolderOffer, KeyFields, SaveAsDialog, saveAsOpen } from "./clip.js";
 
 const open = signal(false);
-const projectOp = (op, body, label) => act(`/api/ui/project/${op}`, body, label);
 
 export function MainMenu() {
   const st = state.value;
@@ -50,7 +49,11 @@ function MenuPanel({ project, keys }) {
   const k = keys && keys.shared;
   return html`
     <div class="main-menu-panel" role="menu" ref=${box}>
-      <div class="mm-section">Project <strong>${project.name}</strong></div>
+      <div class="mm-section">Project <strong>${project.name}</strong>${project.unsaved && html`
+        <span class="hint" title="Kept as a project once you change it"> (empty, not kept yet)</span>`}</div>
+      ${project.last && html`
+        <button role="menuitem" onClick=${done(() => projectOp("open", { name: project.last }, "Open project"))}
+          title="The project used last time">Reopen "${project.last}"</button>`}
       <button role="menuitem" onClick=${done(newProject)} title="An empty project with one track and one empty clip">New project…</button>
       <button role="menuitem" onClick=${done(() => (saveAsOpen.value = true))}
         title="This project, or only some of its scenes, as a new project (this one stays as it is)">Save as…</button>

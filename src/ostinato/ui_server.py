@@ -244,6 +244,19 @@ def register(mcp, manager) -> None:
             return Response("not found", status_code=404)
         return Response((UI_DIR / name).read_bytes(), media_type=STATIC[name], headers=NO_CACHE)
 
+    def _devices() -> list[dict]:
+        """The devices to choose from: [{"id" (the setting "device"), "title", "current"}]."""
+        from . import settings as S
+        from .backends import DEVICES, by_name
+
+        now = S.get("device")
+        out = []
+        for d in S.DEVICES:
+            cls = by_name(DEVICES.get(d, ""))
+            if cls is not None:
+                out.append({"id": d, "title": cls.title, "current": d == now})
+        return out
+
     # ---- state
     @mcp.custom_route("/api/ui/state", methods=["GET"])
     async def state(request: Request):
@@ -256,7 +269,7 @@ def register(mcp, manager) -> None:
         out = {"version": __version__, "status": st, "backend": cls.title if cls else None,
                "capabilities": st.get("capabilities", []), "log_version": 0, "tracks": [], "tempo": None,
                "tempo_range": None, "tempo_note": None, "signatures": list(MT.CHOICES),
-               "algorithms": [], "playing": None, "groove": None}
+               "algorithms": [], "playing": None, "groove": None, "devices": _devices()}
         if s is not None and s is m.session:  # (else the device was changed just now: the next poll has it)
             out["log_version"] = s.version
             # (not connected: as without a device; the last known state is Claude's to ask for)
@@ -338,7 +351,9 @@ def register(mcp, manager) -> None:
                     sk = s.shared_key()
                     keys = {"shared": {"root": sk.root, "scale": sk.scale, "name": SC.key_name(sk)},
                             "roots": list(SC.NOTE_NAMES), "scales": list(SC.SCALES)}
-                    link = {"link": s.link, "why": s.link_why}  # (the live link to the device: "on" / "waits" / "off")
+                    # (the live link to the device: "on" / "waits" / "off" / "confirm": what the device has, to confirm)
+                    link = {"link": s.link, "why": s.link_why,
+                            "consent": s.consent() if s.link == "confirm" else None}
                     return {"active_track": hub.choices.active, "choices_version": hub.choices.version,
                             "project": s.project_info(), "tracks": tracks, "keys": keys, "groove": groove, "link": link, "algorithms": algos,
                             "tempo": s.tempo(), "tempo_note": s.tempo_note(),
@@ -395,13 +410,28 @@ def register(mcp, manager) -> None:
     # ---- actions
     @mcp.custom_route("/api/ui/virtual", methods=["POST"])
     async def use_virtual(request: Request):
-        """Start the device the settings choose (the virtual device, or Ableton Live)."""
+        """Start the device the settings choose (the virtual device, or Ableton Live); {"device": ...}: that one
+        (kept in the settings)."""
         try:
-            await run(manager.connect)
+            body = await request.json()
+        except Exception:
+            body = {}
+        device = body.get("device") if isinstance(body, dict) else None
+        try:
+            await run(manager.connect, device)
         except Exception as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         cls = manager.backend_cls
         return JSONResponse({"text": f"Using {cls.title if cls else 'no device'}"})
+
+    @mcp.custom_route("/api/ui/link/confirm", methods=["POST"])
+    async def confirm_link(request: Request):
+        """The user confirmed: the device (Ableton Live's set) is given the project in use."""
+        try:
+            text = await run(manager.confirm)
+        except Exception as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"text": text.splitlines()[0] if text else ""})
 
     @mcp.custom_route("/api/ui/disconnect", methods=["POST"])
     async def disconnect(request: Request):

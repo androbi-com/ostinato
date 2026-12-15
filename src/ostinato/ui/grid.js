@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { signal } from "@preact/signals";
 import { api, toast } from "./api.js";
 import { html } from "./html.js";
-import { act, can, notesVersion, state } from "./store.js";
+import { act, can, notesVersion, projectOp, state } from "./store.js";
 import { Algorithms, DeviceNotice, KeyFields, MAX_TRACKS, Mix, moveTrack, Pattern, removeTrack, Roll, SoundSelect, Staff } from "./clip.js";
 
 const SIZE = 8;  // (rows and columns shown at a time)
@@ -28,7 +28,6 @@ function editedId(project, st) {
 // the grid's levels and pans shown (M S R always are)
 const mixOpen = signal((() => { try { return localStorage.getItem("ostinato.gridMix") !== "0"; } catch (e) { return true; } })());  // the clip open in the dialog: { track, id, scene }
 
-const projectOp = (op, body, label) => act(`/api/ui/project/${op}`, body, label);
 const trackSeq = (track, action, body, label) => projectOp("track_sequence", { track, action, ...body }, label);
 const cellOp = (scene, track, action, body, label) => projectOp("cell", { scene, track, action, ...body }, label);
 // the row under the last scene: a clip there makes it a new scene

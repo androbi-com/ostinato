@@ -106,7 +106,7 @@ class Tray:
         if s.get("started", s.get("virtual")):
             name = "Virtual device" if s.get("virtual") else (s.get("firmware") or "Device")
             return "ok" if s.get("connected") else "wait", name if s.get("connected") else f"{name}: {s.get('sync')}"
-        return "wait", "The device is closed"
+        return "wait", "No device yet: choose one on the page" if s.get("fresh") else "The device is closed"
 
     def status_text(self, _item=None) -> str:
         return self.state()[1]

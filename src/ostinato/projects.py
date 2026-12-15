@@ -203,6 +203,12 @@ def current() -> str:
     return _read_current()
 
 
+def last() -> str | None:
+    """The project used last (the pointer's), if it is still there; nothing is created for it."""
+    name = _read_current()
+    return name if name is not None and _is_project(projects_dir() / name) else None
+
+
 def set_current(name: str) -> None:
     name = check_name(name)
     if not _is_project(projects_dir() / name):
