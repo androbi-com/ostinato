@@ -17,6 +17,12 @@
     "_texts": true
   },
   "_instrument_guide": "What to load for a generic instrument, whatever the style: a name (\"Bongos (traditional)\", \"Nylon guitar, lead\"), and where it is in Live's browser, written as a favorite: plugins/VST3/Vendor/Percussion | Bongos Natural. Or an object: {\"path\": ..., \"aliases\": [\"bongo\", \"bongos\"], \"notes\": \"high drum on C3\", \"kind\": \"drums\" or \"melodic\"}. Claude looks an instrument up here (ostinato_instrument_guide) before choosing one, and can add to it (ostinato_instrument_guide_set). Every entry is also in the track's sound menu, as \"Instrument guide\".",
+  "transpose": {
+    "_open": true,
+    "_empty_ok": true,
+    "_texts": true
+  },
+  "_transpose": "Instruments that sound an octave (or so) away from the notes they get, e.g. a bass plug-in that plays as bass is written, an octave below: a part of the instrument's name as Live shows it on the track (\"MODO BASS\"), and the semitones Ostinato's notes are moved on their way to it (+12: an octave up; -12: down). Ostinato keeps the notes as they sound: its algorithms, staffs and exports are not moved; an edit made in Live comes back moved back.",
   "user_library": "",
   "_user_library": "Live's User Library folder, where the Remote Script is installed; empty: Live's default (Documents/Ableton/User Library; on a Mac Music/Ableton/User Library)."
 }

@@ -9,7 +9,8 @@ left alone.
 An edit made in Live to one of these clips is read back (Live tells the script its notes changed): what differs from
 what was written is taken into Ostinato's project (`reader`, and a "sequence" event). So are Live's mute, solo, level,
 pan and tempo ("mix" and "parameter" events), and Live 12's scale (`keys`: the project's key, kept in step both ways
-by the session; Ostinato's scales by Live's names, LIVE_SCALES, each checked in Live by its notes).
+by the session; Ostinato's scales by Live's names, LIVE_SCALES, each checked in Live by its notes). The setting
+"transpose" moves the notes of a track whose instrument sounds an octave away from them (`shift`, `moved`).
 
 Live is not started from here: the backend connects whenever Live runs with the control surface "Ostinato" chosen,
 and says why not meanwhile (not_ready). Nothing is written into Live's set before the user confirms it, for each
@@ -93,6 +94,20 @@ class LiveSetup(Setup):
             notes.append("port: a port is 1024-65535; using 9888")
             cfg["port"] = 9888
         cfg["user_library"] = cfg["user_library"].strip()
+        shifts = {}
+        for name, v in cfg["transpose"].items():
+            if name.startswith("_"):
+                continue
+            try:
+                n = int(str(v).strip().replace(" ", ""))
+            except ValueError:
+                notes.append(f"transpose.{name}: {v!r} is not a number of semitones (+12, -12...); left out")
+                continue
+            if not name.strip() or not -48 <= n <= 48:
+                notes.append(f"transpose.{name}: {v!r} is not -48..48 semitones for a name; left out")
+                continue
+            shifts[name] = n
+        cfg["shifts"] = shifts  # (the transpose table, checked: name -> semitones)
         return cfg
 
 
@@ -282,6 +297,7 @@ class _Live:
             if before[t][0] != key(x):
                 self.emit(DeviceEvent("mix", t, f"track {t}'s mix changed in Live"))
             if before[t][1] != inst(x):
+                self.reshift()  # (another instrument: maybe in another octave)
                 self.emit(DeviceEvent("sound", t, f"track {t}'s instrument in Live: {_instrument(x)}"
                                       + (f", program {x['program']}" if x.get("program") else "")))
 
@@ -358,7 +374,7 @@ class _Live:
                     return  # (Ostinato's own write)
                 kind = self.kinds[t - 1] if t <= len(self.kinds) else "melodic"
                 base = self.seqs.get(t) or _empty(kind)
-                self.seqs[t] = from_notes(base, r["notes"], r["length"])
+                self.seqs[t] = from_notes(base, moved(r["notes"], -self.shift(t)), r["length"])
                 self.live[t] = key
                 text, detail = f"track {t}'s clip was edited in Live", {}
         self.emit(DeviceEvent("sequence", t, text, detail))
@@ -478,6 +494,23 @@ class _Live:
             "Ableton Live is not connected yet"
         return why + " (Ostinato does not try again by itself: Try again on the page, or ostinato_connect)"
 
+    # ---- the octave an instrument sounds in (the setting "transpose")
+    def shift(self, track: int) -> int:
+        """The semitones track's notes are moved on their way to Live: by the instrument Live has on it."""
+        st = self.state
+        if not st or track > len(st["tracks"]):
+            return 0
+        x = st["tracks"][track - 1]
+        names = " ".join(_norm(str(v)) for v in (x.get("instrument"), x.get("program")) if v)
+        return next((n for k, n in self.conf.get("shifts", {}).items() if _norm(k) and _norm(k) in names), 0)
+
+    def reshift(self) -> None:
+        """The tracks whose instrument's shift changed (another instrument, the setting): written again."""
+        with self.lock:
+            seqs = dict(self.seqs)
+        for t, s in seqs.items():
+            self.set_seq(t, s)  # (as it is in Live already: nothing sent)
+
     # ---- sequences
     def seq(self, track: int) -> Sequence:
         with self.lock:
@@ -486,7 +519,7 @@ class _Live:
             return s.copy() if s is not None else _empty(kind)
 
     def set_seq(self, track: int, seq: Sequence) -> None:
-        notes = to_notes(seq)
+        notes = moved(to_notes(seq), self.shift(track))
         key = notes_key(seq.length, notes)
         payload = {"track": track, "length": float(seq.length), "notes": notes}
         with self.lock:
@@ -703,6 +736,13 @@ class _Tracks(_Part):
         d = self.dev
         return [TrackInfo(t, f"Track {t}", d.kinds[t - 1], _instrument(d.state["tracks"][t - 1]))
                 for t in range(1, d.count() + 1)]
+
+
+def moved(notes: list, semitones: int) -> list:
+    """Live notes moved by so many semitones (within 0..127)."""
+    if not semitones:
+        return notes
+    return [[max(0, min(127, n[0] + semitones)), *n[1:]] for n in notes]
 
 
 def _instrument(x: dict) -> str:
@@ -1288,4 +1328,5 @@ an instrument the guide doesn't have, choose from ostinato_instruments, and offe
     def setup_changed(self, cls) -> None:
         if cls is LiveSetup and self.dev.wanted and self.dev.connected:  # (not connected: only when asked)
             self.dev.open()
+            self.dev.reshift()  # (the setting "transpose": the tracks it moves now)
             self.dev.emit(DeviceEvent("connection", None, "settings applied"))

@@ -324,6 +324,31 @@ def test_an_edit_in_live_is_taken(linked):
     assert wait_for(lambda: 59 not in pitches(live.clip(1)), 10)
 
 
+def test_an_instrument_an_octave_away(linked, cfgdir):
+    # a bass plug-in that sounds an octave below its notes: Ostinato's go to it an octave up, and come back down
+    from fake_live import Device
+    from ostinato.backends.ableton_live.backend import LiveSetup
+
+    live, b, s = linked
+    path = cfgdir / "ableton_live" / "device.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "transpose": {"modo bass": "+12", "Bad": "x"}}))
+    assert any("transpose.Bad" in n for n in LiveSetup.load_config().notes)
+    b.setup_changed(LiveSetup)
+    ours = sorted(n.pitch for e in s.read(1).events for n in e.notes)
+    assert pitches(live.clip(1)) == ours  # (another instrument: as they are)
+    live.do(lambda: setattr(live.song.tracks[0], "devices", [Device("MODO BASS 2")]))
+    assert wait_for(lambda: pitches(live.clip(1)) == [p + 12 for p in ours], 10)
+    assert sorted(n.pitch for e in s.read(1).events for n in e.notes) == ours  # (Ostinato's: as they sound)
+
+    def edit(notes):
+        notes[0] = LiveNote(52, notes[0].start_time, notes[0].duration, notes[0].velocity, False)
+        return notes
+    live.do(lambda: live.clip(1).edit(edit))  # (an edit in Live: back an octave down)
+    assert wait_for(lambda: 40 in [n.pitch for e in s.read(1).events for n in e.notes], 10)
+    live.do(lambda: setattr(live.song.tracks[0], "devices", [Device("Analog")]))
+    assert wait_for(lambda: 40 in pitches(live.clip(1)), 10)
+
+
 def test_a_clip_removed_in_live_is_written_again(linked):
     live, b, s = linked
     live.do(lambda: live.song.tracks[1].clip_slots[0].delete_clip())

@@ -92,6 +92,9 @@ Before connecting, open in Live the set you saved for the project, or start an e
    and the scale back into the project. A scale Ostinato does not have (Hungarian Minor...), and Scale Mode turned
    off in Live, leave the project's key as it is; a clip's own key stays Ostinato's (Live has one scale for the set).
    Live 11 has no scales: the key stays Ostinato's. Live's other clips are left alone.
+   An instrument that sounds an octave away from its notes (a bass plug-in that plays as bass is written) is moved
+   by the setting `transpose` (Settings, Ableton Live: a part of its name, and the semitones, e.g. MODO BASS +12):
+   Ostinato's notes go to it moved, and edits made in Live come back moved back; Ostinato keeps them as they sound.
 
 ### 3.4 When Ostinato asks again
 
