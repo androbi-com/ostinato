@@ -47,6 +47,8 @@ device back.
   the algorithms stay in the scale. Choose among 12 roots and 15 scales, from major and the modes to blues and
   diminished: the **project's key**, which every clip has unless you give the clip **its own** (in the Edit view under
   the grid). It starts in C major. Projects of before with a key per track give that key to the track's clips.
+  With **Ableton Live 12** the project's key is Live's scale too, both ways: change it in either and the other follows
+  (a scale only Live has leaves Ostinato's key as it is).
 - **Time signatures**: each track has its own: 2/4 to 7/4, 3/8, 6/8, 7/8, 9/8 or 12/8. *auto* goes by the pattern's length
   (12 steps of 1/16 are 3/4, 16 are 4/4); 6/8 you choose, as it is as long as 3/4. Bars, beams, rests and the roll's bar
   lines follow it.

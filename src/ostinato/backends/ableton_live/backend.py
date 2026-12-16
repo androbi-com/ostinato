@@ -8,7 +8,8 @@ left alone.
 
 An edit made in Live to one of these clips is read back (Live tells the script its notes changed): what differs from
 what was written is taken into Ostinato's project (`reader`, and a "sequence" event). So are Live's mute, solo, level,
-pan and tempo ("mix" and "parameter" events).
+pan and tempo ("mix" and "parameter" events), and Live 12's scale (`keys`: the project's key, kept in step both ways
+by the session; Ostinato's scales by Live's names, LIVE_SCALES, each checked in Live by its notes).
 
 Live is not started from here: the backend connects whenever Live runs with the control surface "Ostinato" chosen,
 and says why not meanwhile (not_ready). Nothing is written into Live's set before the user confirms it, for each
@@ -32,6 +33,7 @@ from typing import Any, Callable
 
 from ...model import DeviceEvent, MixValue, Sequence, TrackInfo, WriteLimits, WriteReport, ostinato_limits
 from ...music import fit as FIT
+from ...music import scales as SC
 from ...setup import Setup
 from ..base import Backend
 from . import install as INSTALL
@@ -45,6 +47,38 @@ QUIET_S = 0.35  # an edit in Live is read once its notes have been still this lo
 SWITCH_LEAD_S = 0.3  # a switch is put at a beat at least this far ahead (Live takes it in 100 ms ticks)
 Q_NONE, Q_BAR, Q_HALF, Q_BEAT, Q_EIGHTH, Q_SIXTEENTH = 1, 5, 6, 8, 10, 12  # (Live's Clip.launch_quantization)
 LOAD_TIMEOUT_S = 30.0  # a big instrument (a sampler, a plug-in) takes Live a while to load
+# Ostinato's scales by the names Live 12 may give them (tried in turn: each checked by its notes in Live). "chromatic":
+# no scale, Scale Mode off. Live's other scales (Hungarian Minor...) are not Ostinato's: read, they leave its key be.
+LIVE_SCALES = {
+    "major": ["Major"], "natural minor": ["Minor"], "dorian": ["Dorian"], "mixolydian": ["Mixolydian"],
+    "lydian": ["Lydian"], "phrygian": ["Phrygian"], "locrian": ["Locrian"],
+    "major pentatonic": ["Major Pentatonic"], "minor pentatonic": ["Minor Pentatonic"],
+    "harmonic minor": ["Harmonic Minor"], "melodic minor (ascending)": ["Melodic Minor"],
+    "minor blues": ["Minor Blues", "Blues"], "whole tone": ["Whole Tone"],
+    "diminished (half-whole)": ["Half-whole Dim.", "Half-Whole Dim.", "Half-whole Diminished", "Diminished Half-Whole"],
+    "diminished (whole-half)": ["Whole-half Dim.", "Whole-Half Dim.", "Whole-half Diminished", "Diminished Whole-Half"],
+}
+
+
+def scale_notes(scale: str) -> list[int]:
+    """An Ostinato scale's notes as semitones above the root ([0, 2, 4, 5, 7, 9, 11])."""
+    mask = SC.SCALES[scale][0]
+    return [i for i in range(12) if mask >> i & 1]
+
+
+def key_of(sc: dict | None) -> tuple[int, str] | None:
+    """Live's scale (the Remote Script's) as Ostinato's key, by its notes: Scale Mode off is "chromatic" (no scale);
+    None: no scale at all (Live 11), or one Ostinato does not have."""
+    if not sc:
+        return None
+    if not sc.get("mode"):
+        return int(sc["root"]) % 12, "chromatic"
+    notes = [int(x) % 12 for x in sc.get("intervals") or []]
+    mask = sum(1 << n for n in set(notes))
+    name = next((n for n, (m, _) in SC.SCALES.items() if m == mask and n != "chromatic"), None)
+    return (int(sc["root"]) % 12, name) if name else None
+
+
 LEVEL_MIN, LEVEL_MAX = -701, 60  # tenths of a dB (Live: -inf .. +6 dB); at LEVEL_MIN: off
 
 
@@ -159,7 +193,7 @@ class _Live:
         elif e == "notes":
             for t in m.get("tracks") or []:
                 self._jobs.put(("notes", int(t)))
-        elif e in ("mix", "tracks", "tempo", "transport", "switched"):
+        elif e in ("mix", "tracks", "tempo", "scale", "transport", "switched"):
             self._jobs.put((e, m))
         elif e == "error":
             log.warning("Live: %s", m.get("text"))
@@ -257,6 +291,27 @@ class _Live:
                 return
             self.state["tempo"] = self.tempo_told = m["tempo"]
         self.emit(DeviceEvent("parameter", None, f"tempo {m['tempo']:g} BPM in Live", {"tempo": m["tempo"]}))
+
+    def _on_scale(self, m: dict) -> None:
+        sc = {k: m[k] for k in ("root", "name", "intervals", "mode")}
+        with self.lock:
+            if self.state is None or self.state.get("scale") == sc:
+                return
+            self.state["scale"] = sc
+        what = f"{SC.NOTE_NAMES[sc['root'] % 12]} {sc['name']}" if sc["mode"] else "Scale Mode off"
+        self.emit(DeviceEvent("parameter", None, f"scale in Live: {what}", {"scale": sc}))
+
+    def set_scale(self, root: int | None, scale: str | None) -> dict:
+        """Live's scale as Ostinato's key (scale None or "chromatic": Scale Mode off, the scale left as it is)."""
+        if scale in (None, "chromatic"):
+            sc = self.rq("scale", mode=False)
+        else:
+            sc = self.rq("scale", root=root, names=LIVE_SCALES.get(scale, [scale.title()]),
+                         intervals=scale_notes(scale), mode=True)
+        with self.lock:
+            if self.state is not None:
+                self.state["scale"] = sc
+        return sc
 
     def _on_transport(self, m: dict) -> None:
         with self.lock:
@@ -371,8 +426,8 @@ class _Live:
         missing = n - len(st["tracks"])
         if missing > 0 and self.conf.get("create_tracks"):
             text += f" {missing} MIDI track(s) are added in Live."
-        text += (" Ostinato's sounds, mix and tempo are set in Live too. Live's other clips are left alone."
-                 if n else "")
+        text += (" Ostinato's sounds, mix, tempo and key (Live 12: its scale) are set in Live too. Live's other clips "
+                 "are left alone." if n else "")
         return {"why": "Ableton Live is connected; Ostinato writes into its set once you confirm it",
                 "text": text, "relation": relation, "marker": marker, "replaced": replaced, "tracks": rows,
                 "live": (self.hello or {}).get("live")}
@@ -412,6 +467,7 @@ class _Live:
             return
         with self.lock:
             self.state = {**{k: st[k] for k in ("tempo", "signature", "playing", "beat", "tracks")},
+                          "scale": st.get("scale"),
                           "marker": st.get("marker", (self.state or {}).get("marker"))}
         self.emit(DeviceEvent("connection", None, f"{st['made']} MIDI track(s) added in Live"))
 
@@ -1061,6 +1117,30 @@ class _Tempo(_Part):
         return None
 
 
+class _Keys(_Part):
+    """Live 12's scale (one for the set) and Ostinato's project key, kept in step by the session."""
+
+    def available(self) -> bool:
+        st = self.dev.state
+        return bool(st and st.get("scale") is not None)
+
+    def device_key(self) -> tuple[int, str] | None:
+        st = self.dev.state
+        return key_of(st.get("scale")) if st else None
+
+    def device_key_text(self) -> str:
+        sc = (self.dev.state or {}).get("scale")
+        if not sc:
+            return "no scale (Live 12 has scales)"
+        return f"{SC.NOTE_NAMES[sc['root'] % 12]} {sc['name']}" + ("" if sc["mode"] else " (Scale Mode off)")
+
+    def set_device_key(self, root: int, scale: str) -> None:
+        try:
+            self.dev.set_scale(root, scale)
+        except RuntimeError as e:
+            raise ValueError(str(e)) from None
+
+
 class _Transport(_Part):
     def available(self) -> bool:
         return self.dev.connected
@@ -1097,7 +1177,7 @@ chosen here from the user's favorites (Settings, Ableton Live: favorites; ostina
 loaded in Live in place of the track's instrument, for a plug-in with one of its programs; any other instrument is
 chosen in Live itself, and an instrument changed in Live is kept. Ostinato writes the clip each of its tracks plays into that row and launches it
 (scenes and clips are started in Ostinato); Live's other clips are left alone. Edits made in Live to that row's clips,
-and Live's mute, solo, level, pan and tempo, come back into Ostinato's project. Drum tracks send General MIDI drum notes
+and Live's mute, solo, level, pan, tempo and scale (Live 12: the project's key), come back into Ostinato's project. Drum tracks send General MIDI drum notes
 (36 kick, 38 snare, 42 closed hat ...), as Live's Drum Racks have them.
 Nothing is written into Live's set before the user confirms it (each time Live connects, and after another project is
 opened): ostinato_status then says what the set has and what would be replaced. Tell the user, and only once they
@@ -1118,6 +1198,7 @@ an instrument the guide doesn't have, choose from ostinato_instruments, and offe
         self.sounds = _Sounds(d)
         self.mixer = _Mixer(d)
         self.tempo = self.tempo_control = _Tempo(d)
+        self.keys = _Keys(d)
         self.transport = _Transport(d)
         self.changes = _Changes(d)
 

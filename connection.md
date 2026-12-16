@@ -86,9 +86,12 @@ Before connecting, open in Live the set you saved for the project, or start an e
    (`Song.set_data("ostinato", ...)`), kept with the set when you save it in Live. An older Remote Script (before
    1.5.0) cannot mark it; the confirmation works all the same.
 3. Live is **linked**: Ostinato's track n is written into the first clip slot of Live's n-th MIDI track (missing MIDI
-   tracks are added, if the setting `create_tracks` is on), the sounds chosen in Ostinato are loaded, mix and tempo
-   are set. From now on changes go both ways: Ostinato's to Live, and edits made in Live to those clips, mute, solo,
-   level, pan and tempo back into the project. Live's other clips are left alone.
+   tracks are added, if the setting `create_tracks` is on), the sounds chosen in Ostinato are loaded, mix, tempo
+   and the project's key are set (the key as Live 12's scale, Scale Mode on; "chromatic": Scale Mode off). From now
+   on changes go both ways: Ostinato's to Live, and edits made in Live to those clips, mute, solo, level, pan, tempo
+   and the scale back into the project. A scale Ostinato does not have (Hungarian Minor...), and Scale Mode turned
+   off in Live, leave the project's key as it is; a clip's own key stays Ostinato's (Live has one scale for the set).
+   Live 11 has no scales: the key stays Ostinato's. Live's other clips are left alone.
 
 ### 3.4 When Ostinato asks again
 

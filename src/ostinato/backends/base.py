@@ -13,6 +13,7 @@ part names, without `writer` the writing tools are not offered at all.
 | instruments   | InstrumentInfo   | a track's sound name                                       |
 | tempo         | TempoInfo        | tempo and time signature                                   |
 | tempo_control | TempoControl     | set the tempo                                              |
+| keys          | KeyControl       | a key of the device's own (Live 12's scale), read and set  |
 | changes       | ChangeFeed       | notices of edits made on the device                        |
 | mixer         | TrackMixer       | read / set a track's mute state, level and pan             |
 | sounds        | SoundSelector    | the sounds a track can take (presets, kits) and set one    |
@@ -69,6 +70,13 @@ class TempoControl(Protocol):
     def tempo_note(self) -> str | None: ...  # why the tempo may not be heard (e.g. an external clock), or None
 
 
+class KeyControl(Protocol):
+    def available(self) -> bool: ...  # whether the device has a key now (Live 12; not Live 11)
+    def device_key(self) -> tuple[int, str] | None: ...  # its key as Ostinato's (root, scale); None: not one of them
+    def device_key_text(self) -> str: ...  # the device's, in its own words
+    def set_device_key(self, root: int, scale: str) -> None: ...  # ("chromatic": none); ValueError: it cannot
+
+
 class ChangeFeed(Protocol):
     def subscribe(self, fn: Callable[[DeviceEvent], None]) -> None: ...
 
@@ -113,6 +121,7 @@ class Backend:
     instruments: InstrumentInfo | None = None
     tempo: TempoInfo | None = None
     tempo_control: TempoControl | None = None
+    keys: KeyControl | None = None
     changes: ChangeFeed | None = None
     mixer: TrackMixer | None = None
     sounds: SoundSelector | None = None
@@ -126,8 +135,8 @@ class Backend:
         raise NotImplementedError
 
     def capabilities(self) -> list[str]:
-        return [n for n in ("tracks", "writer", "reader", "instruments", "tempo", "tempo_control", "changes", "mixer", "sounds",
-                            "transport") if getattr(self, n) is not None]
+        return [n for n in ("tracks", "writer", "reader", "instruments", "tempo", "tempo_control", "keys", "changes",
+                            "mixer", "sounds", "transport") if getattr(self, n) is not None]
 
     def setups(self) -> list:
         """The backend's own JSON setups (ostinato.setup.Setup subclasses), for settings forms."""

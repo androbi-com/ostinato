@@ -221,6 +221,8 @@ class Session:
                 self._take_mix(ev.track)
             elif ev.kind == "sound" and self.backend.instruments is not None:
                 self._take_sound(ev.track)
+            elif ev.kind == "parameter" and not ev.track and "scale" in (ev.detail or {}):
+                self._take_key()
             elif ev.kind == "parameter" and not ev.track and "tempo" in (ev.detail or {}):
                 bpm = self.backend.tempo.tempo() if self.backend.tempo is not None else None
                 if bpm and abs(bpm - self.project.tempo) > 1e-6:
@@ -229,6 +231,42 @@ class Session:
                         self.project.save()
         except Exception:
             log.exception("the device's notice")
+
+    def _take_key(self) -> None:
+        """The device's key changed there (Live's scale): the project's key, when it is one of Ostinato's scales. Scale
+        Mode turned off in Live leaves the key be (only highlighting may be what was turned off)."""
+        from . import keys as KY
+
+        k = self.backend.keys
+        if k is None or not k.available():
+            return
+        dk = k.device_key()
+        if dk is None:
+            self.log("key", None, f"Live's scale {k.device_key_text()} is not one of Ostinato's: the project's key "
+                                  f"stays {KY.text(self.keys.shared)}", source="device")
+            return
+        if dk[1] == "chromatic" or dk == self.keys.shared:
+            return
+        with self._lock:
+            changed = self.keys.set_shared(dk)
+        if changed:
+            self.log("key", None, f"the project's key: {KY.text(dk)} (Live's scale)", source="device")
+
+    def _push_key(self) -> None:
+        """The project's key onto the device's own (Live's scale), where it differs: "chromatic" turns Scale Mode
+        off. A clip's own key is Ostinato's only (Live has one scale for the set)."""
+        from . import keys as KY
+
+        k = self.backend.keys
+        if k is None or not k.available():
+            return
+        want, dk = self.keys.shared, k.device_key()
+        if dk == want or (dk is not None and dk[1] == want[1] == "chromatic"):
+            return
+        try:
+            k.set_device_key(*want)
+        except (ValueError, RuntimeError) as e:
+            self.log("link", None, f"the key {KY.text(want)} not set in Live: {e}")
 
     def _take_edit(self, track: int) -> None:
         """The track's sequence was edited on the device (Ableton Live's clip): into the clip it plays, as a write (the
@@ -570,6 +608,7 @@ class Session:
             want = max(r[0], min(r[1], self.project.tempo))
             if b.tempo.tempo() != want:
                 c.set_tempo(want)
+        self._push_key()
 
     # ---- the mix: Ostinato's (a level in dB, a pan -100..100), and a device's own scales
     @staticmethod
@@ -821,6 +860,8 @@ class Session:
             k = KY.parse(cur[0] if root is None else root, cur[1] if scale is None else scale)
             changed = self.keys.set_shared(k)
             what = f"the project's key: {KY.text(k)}"
+        if changed and self.link == "on":
+            self._push_key()  # (Live: its scale too)
         if changed:
             self.log("key", None, what, source=source)
         return what, []

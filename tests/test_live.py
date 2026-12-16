@@ -1,6 +1,7 @@
 """Ableton Live as the device: the notes of a clip and back (render), and the backend with a session against
 Ostinato's real Remote Script, run in a stand-in for Live (fake_live)."""
 import json
+import time
 from fractions import Fraction as F
 
 import pytest
@@ -340,6 +341,34 @@ def test_mix_and_tempo_both_ways(linked):
     assert wait_for(lambda: s.project.track(1).muted, 10)
     live.do(lambda: setattr(live.song, "tempo", 97.0))
     assert wait_for(lambda: s.project.tempo == 97.0, 10)
+
+
+def test_key_and_scale_both_ways(linked):
+    live, b, s = linked
+    song = live.song
+    assert wait_for(lambda: (song.root_note, song.scale_name, song.scale_mode) == (0, "Major", True), 10)  # (linked)
+    s.set_key(None, "D", "dorian")
+    assert (song.root_note, song.scale_name, song.scale_mode) == (2, "Dorian", True)
+    s.set_key(None, scale="diminished (half-whole)")  # (Live's name for it found by its notes)
+    assert song.scale_name == "Half-whole Dim." and s.keys.shared == (2, "diminished (half-whole)")
+    s.set_key(None, scale="melodic minor (ascending)")  # (a scale this Live has not: said, Live's stays)
+    assert song.scale_name == "Half-whole Dim." and any("not set in Live" in e.text for e in s.log_entries)
+
+    def mixolydian():
+        song.root_note, song.scale_name = 7, "Mixolydian"
+    live.do(mixolydian)  # (changed in Live: the project's key)
+    assert wait_for(lambda: s.keys.shared == (7, "mixolydian"), 10)
+    live.do(lambda: setattr(song, "scale_name", "Hungarian Minor"))  # (not Ostinato's: the key stays, said so)
+    assert wait_for(lambda: any("Hungarian Minor is not one of Ostinato's" in e.text for e in s.log_entries), 10)
+    assert s.keys.shared == (7, "mixolydian")
+    live.do(lambda: setattr(song, "scale_mode", False))  # (Scale Mode off in Live: the key stays)
+    live.do(lambda: setattr(song, "scale_name", "Minor"))
+    time.sleep(0.5)
+    assert s.keys.shared == (7, "mixolydian")
+    s.set_key(None, scale="chromatic")  # (no scale: Scale Mode off in Live)
+    assert song.scale_mode is False and s.keys.shared == (7, "chromatic")
+    s.set_key(None, scale="minor pentatonic")
+    assert (song.root_note, song.scale_name, song.scale_mode) == (7, "Minor Pentatonic", True)
 
 
 def test_play_and_a_switch_at_the_bar(linked):

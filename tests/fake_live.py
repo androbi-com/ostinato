@@ -202,8 +202,23 @@ class Track(Obs):
         self.clip_slots = [Slot(live, self) for _ in range(4)]
 
 
+# Live 12's scales (some of them), by name: their notes above the root
+LIVE_SCALES = {"Major": [0, 2, 4, 5, 7, 9, 11], "Minor": [0, 2, 3, 5, 7, 8, 10], "Dorian": [0, 2, 3, 5, 7, 9, 10],
+               "Mixolydian": [0, 2, 4, 5, 7, 9, 10], "Minor Pentatonic": [0, 3, 5, 7, 10],
+               "Half-whole Dim.": [0, 1, 3, 4, 6, 7, 9, 10], "Hungarian Minor": [0, 2, 3, 6, 7, 8, 11]}
+
+
 class Song(Obs):
     WATCH = ("tempo", "is_playing")
+
+    def __setattr__(self, name, value):
+        if name == "scale_name" and value not in LIVE_SCALES:
+            raise RuntimeError(f"unknown scale {value!r}")  # (as Live refuses a name it does not have)
+        super().__setattr__(name, value)
+
+    @property
+    def scale_intervals(self):
+        return tuple(LIVE_SCALES[self.scale_name])
 
     def __init__(self, live):
         self.live = live
@@ -214,6 +229,7 @@ class Song(Obs):
         self.current_song_time = 0.0
         self.view = types.SimpleNamespace(selected_track=None)
         self.data: dict = {}  # (Song.set_data: kept with the set)
+        self.root_note, self.scale_name, self.scale_mode = 0, "Major", False
 
     def get_data(self, key, default):
         return self.data.get(key, default)

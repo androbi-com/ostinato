@@ -25,7 +25,7 @@ import Live
 from _Framework.ControlSurface import ControlSurface
 
 PROTOCOL = 1
-VERSION = "1.5.1"  # (Ostinato installs a newer copy when this changes)
+VERSION = "1.6.0"  # (Ostinato installs a newer copy when this changes)
 DEFAULT_PORT = 9888
 MARK_KEY = "ostinato"  # (Song.set_data: which of Ostinato's projects the set was written from, kept with the set)
 BIG = 100000.0  # beats: "the whole clip" for note queries
@@ -96,7 +96,7 @@ class Ostinato(ControlSurface):
         self._tracks_changed = False
         self._scheduled = []  # [{"at", "q", "writes", "fire", "job"}]
         self._later = []  # [_Later]: requests answered when Live is ready
-        self._last = {"playing": None, "tempo": None}
+        self._last = {"playing": None, "tempo": None, "scale": None}
         self._song.add_tracks_listener(self._on_tracks)
         self._song.add_is_playing_listener(self._noop)
         self._bind()
@@ -289,6 +289,11 @@ class Ostinato(ControlSurface):
         if s.tempo != self._last["tempo"]:
             self._last["tempo"] = s.tempo
             self._say({"event": "tempo", "tempo": s.tempo})
+        sc = self._scale()
+        if sc != self._last["scale"]:
+            self._last["scale"] = sc
+            if sc is not None:
+                self._say(dict(sc, event="scale"))
         if s.is_playing:
             self._say({"event": "pos", **self._position()})
 
@@ -407,6 +412,15 @@ class Ostinato(ControlSurface):
         return {"playing": s.is_playing, "beat": s.current_song_time, "tempo": s.tempo,
                 "signature": [s.signature_numerator, s.signature_denominator], "clips": pp}
 
+    def _scale(self):
+        """The set's scale (Live 12): its root (0 = C), name, notes (semitones above the root) and whether Scale Mode
+        is on; None: this Live has none."""
+        s = self._song
+        if not hasattr(s, "scale_name"):
+            return None
+        return {"root": int(s.root_note), "name": s.scale_name, "intervals": [int(x) for x in s.scale_intervals],
+                "mode": bool(s.scale_mode)}
+
     # ------------------------------------------------------------------ commands
     def _cmd_hello(self, m):
         app = Live.Application.get_application()
@@ -416,7 +430,7 @@ class Ostinato(ControlSurface):
     def _cmd_state(self, m):
         s = self._song
         return {"tempo": s.tempo, "signature": [s.signature_numerator, s.signature_denominator],
-                "playing": s.is_playing, "beat": s.current_song_time, "marker": self._marker(),
+                "playing": s.is_playing, "beat": s.current_song_time, "marker": self._marker(), "scale": self._scale(),
                 "tracks": [self._track_info(i + 1, t) for i, t in enumerate(self._midi_tracks())]}
 
     def _cmd_mark(self, m):
@@ -562,6 +576,36 @@ class Ostinato(ControlSurface):
     def _cmd_tempo(self, m):
         self._song.tempo = float(m["tempo"])
         return {"tempo": self._song.tempo}
+
+    def _cmd_scale(self, m):
+        """The set's scale: root, and the first of `names` whose notes are `intervals` (Live's names may differ from
+        one version to the next: each is checked by its notes); mode: Scale Mode on / off (None: as it is). No name
+        fits: the scale stays as it was, an error says so."""
+        s = self._song
+        if not hasattr(s, "scale_name"):
+            raise RuntimeError("this Live has no scales (Live 12 has)")
+        if m.get("names"):
+            want = [int(x) for x in m["intervals"]]
+            before = s.scale_name
+            for name in m["names"]:
+                try:
+                    s.scale_name = name
+                except Exception:
+                    continue
+                if [int(x) for x in s.scale_intervals] == want:
+                    break
+            else:
+                try:
+                    s.scale_name = before
+                except Exception:
+                    pass
+                raise RuntimeError("Live has no scale named %s with these notes" % " / ".join(m["names"]))
+        if m.get("root") is not None:
+            s.root_note = int(m["root"]) % 12
+        if m.get("mode") is not None:
+            s.scale_mode = bool(m["mode"])
+        self._last["scale"] = self._scale()  # (no event for Ostinato's own change)
+        return self._last["scale"]
 
     def _cmd_mix(self, m):
         t = self._track(m["track"])
