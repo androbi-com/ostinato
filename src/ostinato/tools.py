@@ -70,16 +70,11 @@ def register(mcp, session) -> list[str]:
         return f"Track {track} ({seq.kind})" + (f": {inst}" if inst else "") + "\n" + V.pattern_line(seq)
 
     def drum_names(track: int) -> dict[int, str] | None:
-        """The drum rows' names; with a drum map (an external sound): its keys' names, and what is on no key."""
-        if b.writer is None:
+        """The drum rows' names (a drum track): with its map's keys' pad names, and what its map cannot send."""
+        if b.writer is None or session.track_info(track).kind != "drums":
             return None
-        names = b.writer.limits(track).drum_voices
-        lanes = getattr(b, "drum_lanes", lambda t: None)(track)
-        if names is None or lanes is None:
-            return names
-        on = {x["pitch"]: x for x in lanes}
-        return {p: (f"{n} · {on[p]['label']}" if on[p]["label"] else n) if p in on else f"{n} (not played)"
-                for p, n in names.items()}
+        return {r["pitch"]: (f"{r['name']} · {r['label']}" if r["label"] else r["name"]) if r["key"] is not None
+                else f"{r['name']} (not played)" for r in session.drum_rows(track)}
 
     def show(track: int, view: str = "grid", steps: int | None = None, refresh: bool = False) -> str:
         seq = session.read(track, refresh)
@@ -1131,6 +1126,53 @@ def register(mcp, session) -> list[str]:
             except (KeyError, ValueError) as ex:
                 return f"Not run: {ex}"
             return "\n".join(lines) + "\n\n" + await _run(show, track, "list")
+
+    # ------------------------------------------------------------------ drum layouts and maps (drumkit.py)
+    if True:
+        @tool(FILE)
+        async def ostinato_drum_kit(track: int, layout: str | None = None, map: str | None = None) -> str:
+            """A drum track's layout and map. layout: which drum sounds it shows and in which order (its rows, the
+            first at the bottom; the sequencer's sound knob): "909 kit", "808 kit", "Latin", "General MIDI (all)", or
+            the user's own. map: which key (MIDI note) of the instrument each sound is sent as, whatever the device:
+            "General MIDI" (a General MIDI synth, Ableton Live's kits), "MPC classic (bank A)", "MPC chromatic C1
+            (bank A)", "Live Impulse (C3-C4)", "My map" (ostinato_drum_map edits it) or the user's own. "default":
+            the drums settings'. Without them: the track's and the ones there are."""
+            from . import drumkit as DK
+
+            if (e := ready(track)):
+                return e
+            try:
+                text = await _run(session.set_drums, track, layout, map) if layout is not None or map is not None \
+                    else f"track {track}: drum layout {session.drum_layout(track)}, map {session.drum_map(track)}"
+            except ValueError as ex:
+                return f"Not changed: {ex}"
+            rows = session.drum_rows(track)
+            return (text + "\nRows, bottom up: " + ", ".join(
+                f"{r['short']} {r['name']}" + (f" (key {r['key']})" if r["key"] not in (None, r["pitch"]) else "")
+                + ("" if r["key"] is not None else " (not sent)") for r in rows)
+                + f"\nLayouts: {', '.join(DK.layouts())}\nMaps: {', '.join(DK.map_names())}")
+
+        @tool(FILE)
+        async def ostinato_drum_map(preset: str | None = None, assign: dict[str, str] | None = None) -> str:
+            """My map: the drum map of the user's own instrument (a DAW's drum rack or sampler, an MPC): which drum
+            voice each key (MIDI note) plays, for the drum tracks whose map is "My map" (ostinato_drum_kit chooses it,
+            the drums settings for all). Without arguments: the map. preset: load one first: "General MIDI", "MPC
+            classic (bank A)", "MPC chromatic C1 (bank A)", "Live Impulse (C3-C4)" (its 8 slots start empty: ask the
+            user what each slot holds). assign: {key: voice}; key = a MIDI note (36), a note name (C2; 60 = C4, Ableton
+            calls it C3) or a key's name in the preset ("A01", "Slot 1"); voice = a drum voice ("KICK", "muted conga",
+            "hi-hat") or "" to leave the key empty. A voice is on one key at most. Saved in the settings and used at
+            once."""
+            from . import drumkit as DK
+
+            def run():
+                text = DK.edit_my_map(preset, assign)
+                if preset or assign:
+                    session.resend_drums()
+                return text
+            try:
+                return await _run(run)
+            except ValueError as e:
+                return f"Not changed: {e}"
 
     # ------------------------------------------------------------------ the backend's own
     for fn, meta in b.extra_tools():

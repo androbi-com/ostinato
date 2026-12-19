@@ -100,11 +100,11 @@ def test_state_tracks_staff(ui):
     assert {"writer", "mixer"} <= set(s["capabilities"]) and "controls" not in s
     assert all(t["muted"] is False for t in s["tracks"])
     assert [a["name"] for a in s["algorithms"]][:10] == ["chord_progression", "chord_melody", "bass_line",
-                                                    "initialize_fotf", "repeat_part", "melodic_swapper", "rhythmic_swapper",
+                                                    "drum_beat", "repeat_part", "melodic_swapper", "rhythmic_swapper",
                                                     "rhythm_align", "rhythm_reshaper", "transpose"]
     assert [a["name"] for a in s["algorithms"] if a["initializes"]] == ["chord_progression", "chord_melody",
-                                                                              "bass_line", "initialize_fotf"]
-    assert [a["name"] for a in s["algorithms"] if "drums" in a["kinds"]][0] == "initialize_fotf"
+                                                                              "bass_line", "drum_beat"]
+    assert [a["name"] for a in s["algorithms"] if "drums" in a["kinds"]][0] == "drum_beat"
     st, t = c.json("GET", "/api/ui/track/1")
     assert st == 200 and t["grid"]["steps"] == 16 and t["events"][0]["notes"][0]["name"] == "C4"
     st, d = c.json("GET", "/api/ui/track/4")
@@ -519,3 +519,41 @@ def test_the_link(ui):
     assert st == 404
     _, s = c.json("GET", "/api/ui/state")
     assert s["link"] == {"link": "on", "why": None, "consent": None}  # (the virtual device: nothing to confirm)
+
+def test_drum_presets(ui):
+    c, _, _ = ui
+    assert c.json("POST", "/api/ui/track/4/generate", {"algorithm": "drum_beat", "options": {"preset": "disco"}})[0] == 200
+    st, r = c.json("POST", "/api/ui/track/4/drum_preset", {"op": "save", "name": "my disco"})
+    assert st == 200 and "added" in r["text"] and r["preset"] == "my disco"
+    st, r = c.json("POST", "/api/ui/track/4/drum_preset", {"op": "save", "name": "my disco"})
+    assert st == 409 and r["exists"]
+    st, r = c.json("POST", "/api/ui/track/4/drum_preset", {"op": "save", "name": "my disco", "replace": True})
+    assert st == 200 and "replaced" in r["text"]
+    st, su = c.json("GET", "/api/ui/setups/generators:drum_beat")
+    assert su["values"]["presets"]["my disco"].startswith("kick x...x...x...x...")
+    st, r = c.json("POST", "/api/ui/track/4/drum_preset", {"op": "delete", "name": "my disco"})
+    assert st == 200 and r["preset"] == "four on the floor"
+    assert c.json("POST", "/api/ui/track/4/drum_preset", {"op": "delete", "name": "my disco"})[0] == 400
+
+
+def test_drum_layout_and_map(ui):
+    c, _, _ = ui
+    st, s = c.json("GET", "/api/ui/state")
+    assert s["drums"]["layouts"][0] == "909 kit" and "My map" in s["drums"]["maps"]
+    _, d = c.json("GET", "/api/ui/track/4")
+    assert d["drum_layout"] == "909 kit" and [r["short"] for r in d["layout"]][:3] == ["BD", "RS", "SD"]
+    assert [v["pitch"] for v in d["voices"]][:12] == [r["pitch"] for r in d["layout"]][:12]  # (all its rows shown)
+    c.json("POST", "/api/ui/track/4/drums", {"layout": "808 kit"})
+    _, d = c.json("GET", "/api/ui/track/4")
+    assert len([v for v in d["voices"] if v.get("in_layout")]) == 16  # (used or not)
+    c.json("POST", "/api/ui/track/4/drums", {"layout": "General MIDI (all)"})
+    _, d = c.json("GET", "/api/ui/track/4")
+    assert len(d["voices"]) >= 47  # (all of General MIDI's, used or not)
+    st, r = c.json("POST", "/api/ui/track/4/drums", {"layout": "Latin", "map": "MPC classic (bank A)"})
+    assert st == 200 and "layout Latin" in r["text"] and "map MPC classic" in r["text"]
+    _, d = c.json("GET", "/api/ui/track/4")
+    assert d["drum_map"] == "MPC classic (bank A)" and d["layout"][3]["short"] == "LB"
+    assert d["layout"][0]["label"] == "A02"  # (the kick: the MPC's pad)
+    assert c.json("POST", "/api/ui/track/1/drums", {"layout": "Latin"})[0] == 400
+    st, su = c.json("GET", "/api/ui/setups/%3Adrums")
+    assert st == 200 and "909 kit" in su["schema"]["_ui"]["choices"]["layout"]

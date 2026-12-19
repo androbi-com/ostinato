@@ -1,0 +1,82 @@
+{
+  "_doc": "Drum tracks: how they are shown (a drum layout: which sounds, in which order) and played (a drum map: which key, MIDI note, of the instrument each sound is sent as). Each drum track may choose its own (in its clip's bar); these are the ones a track has otherwise. Keys starting with _ are comments.",
+  "layout": "909 kit",
+  "_layout": "The drum layout: its sounds are a drum track's rows (the first at the bottom) and the sequencer's sound knob. drumlayouts.json in the setup folder adds your own.",
+  "map": "General MIDI",
+  "_map": "The drum map: General MIDI sends each sound on its General MIDI note (a General MIDI synth, Ableton Live's kits); a preset of a pad controller or sampler; or \"My map\": the keys below. A sound on no key of the map is sent on its General MIDI note if no other sound is there, else not at all.",
+  "drum_preset": "General MIDI",
+  "_drum_preset": "The preset My map was loaded from (its pad or slot names and layout); it may have been changed since.",
+  "drum_keys": {
+    "_open": true,
+    "_empty_ok": true,
+    "35": "KICK 2",
+    "36": "KICK",
+    "37": "RIM",
+    "38": "SNARE",
+    "39": "CLAP",
+    "40": "SNARE 2",
+    "41": "LOW FLOOR TOM",
+    "42": "HAT",
+    "43": "LOW TOM",
+    "44": "PEDAL",
+    "45": "LOW MID TOM",
+    "46": "OPEN HAT",
+    "47": "MID TOM",
+    "48": "HI TOM",
+    "49": "CRASH",
+    "50": "HIGH TOM",
+    "51": "RIDE",
+    "52": "CHINA",
+    "53": "RIDE BELL",
+    "54": "TAMBOURINE",
+    "55": "SPLASH",
+    "56": "COWBELL",
+    "57": "CRASH 2",
+    "58": "VIBRASLAP",
+    "59": "RIDE 2",
+    "60": "HI BONGO",
+    "61": "LOW BONGO",
+    "62": "MUTE CONGA",
+    "63": "CONGA",
+    "64": "LOW CONGA",
+    "65": "HI TIMBALE",
+    "66": "LOW TIMBALE",
+    "67": "HI AGOGO",
+    "68": "LOW AGOGO",
+    "69": "CABASA",
+    "70": "SHAKER",
+    "71": "SHORT WHISTLE",
+    "72": "LONG WHISTLE",
+    "73": "SHORT GUIRO",
+    "74": "LONG GUIRO",
+    "75": "CLAVES",
+    "76": "HI WOOD BLOCK",
+    "77": "LOW WOOD BLOCK",
+    "78": "MUTE CUICA",
+    "79": "OPEN CUICA",
+    "80": "MUTE TRIANGLE",
+    "81": "OPEN TRIANGLE"
+  },
+  "_drum_keys": "My map: the drum voice each key (MIDI note) of the instrument plays, e.g. a drum rack's or an MPC's pads. Choose a preset, or a voice per key. Notes are named with 60 = C4 (Ableton Live and the MPC call 36 C1).",
+  "_ui": {
+    "choices": {
+      "layout": [
+        "909 kit"
+      ],
+      "map": [
+        "General MIDI"
+      ]
+    },
+    "widgets": {
+      "drum_keys": "drum-keys"
+    },
+    "hidden": [
+      "drum_preset"
+    ],
+    "labels": {
+      "map": {
+        "My map": "My map (below)"
+      }
+    }
+  }
+}

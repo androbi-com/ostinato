@@ -327,7 +327,7 @@ def test_session_level_and_pan_specs(device):
     assert sum(e.kind == "mix" for e in s.events_since(0)) == 10
 
 
-# ---------------------------------------------------------------- initialize_fotf
+# ---------------------------------------------------------------- drum_beat (four on the floor: its first preset)
 
 @pytest.mark.parametrize("sig, steps, step, want", [
     ("4/4", 16, "1/4", [0, 4, 8, 12]), ("4/4", 64, "1/4", list(range(0, 64, 4))), ("3/4", 12, "1/4", [0, 4, 8]),
@@ -341,7 +341,7 @@ def test_fotf_kicks_on_the_beats(cfgdir, sig, steps, step, want):
     q = Fraction(step)
     old = [Event(Fraction(0), q, [Note(38), Note(42)])]
     seq = Sequence("drums", q * steps, old, Grid(q, steps, "x"), MT.parse(sig))
-    res = G.get("initialize_fotf")({}).apply(GenContext(4, seq, None))
+    res = G.get("drum_beat")({}).apply(GenContext(4, seq, None))
     assert [e.start / q for e in res.seq.events] == want
     assert all(e.pitches == [36] and e.length == q for e in res.seq.events)
     assert res.seq.length == q * steps and res.seq.grid.steps == steps and sig in res.summary[0]
@@ -351,10 +351,10 @@ def test_fotf_on_the_drum_track_only(device):
     b = device
     s = Session(b)
     before = s.read(4)
-    r = s.engine.run_once(4, "initialize_fotf")
+    r = s.engine.run_once(4, "drum_beat")
     assert r["written"] and [e.start for e in s.read(4, refresh=True).events] == [0, 1, 2, 3]
-    assert not s.engine.run_once(4, "initialize_fotf")["written"]  # (it is there already)
+    assert not s.engine.run_once(4, "drum_beat")["written"]  # (it is there already)
     s.undo(4)
     assert s.read(4) == before
     with pytest.raises(ValueError, match="works on drums tracks"):
-        s.engine.run_once(1, "initialize_fotf")
+        s.engine.run_once(1, "drum_beat")

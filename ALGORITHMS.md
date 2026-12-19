@@ -12,7 +12,7 @@ documentation fields, not parameters.
 They work on every device, the virtual one included. Run an algorithm with **Apply** on the page (in the track's algorithm area) or with
 `ostinato_generate` (a MIDI controller's Apply button too). The list
 starts with the three that replace the pattern (`chord_progression`, `chord_melody`,
-`initialize_fotf`). Each run writes
+`drum_beat`). Each run writes
 its result back to the track and remains undoable. The optional `seed` parameter makes a
 randomized result repeatable; `null` makes the run vary.
 
@@ -210,13 +210,28 @@ Funk and a followed rhythm put the pattern onto 1/16 when its step is coarser (w
 | `scale_source` | `"auto"` | The key: `"auto"`, `"own"`, or a track number. |
 | `seed` | `null` | `null` for a new line every run; otherwise a number. |
 
-## `initialize_fotf`
+## `drum_beat`
 
-**Track kinds:** drum tracks.
+**Track kinds:** drum tracks. **Asks before a run:** `preset`. (Its name before: `initialize_fotf`, still accepted.)
 
-Replaces the pattern with a simple four on the floor: the bass drum on every beat of the track's time signature
-(quarters; dotted quarters in 6/8, 9/8 and 12/8; a 3/8 bar is one beat), nothing else. The pattern's length and grid
-stay. Every bar starts with a kick. It has no parameters.
+Replaces the pattern with a preset beat, repeated until the pattern is full; the pattern's length and grid stay.
+Presets: four on the floor (the bass drum on every beat of the track's time signature: quarters; dotted quarters in
+6/8, 9/8 and 12/8; a 3/8 bar is one beat), straight 8ths, rock, straight 16ths, half-time, disco, funk, boom bap,
+shuffle, reggae one drop, dembow, bossa nova, samba, salsa (2-3 son clave over two bars).
+
+On the page, **Save as preset…** keeps the clip's beat as a preset (a name already taken: that preset is replaced,
+once confirmed) and **Delete preset** deletes the one chosen. All of them are in Settings → Algorithms → drum beat.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `preset` | `"four on the floor"` | The name of one in `presets`. |
+| `presets` | the ones above | Name -> beat. |
+
+A beat is a line of text, a lane per sound, `|` between lanes: `kick x...x...x...x... | snare ....x.......x...`. A
+character per step: `x` a hit, `X` an accent, `o` a ghost note, `.` nothing. Steps are sixteenths unless the beat
+starts with another length (`1/8T: kick x.....x.....`). A sound is a name (kick, snare, hat, open hat, rim, clap,
+ride, cowbell, conga, low conga, claves...) or a GM note; `beats` instead of steps hits every beat of the time
+signature. Hits between the pattern's steps (sixteenths on an eighth-note grid) are left out, and the run says so.
 
 ## `melodic_swapper`
 

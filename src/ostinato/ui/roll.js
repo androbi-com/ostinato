@@ -7,8 +7,11 @@ const BLACK = [1, 3, 6, 8, 10];
 const LEVEL_OPACITY = { ghost: 0.38, soft: 0.65, normal: 0.88, hard: 1 };
 
 // a track's reply (d) -> an <svg> that fits the width
-export function drawRoll(d, width) {
+// band: {from, to} (steps), row (a drum sound): marked behind the notes (the sequencer's 8 steps); a drum track in the
+// sequencer shows all the rows of its layout (d.layout), and a row's label can be clicked (data-pitch: its sound)
+export function drawRoll(d, width, band = null) {
   const drums = d.kind === "drums";
+  if (drums && band && d.layout) d = { ...d, voices: d.layout };
   // the grid: how long a step is, how many there are, how many make a beat
   const stepBeats = d.grid ? d.grid.step : 0.25;
   const steps = d.grid ? d.grid.steps : Math.max(1, Math.round(d.length / stepBeats));
@@ -22,7 +25,7 @@ export function drawRoll(d, width) {
   const labelW = drums ? Math.max(96, ...d.voices.map(v => rowText(v).length * 6.6 + 10)) : 48;
   // the steps fill the card; a long pattern wraps into lines of whole bars (each a band with its labels)
   const avail = Math.max(200, (width || 1000) - labelW - 4);
-  const MIN_CELL = 14;
+  const MIN_CELL = band ? 48 : 14;  // (the sequencer: wide enough for its knobs and buttons over the steps)
   let perLine = steps;
   if (avail / steps < MIN_CELL) {
     const most = Math.max(1, Math.floor(avail / (perBar * MIN_CELL)));  // (bars a line can hold)
@@ -37,7 +40,8 @@ export function drawRoll(d, width) {
   const silent = new Set(d.voices.filter(v => v.played === false).map(v => v.pitch));
   // the rows, top to bottom: drum sounds, or every pitch around the notes (an octave at least)
   let rows;
-  if (drums) rows = d.voices.map(v => v.pitch);  // (in the order the server chose: the drum map's, or by note)
+  // (the server's order, lowest note or key first, drawn upwards: the kick the bottom line, as a Drum Rack has it)
+  if (drums) rows = d.voices.map(v => v.pitch).reverse();
   else {
     const ps = d.voices.map(v => v.pitch);
     let lo = Math.min(...ps) - 2, hi = Math.max(...ps) + 2;
@@ -51,7 +55,9 @@ export function drawRoll(d, width) {
   const W = labelW + perLine * cellW + 2, H = lines * bandH + (lines - 1) * GAP;
   // (data-loop: the pattern's length in beats, data-track: its track (0: never lit), for the notes sounding while it plays:
   // playhead.js)
+  // (data-label-w, data-cell-w, data-per-line: where the steps are, for the sequencer's columns over them: steps.js)
   const svg = s("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img", "data-loop": d.length, "data-track": d.unlit ? 0 : d.track,
+    "data-label-w": labelW, "data-cell-w": cellW, "data-per-line": perLine,
     "aria-label": `Track ${d.track}: ${d.events.length} notes` + (lines > 1 ? `, in ${lines} lines` : "") });
   const rowOf = Object.fromEntries(rows.map((p, i) => [p, i]));
   // the theme's colours (SVG attributes cannot use CSS variables)
@@ -65,9 +71,16 @@ export function drawRoll(d, width) {
       if (!drums && BLACK.includes(((p % 12) + 12) % 12))
         svg.append(s("rect", { x: labelW, y, width: n * cellW, height: rowH, fill: col("--black-key") }));
       const label = drums ? (named[p] || String(p)) : (named[p] || (p % 12 === 0 ? NAMES[p % 12] + (Math.floor(p / 12) - 1) : ""));
-      if (label) svg.append(s("text", { x: labelW - 6, y: y + rowH * 0.72, "text-anchor": "end",
-        "font-size": drums ? 11 : 10, fill: named[p] && !silent.has(p) ? col("--ink") : col("--muted") },
-        document.createTextNode(label)));
+      if (label) {
+        const pick = drums && band;  // (the sequencer: a click on a row's label makes it the sound shown)
+        const t = s("text", { x: labelW - 6, y: y + rowH * 0.72, "text-anchor": "end",
+          "font-size": drums ? 11 : 10, fill: band && band.row === p ? col("--accent")
+            : named[p] && !silent.has(p) ? col("--ink") : col("--muted"),
+          ...(pick ? { "data-pitch": p, class: "roll-row", role: "button" } : {}) },
+          document.createTextNode(label));
+        if (pick) t.append(s("title", {}, document.createTextNode(`${label}: the sequencer's sound`)));
+        svg.append(t);
+      }
       svg.append(s("line", { x1: labelW, x2: labelW + n * cellW, y1: y + rowH, y2: y + rowH, stroke: col("--grid") }));
     });
     // steps, beats, bars
@@ -79,6 +92,16 @@ export function drawRoll(d, width) {
       if (beat && j < n) svg.append(s("text", { x: x + 3, y: top + 12, "font-size": 10, fill: col("--muted") },
         document.createTextNode(String(i + 1))));
     }
+  }
+  // the sequencer's steps: a band behind the notes, in each line it crosses
+  if (band) for (let L = 0; L < lines; L++) {
+    const first = L * perLine, a = Math.max(band.from, first), b = Math.min(band.to, first + perLine, steps);
+    if (a >= b) continue;
+    svg.append(s("rect", { x: labelW + (a - first) * cellW, y: L * (bandH + GAP) + 14, width: (b - a) * cellW,
+      height: bandH - 14, rx: 4, fill: col("--accent"), "fill-opacity": 0.1, stroke: col("--accent"), "stroke-opacity": 0.55 }));
+    if (band.row != null && rowOf[band.row] != null)  // (a drum track: the row of the sound the sequencer shows)
+      svg.append(s("rect", { x: labelW + (a - first) * cellW, y: L * (bandH + GAP) + 18 + rowOf[band.row] * rowH,
+        width: (b - a) * cellW, height: rowH, fill: col("--accent"), "fill-opacity": 0.22 }));
   }
   // notes (a note across a line's end goes on in the next line)
   const fillCol = drums ? col("--drum") : col("--note");

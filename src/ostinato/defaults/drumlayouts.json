@@ -1,0 +1,57 @@
+{
+  "_doc": "Drum layouts: which drum sounds a drum track shows (its rows in the page, the sequencer's sound knob) and in which order, the first row at the bottom. A layout: name; rows, each a voice (a General MIDI drum voice such as KICK, SNARE, HAT, OPEN HAT, LOW TOM, CRASH, CONGA) and a short name for a controller's screen (up to 6 letters, optional). A drumlayouts.json of your own in the setup folder adds layouts, or replaces those of the same name. \"General MIDI (all)\" is always there: every drum voice.",
+  "layouts": [
+    {"name": "909 kit", "rows": [
+      {"voice": "KICK", "short": "BD"},
+      {"voice": "RIM", "short": "RS"},
+      {"voice": "SNARE", "short": "SD"},
+      {"voice": "CLAP", "short": "CP"},
+      {"voice": "LOW TOM", "short": "LT"},
+      {"voice": "MID TOM", "short": "MT"},
+      {"voice": "HIGH TOM", "short": "HT"},
+      {"voice": "HAT", "short": "CH"},
+      {"voice": "OPEN HAT", "short": "OH"},
+      {"voice": "CRASH", "short": "CY"},
+      {"voice": "RIDE", "short": "RD"},
+      {"voice": "SPLASH", "short": "SP"}
+    ]},
+    {"name": "808 kit", "rows": [
+      {"voice": "KICK", "short": "BD"},
+      {"voice": "RIM", "short": "RS"},
+      {"voice": "SNARE", "short": "SD"},
+      {"voice": "CLAP", "short": "CP"},
+      {"voice": "LOW TOM", "short": "LT"},
+      {"voice": "MID TOM", "short": "MT"},
+      {"voice": "HIGH TOM", "short": "HT"},
+      {"voice": "LOW CONGA", "short": "LC"},
+      {"voice": "CONGA", "short": "MC"},
+      {"voice": "MUTE CONGA", "short": "HC"},
+      {"voice": "CLAVES", "short": "CL"},
+      {"voice": "COWBELL", "short": "CB"},
+      {"voice": "SHAKER", "short": "MA"},
+      {"voice": "HAT", "short": "CH"},
+      {"voice": "OPEN HAT", "short": "OH"},
+      {"voice": "CRASH", "short": "CY"}
+    ]},
+    {"name": "Latin", "rows": [
+      {"voice": "KICK", "short": "BD"},
+      {"voice": "RIM", "short": "RS"},
+      {"voice": "SNARE", "short": "SD"},
+      {"voice": "LOW BONGO", "short": "LB"},
+      {"voice": "HI BONGO", "short": "HB"},
+      {"voice": "LOW CONGA", "short": "LC"},
+      {"voice": "CONGA", "short": "OC"},
+      {"voice": "MUTE CONGA", "short": "MC"},
+      {"voice": "LOW TIMBALE", "short": "LTI"},
+      {"voice": "HI TIMBALE", "short": "HTI"},
+      {"voice": "COWBELL", "short": "CB"},
+      {"voice": "CLAVES", "short": "CL"},
+      {"voice": "LONG GUIRO", "short": "GU"},
+      {"voice": "SHAKER", "short": "SH"},
+      {"voice": "CABASA", "short": "CA"},
+      {"voice": "HAT", "short": "CH"},
+      {"voice": "OPEN HAT", "short": "OH"},
+      {"voice": "CRASH", "short": "CY"}
+    ]}
+  ]
+}

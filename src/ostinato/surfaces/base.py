@@ -62,6 +62,7 @@ class View:
     scenes: list[str] = field(default_factory=list)  # the project's first 8 (what "scene N" starts)
     scene: str | None = None  # the one started last
     cued: str | None = None  # the one that starts at the switch
+    steps: dict | None = None  # the step mode (Hub.steps_state; None: off)
 
 
 class Controller(Setup):

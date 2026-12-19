@@ -64,7 +64,8 @@ device back.
 ### 🎲 Apply an algorithm
 - **Start** from a known chord progression (ii-V7-I, I-V-vi-IV, a 12-bar blues... as triads, sevenths or shells,
   with smooth voice leading), a melody or a bass line (roots, root-fifth, walking, funk) over the chords of another
-  track, or a four on the floor on the drums.
+  track, or a beat on the drums (four on the floor, straight 8ths, disco, funk, bossa nova, samba, salsa... and
+  your own: a clip's beat saved as a preset).
 - **Repeat** a part of a melody you like elsewhere in the track, adapted to the chords there.
 - **Vary** what is there: transpose it, swap notes within the scale, vary its rhythm (shift, syncopate, split, merge notes; the pitches stay), give it a new funky rhythm, align its rhythm with another track, mutate a phrase, add spice (gate lengths, ratchets, rests).
 
@@ -89,6 +90,18 @@ it into its DAW mode):
   knob, one out of use dimmed); the buttons **Apply**, **Undo**, **Clear** (with Shift), and start
   **sequences** 1-5 (with Shift 6-8). With Shift: save the options as the default, the previous / next track.
   The screen shows each option's name and value as you turn it.
+- **Sequencer** (in Control mode, Shift + button 2): the active track's clip as an **analog sequencer**, eight steps
+  at a time (**Page ▲ ▼**: the eight before, after). Each button is a step: a press turns a note into a pause and a
+  pause into a note (the key's root, level 100); Shift + the button makes the step a continuation of the one before
+  (the note held a step longer). The upper encoders set the notes' pitches in the key's scale, an octave either side
+  of the root; the lower ones their levels. Lit: a note in its level's colour, a continuation dim, the step playing
+  white. The page has the same 16 knobs and 8 buttons (**Sequencer** in a clip's view), its eight steps marked in the
+  piano roll. It needs a clip with one note at a time (no chords, no overlaps); the mode button leaves it.
+  On a **drum track** it is a drum machine's steps, a sound at a time: the first upper encoder chooses the sound (in a
+  TR-909's order: kick, snare, low, mid and high tom, clap, closed and open hi-hat, crash, ride; then any other sound
+  the clip has), the second upper encoder turns all of that sound's hits in the clip louder or quieter together (the loudest stops
+  at 127, the quietest at 1, so accents and ghost notes keep their difference); the buttons and the lower encoders
+  are that sound's hits and their levels, as above.
 
 Any other controller, such as an **Akai MPC One** in its controller mode, works by **Learn**: in Settings →
 Controllers, press Learn next to what a control should do, then touch the control. The page and the controller stay
@@ -218,18 +231,24 @@ Restart Claude Desktop, and Ostinato's tools are there. Claude Code works the sa
 ### Sound
 - **Windows**: the built-in *Microsoft GS Wavetable Synth*, found by itself.
 - **macOS, Linux**: start a General MIDI synth with a MIDI port, such as FluidSynth or TiMidity.
+- **Drum tracks: layouts and maps.** Each drum track has a **layout**: which drum sounds it shows, in which order
+  (the kick the bottom row): *909 kit*, *808 kit*, *Latin*, or *General MIDI (all)*. Its rows are the sequencer's
+  sounds, in the same order, so the sound knob goes one row up or down per click. And it has a **map**: which key
+  (MIDI note) of the instrument each sound is sent as, on any device, Ableton Live included: *General MIDI* (a General
+  MIDI synth, Live's own kits), the MPC's, Live's Impulse, or **My map**. Choose both in the clip's bar (Layout, Map);
+  the defaults, and My map, are under **Settings → Drums**. My map is a piano, upright as in a piano roll: beside each
+  key, the drum voice it plays. Load a **preset** and change single keys. Impulse's slots start empty, since each kit
+  holds other sounds: tell Claude what they are (*"Slot 1 is a muted conga, slot 2 a conga"*), or choose them on the
+  page. Click a key or a pad to hear it. A sound on no key is sent on its own General MIDI note when no other sound is
+  there, else not at all. Your own layouts and map presets are JSON files in `%APPDATA%\ostinato\`:
+  `drumlayouts.json` and `drummaps.json` (the same layout as the shipped ones in `defaults/`).
 - **Any other MIDI output**, such as a synth, a DAW or a loopback port: choose it under **Settings → Virtual device** (there while it is in use). The
   melodic tracks play on MIDI channels 1, 2, 3 ... (skipping 10), the drum tracks on channel 10; for more than 15
   melodic tracks, add **more outputs** (the next tracks play there).
 - **External sound** (a DAW's instruments, an MPC, a hardware synth): set **sound** to *external* and choose the
   **output**. Then only notes are sent, with no General MIDI program changes. The drum tracks play on the **drum
-  channel** you set, the melodic tracks on the others in order. The **drum keys** are a piano, upright as in a piano roll: beside each key, the drum voice it plays (black keys
-  on the left, white keys on the right). Load a **preset** and change single keys; a voice on no key is not played.
-  Presets: General MIDI; MPC classic and MPC chromatic C1 (bank A, shown as the MPC's 4 x 4 pads); Live Impulse (its
-  8 slots, C3-C4 in Live's names, shown in a row). Impulse's slots start empty, since each kit holds other sounds: tell
-  Claude what they are (*"Slot 1 is a muted conga, slot 2 a conga"*), or choose them on the page. Click a key or a pad
-  to hear it. The presets are a JSON file: to add your own, put a `drummaps.json` in `%APPDATA%\ostinato\virtual_gm\`
-  (the same layout as the shipped `defaults/drummaps.json`). Level and pan are
+  channel** you set, the melodic tracks on the others in order. Which key each drum sound is sent as is the drum
+  track's **drum map** (see *Drum tracks: layouts and maps* below). Level and pan are
   left to the instrument's mixer; turn on **mix cc** to send them as CC 7 and 10. The sounds are chosen on the instrument.
 - **External clock**: set **clock** to *external* and choose the **clock input**. Ostinato then follows that input's
   MIDI clock, start, stop and song position, and the playback is started and stopped there. **latency ms** sends the

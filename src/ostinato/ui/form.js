@@ -1,6 +1,6 @@
 // Forms built from a setup's defaults (also its schema) and their _ui hints: the Settings tab's cards and an
 // algorithm's options before a run. A form edits a draft (a copy of the values); saving it is the caller's.
-import { h } from "./dom.js";
+import { h, s } from "./dom.js";
 import { state } from "./store.js";
 
 // a deep copy; some_name -> some name
@@ -47,6 +47,12 @@ let peeked = null;
 export function peekChoice(container, path, ms = 3000) {
   closePeek();
   const field = [...container.querySelectorAll(".field")].find(f => f.dataset.path === path);
+  const knob = field && field.querySelector(".choice-knob");
+  if (knob) {  // (an endless knob shows its neighbours anyway: it lights up for a moment instead)
+    knob.classList.add("peeked");
+    peeked = { list: { remove: () => knob.classList.remove("peeked") }, timer: setTimeout(closePeek, ms) };
+    return;
+  }
   const sel = field && field.querySelector("select");
   if (!sel) return;
   const list = h("div", { class: "peek", role: "listbox", "aria-label": `${humanize(path)}, changed on a controller` },
@@ -247,6 +253,99 @@ export function dragBox(get0, set0, range, isInt, empty = null) {
   return box;
 }
 
+// One of several choices as an endless knob: a tick for each choice round the whole knob, the pointer at the one
+// chosen, and after the last comes the first again. Under it the names in a row that slides along (the choice in the
+// middle, its neighbours either side, round and round); a click on a name chooses it. Drag up (the next) or down, scroll,
+// or step with the arrow keys. Changes send "input" (as a drag moves) and "change" (when done).
+// texts: how each choice is shown
+export function choiceKnob(choices, texts, get, set) {
+  const n = choices.length;
+  const idx = () => Math.max(0, choices.findIndex(c => String(c) === String(get())));
+  const at = a => polar(20, 20, 18, a);
+  const ticks = choices.map((_, i) => { const [x, y] = at(360 * i / n); return s("circle", { class: "ck-tick", cx: x, cy: y, r: 1.4 }); });
+  const rot = s("g", { class: "ck-rot" }, s("circle", { class: "ck-cap", cx: 20, cy: 20, r: 13 }),
+    s("line", { class: "ck-ptr", x1: 20, y1: 9.5, x2: 20, y2: 15 }));
+  const svg = s("svg", { viewBox: "0 0 40 40", width: 40, height: 40, "aria-hidden": "true" }, ...ticks, rot);
+  // the row: enough copies of the names that it never runs out either side; it slides to the next copy, then is put
+  // back in the middle copy unseen
+  const copies = 2 * Math.ceil(6 / n) + 1, mid = Math.floor(copies / 2);
+  const names = Array.from({ length: copies * n }, (_, j) => h("span", { text: texts[j % n] }));
+  const strip = h("div", { class: "ck-strip" }, ...names);
+  const rail = h("div", { class: "ck-rail" }, strip);
+  const knob = h("div", { class: "ck-knob", tabindex: "0", role: "slider", "aria-valuemin": 1, "aria-valuemax": n }, svg);
+  const box = h("div", { class: "choice-knob" }, knob, rail);
+  let i = idx(), turned = 360 * i / n, pos = mid * n + i;
+  const place = animate => {
+    strip.classList.toggle("still", !animate);
+    const sp = names[pos];
+    strip.style.transform = `translateX(${rail.clientWidth / 2 - sp.offsetLeft - sp.offsetWidth / 2}px)`;
+  };
+  strip.addEventListener("transitionend", e => {
+    if (e.target !== strip || pos >= mid * n && pos < (mid + 1) * n) return;
+    pos = mid * n + i;
+    place(false);
+  });
+  const draw = animate => {
+    rot.style.transform = `rotate(${turned}deg)`;
+    ticks.forEach((t, k) => t.classList.toggle("on", k === i));
+    names.forEach((sp, j) => sp.classList.toggle("on", j % n === i));
+    knob.setAttribute("aria-valuenow", i + 1);
+    knob.setAttribute("aria-valuetext", texts[i]);
+    if (rail.isConnected) place(animate);
+    else requestAnimationFrame(() => place(false));  // (not laid out yet: once it is)
+  };
+  // by d steps (round and round): the knob turns that way, the row slides as far
+  const step = (d, ev) => {
+    if (!d) return;
+    i = ((i + d) % n + n) % n;
+    turned += 360 * d / n;
+    pos += d;
+    set(choices[i]);
+    draw(true);
+    box.dispatchEvent(new Event(ev, { bubbles: true }));
+  };
+  names.forEach((sp, j) => sp.addEventListener("click", () => step(j - pos, "change")));
+  // drag: a step every 14 px, from where it started
+  let y0 = null, done = 0;
+  knob.addEventListener("pointerdown", e => {
+    if (e.button !== 0) return;
+    y0 = e.clientY; done = 0;
+    try { knob.setPointerCapture(e.pointerId); } catch { /* (not a real pointer) */ }
+    knob.classList.add("turning");
+    knob.focus();
+    e.preventDefault();
+  });
+  knob.addEventListener("pointermove", e => {
+    if (y0 === null) return;
+    const want = Math.trunc((y0 - e.clientY) / 14);
+    step(want - done, "input");
+    done = want;
+  });
+  const end = () => {
+    if (y0 === null) return;
+    y0 = null;
+    knob.classList.remove("turning");
+    if (done) box.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  knob.addEventListener("pointerup", end);
+  knob.addEventListener("pointercancel", end);
+  // scroll: a step a notch (a touchpad's small ones added up)
+  let wheel = 0;
+  box.addEventListener("wheel", e => {
+    e.preventDefault();
+    wheel += e.deltaY;
+    if (Math.abs(wheel) >= 40 || e.deltaMode) { step(wheel < 0 ? 1 : -1, "change"); wheel = 0; }
+  }, { passive: false });
+  knob.addEventListener("keydown", e => {
+    const d = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.key];
+    if (d) { e.preventDefault(); step(d, "change"); }
+  });
+  draw(false);
+  return box;
+}
+// a point at an angle (degrees, 0 up, clockwise) and a distance from a centre
+const polar = (cx, cy, r, a) => [cx + r * Math.sin(a * Math.PI / 180), cy - r * Math.cos(a * Math.PI / 180)];
+
 // the control for a value, by the kind of its default (dv); root: the whole draft (for choices from its tables)
 export function control(dv, getter, setter, path, ui, root) {
   const choices = choicesFor(ui, path, root);
@@ -287,6 +386,9 @@ export function control(dv, getter, setter, path, ui, root) {
     // (a value that is not one of them, e.g. from a file: shown too)
     const cur = getter();
     const list = cur == null || choices.some(x => String(x) === String(cur)) ? choices : [cur, ...choices];
+    const text = c => shown[c] ?? (typeof c === "number" && Number.isInteger(c) ? `track ${c}` : String(c));
+    // (an algorithm's options: an endless knob)
+    if (ui.drag && list.length > 1) return [choiceKnob(list, list.map(text), getter, setter)];
     const sel = h("select", {}, ...list.map(c => h("option", { value: String(c), selected: String(cur) === String(c),
       text: shown[c] ?? (typeof c === "number" && Number.isInteger(c) ? `track ${c}` : String(c)) })));
     sel.onchange = () => { const c = list.find(x => String(x) === sel.value); setter(c); };
@@ -352,7 +454,7 @@ export function fields(schema, draft, prefix, ui, opts = {}) {
     } else {
       ctl = h("div", { class: "ctl" }, ...control(dv, () => draft[k], v => (draft[k] = v), path, ui, root));
     }
-    const first = ctl.querySelector("select, input, [role=spinbutton]");  // (named for screen readers)
+    const first = ctl.querySelector("select, input, [role=spinbutton], [role=slider]");  // (named for screen readers)
     if (first && !first.getAttribute("aria-label")) first.setAttribute("aria-label", humanize(k));
     // (without the help below it: what the value does shows over the whole field, its control included)
     out.push(h("div", { class: "field", "data-path": path, title: opts.help === false ? schema["_" + k] : null },

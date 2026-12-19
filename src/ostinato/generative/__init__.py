@@ -12,7 +12,11 @@ for _m in pkgutil.iter_modules(__path__):
         importlib.import_module(f"{__name__}.{_m.name}")
 
 
+ALIASES = {"initialize_fotf": "drum_beat"}  # (names of before: the algorithm now)
+
+
 def get(name: str) -> type[Generator]:
+    name = ALIASES.get(name, name)
     if name not in REGISTRY:
         raise KeyError(f"unknown algorithm {name!r}; available: {', '.join(names())}")
     return REGISTRY[name]

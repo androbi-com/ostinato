@@ -82,6 +82,7 @@ def rig(cfgdir):
     s = Session(b)
     hub = Hub(Manager(s), Choices(cfgdir / "choices.json"))
     yield hub, s
+    s.save_pending()  # (a knob's save still to come: not into the next test's folder)
     b.stop()
 
 

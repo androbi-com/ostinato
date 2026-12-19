@@ -76,6 +76,8 @@ class TrackState:
     muted: bool = False
     id: int = 0  # fixed (scenes refer to it)
     stopped: bool = False  # it plays none of its sequences (the active one is still the one the tools edit)
+    drum_layout: str | None = None  # a drum track's layout and map (drumkit.py); None: the drums settings'
+    drum_map: str | None = None
 
     @property
     def name(self) -> str:
@@ -140,7 +142,9 @@ class TrackState:
         return {"id": self.id, "track": self.track, "kind": self.kind, "sound": self.sound,
                 "sound_group": self.sound_group, "level_db": self.level_db, "pan": self.pan, "muted": self.muted,
                 "active": self.active, "sequences": [c.to_dict() for c in self.clips],
-                **({"stopped": True} if self.stopped else {})}
+                **({"stopped": True} if self.stopped else {}),
+                **({"drum_layout": self.drum_layout} if self.drum_layout else {}),
+                **({"drum_map": self.drum_map} if self.drum_map else {})}
 
     @classmethod
     def from_dict(cls, d: dict) -> "TrackState":
@@ -152,7 +156,9 @@ class TrackState:
             active = clips[0].id
         return cls(int(d["track"]), str(d.get("kind") or "melodic"), clips, active, d.get("sound"),
                    d.get("sound_group"), clamp_db(d.get("level_db", 0.0)),max(-100, min(100, int(d.get("pan") or 0))),
-                   bool(d.get("muted")), int(d.get("id") or 0), bool(d.get("stopped")))
+                   bool(d.get("muted")), int(d.get("id") or 0), bool(d.get("stopped")),
+                   d.get("drum_layout") if isinstance(d.get("drum_layout"), str) else None,
+                   d.get("drum_map") if isinstance(d.get("drum_map"), str) else None)
 
 
 @dataclass

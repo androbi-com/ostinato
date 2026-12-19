@@ -114,6 +114,8 @@ class Session:
                 self.log_entries.extend(previous.log_entries)
                 self.version = previous.version
         self._lock = threading.RLock()  # writes and undo history
+        self._save_timer: threading.Timer | None = None  # (a write that is saved a moment later: write(soon=True))
+        self._gesture: tuple | None = None  # (track, a gesture's key, its undo step): retouch's one undo step
         self._log_lock = threading.Lock()  # the log only: the device's threads log while holding its own lock
         import queue
 
@@ -173,9 +175,38 @@ class Session:
 
     def close(self) -> None:
         """Another device is used from now on."""
+        self.save_pending()
         self._device_jobs.put(None)
         if self.engine is not None:
             self.engine.close()
+
+    SAVE_SOON_S = 0.5
+
+    def _save_soon(self) -> None:
+        """The project saved once the writes stop for a moment (a knob turned: a write per tick; a save took tens of
+        ms). The project of now: saved even if another is opened meanwhile (save_pending first)."""
+        p = self.project
+        with self._lock:
+            if self._save_timer is not None:
+                self._save_timer.cancel()
+            t = threading.Timer(self.SAVE_SOON_S, self._save_later, (p,))
+            t.daemon = True
+            self._save_timer = t
+            t.start()
+
+    def _save_later(self, p) -> None:
+        with self._lock:
+            if self._save_timer is not None and self._save_timer is threading.current_thread():
+                self._save_timer = None
+            p.save()
+
+    def save_pending(self) -> None:
+        """A save still to come: now (the device closes, another project is opened)."""
+        with self._lock:
+            t, self._save_timer = self._save_timer, None
+            if t is not None:
+                t.cancel()
+                self.project.save()
 
     # ---------------------------------------------------------- the log
     def log(self, kind: str, track: int | None, text: str, detail: dict | None = None, source: str = "server") -> None:
@@ -282,7 +313,7 @@ class Session:
             if t.stopped:  # (it plays an empty pattern: nothing of Ostinato's to change)
                 self.log("write", track, "an edit on the device to a stopped track was not taken", source="device")
                 return
-            seq = self._shifted(dev, self._rendered.get(track), -1)
+            seq = self._shifted(self._from_dev(track, dev), self._rendered.get(track), -1)
             seq.meter = None
             self.write(track, seq, "edited on the device", source="device")
 
@@ -570,7 +601,7 @@ class Session:
             if t.track not in on:
                 continue
             want = self._wanted(t.track, grids) if self.groove_supported() else None
-            b.writer.write(t.track, self._shifted(t.device_seq(), want, 1), "Ostinato's sequence")
+            b.writer.write(t.track, self._to_dev(t.track, self._shifted(t.device_seq(), want, 1)), "Ostinato's sequence")
             self._rendered[t.track] = want
         self._push_settings()
         self._save_grooves()
@@ -1111,6 +1142,81 @@ class Session:
         except OSError as e:
             log.warning("saving %s: %s", path, e)
 
+    # ---------------------------------------------------------- drum layouts and maps (drumkit.py)
+    def drum_layout(self, track: int) -> str:
+        from . import drumkit as DK
+
+        t = self.project.track(track)
+        return t.drum_layout if t.drum_layout in DK.layouts() else DK.settings()["layout"]
+
+    def drum_map(self, track: int) -> str:
+        from . import drumkit as DK
+
+        t = self.project.track(track)
+        return t.drum_map if t.drum_map in DK.map_names() else DK.settings()["map"]
+
+    def drum_rows(self, track: int, seq: Sequence | None = None) -> list[dict]:
+        """A drum track's sounds in order, the first at the bottom (drumkit.rows): its layout's, then its pattern's
+        others."""
+        from . import drumkit as DK
+
+        seq = seq or self.read(track)
+        used = sorted({n.pitch for e in seq.events for n in e.notes})
+        return DK.rows(self.drum_layout(track), self.drum_map(track), used)
+
+    def set_drums(self, track: int, layout: str | None = None, map: str | None = None,
+                  source: str = "server") -> str:
+        """A drum track's layout and / or map ("" or "default": the drums settings'); a map: the track sent again."""
+        from . import drumkit as DK
+
+        with self._lock:
+            t = self.project.track(track)
+            if t.kind != "drums":
+                raise ValueError(f"track {track} is not a drum track")
+            said = []
+            if layout is not None:
+                if layout in ("", "default"):
+                    t.drum_layout = None
+                elif layout in DK.layouts():
+                    t.drum_layout = layout
+                else:
+                    raise ValueError(f"no drum layout {layout!r} (there are: {', '.join(DK.layouts())})")
+                said.append(f"layout {self.drum_layout(track)}")
+            if map is not None:
+                if map in ("", "default"):
+                    t.drum_map = None
+                elif map in DK.map_names():
+                    t.drum_map = map
+                else:
+                    raise ValueError(f"no drum map {map!r} (there are: {', '.join(DK.map_names())})")
+                said.append(f"map {self.drum_map(track)}")
+            self.project.save()
+            if map is not None:
+                self._replay_tracks([track])
+            text = f"track {track}: drum " + ", ".join(said)
+            self.log("drums", track, text, source=source)
+            return text
+
+    def resend_drums(self) -> str:
+        """The drum tracks onto the device again (the drums settings changed: a map may be another now)."""
+        with self._lock:
+            return self._replay_tracks([t.track for t in self.project.tracks if t.kind == "drums"])
+
+    def _to_dev(self, track: int, seq: Sequence) -> Sequence:
+        """What goes to the device: a drum track's voices as its map's keys."""
+        from . import drumkit as DK
+
+        if seq.kind != "drums" and self.project.track(track).kind != "drums":
+            return seq
+        return DK.to_device(seq, self.drum_map(track))
+
+    def _from_dev(self, track: int, seq: Sequence) -> Sequence:
+        from . import drumkit as DK
+
+        if self.project.track(track).kind != "drums":
+            return seq
+        return DK.from_device(seq, self.drum_map(track))
+
     @staticmethod
     def _shifted(seq: Sequence, groove: Groove | None, sign: int) -> Sequence:
         """The sequence with the groove's lag added (sign 1) or taken off (-1) its events' offsets."""
@@ -1231,7 +1337,7 @@ class Session:
                     self._rendered[t] = want  # (the same timing: only the preset's name may differ)
                     continue
                 base = self.project.track(t).device_seq()
-                self.backend.writer.write(t, self._shifted(base, want, 1), "groove")
+                self.backend.writer.write(t, self._to_dev(t, self._shifted(base, want, 1)), "groove")
                 self._rendered[t] = want
                 changed = True
             self._grids_seen = {t: (g.steps, g.step) if g else None for t, g in self._live_grids().items()}
@@ -1898,7 +2004,8 @@ class Session:
 
     # ---------------------------------------------------------- writing, undo
     def write(self, track: int, seq: Sequence, label: str, source: str = "server", key: Key | None = None,
-              record: bool = True) -> WriteReport:
+              record: bool = True, soon: bool = False) -> WriteReport:
+        """soon: the project saved a moment later (one of many writes in a row: a knob turned)."""
         with self._lock:
             drum = self.track_info(track).kind == "drums"
             seq, adapted = FIT.fit(seq, self.limits(track), drum)
@@ -1922,10 +2029,13 @@ class Session:
             report = WriteReport(FIT.changed(old, seq), adapted, length_changed=seq.grid.steps != old.grid.steps,
                                  grid_changed=seq.grid.step != old.grid.step)
             self.project.track(track).seq = seq
-            self.project.save()
+            if soon:
+                self._save_soon()
+            else:
+                self.project.save()
             if self.link == "on" and track in self._on_device_tracks() and not self.project.track(track).stopped \
                     and not aside:
-                dev = self.backend.writer.write(track, self._shifted(seq, want, 1), label)
+                dev = self.backend.writer.write(track, self._to_dev(track, self._shifted(seq, want, 1)), label)
                 report.notes += [n for n in dev.notes if n not in report.notes]
                 self._rendered[track] = want
             if grooved or (self._rendered.get(track) is not None and not aside):
@@ -1937,6 +2047,36 @@ class Session:
         self.log("write", track, f"{label}: {report.changed} step(s)/event(s) changed", {"notes": report.notes},
                  source=source)
         return report
+
+    def retouch(self, track: int, seq: Sequence, label: str, source: str = "server",
+                gesture: object | None = None) -> None:
+        """A change of the clip's notes only (their pitch, velocity, level: model.retouched), made at once: none of
+        a write's checks and adaptations apply to it (the grid, the steps, the notes a step, the lengths, the
+        groove's timing stay as they are). The project is saved a moment later; the device gets the clip with the
+        groove it plays; the page is told which track's notes changed ("notes": the event carries them).
+        gesture: retouches with the same key one after the other (a knob turned) are one undo step.
+        ValueError: anything else changed (use write)."""
+        from .model import retouched
+
+        with self._lock:
+            old = self.project.track(track).seq
+            if not retouched(old, seq):
+                raise ValueError("more than the notes' pitch, velocity or level changed: a write")
+            last = self.last_undo(track)
+            same = gesture is not None and self._gesture is not None and self._gesture[:2] == (track, gesture) \
+                and last is not None and self._gesture[2] is last
+            if not same:
+                h = self.history.setdefault(self._undo_key(track), [])
+                h.append((label, old))
+                del h[:-MAX_UNDO]
+            self.project.track(track).seq = seq
+            self._gesture = (track, gesture, self.last_undo(track)) if gesture is not None else None
+            self._save_soon()
+            if self.link == "on" and track in self._on_device_tracks() and not self.project.track(track).stopped \
+                    and track not in self._aside:
+                self.backend.writer.write(track, self._to_dev(track, self._shifted(seq, self._rendered.get(track), 1)),
+                                          label)
+        self.log("notes", track, label, source=source)
 
     def undo(self, track: int) -> str | None:
         """Put back what the last write to the track replaced. -> its label, or None (nothing to undo)."""
@@ -2000,6 +2140,11 @@ class Session:
 
     def undo_depth(self, track: int) -> int:
         return len(self.history.get(self._undo_key(track), []))
+
+    def last_undo(self, track: int) -> object | None:
+        """The track's last undo step (only to compare: is it still the same one?)."""
+        h = self.history.get(self._undo_key(track))
+        return h[-1] if h else None
 
     def _undo_key(self, track: int) -> int:
         """Undo is a sequence's own: the id of the track's active one."""
@@ -2207,6 +2352,7 @@ class Session:
         in use (the one left is kept)."""
         from . import projects as PJ
 
+        self.save_pending()
         p = self._empty_project()
         name = PJ.create(name or PJ.unique_project_name(), p)
         self.keep_current()
@@ -2265,6 +2411,7 @@ class Session:
         """Another project: it becomes the project in use, its tracks playing what they played when it was left."""
         from . import projects as PJ
 
+        self.save_pending()
         name = PJ.check_name(name)
         if name not in PJ.list_projects():
             raise PJ.ProjectError(f"no project {name!r}")
@@ -2398,7 +2545,7 @@ class Session:
         grids = self._raw_grids()
         for n in tracks:
             want = self._wanted(n, grids) if self.groove_supported() else None
-            self.backend.writer.write(n, self._shifted(self.project.track(n).device_seq(), want, 1),
+            self.backend.writer.write(n, self._to_dev(n, self._shifted(self.project.track(n).device_seq(), want, 1)),
                                       "another clip")
             self._rendered[n] = want
         self._save_grooves()

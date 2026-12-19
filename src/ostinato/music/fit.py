@@ -3,7 +3,6 @@ device's, which are then Ostinato's (ostinato.project). Its notes on the grid, o
 notes a step, each lasting to the next step that plays at most; what had to be adapted is said in words."""
 from __future__ import annotations
 
-import copy
 import math
 from fractions import Fraction
 
@@ -23,7 +22,7 @@ def fit(seq: Sequence, limits: WriteLimits, drum: bool) -> tuple[Sequence, list[
         raise ValueError(f"a pattern has 1..{limits.max_steps or 'any number of'} steps, not {L}")
     notes: list[str] = []
     at: dict[Fraction, Event] = {}
-    for e in copy.deepcopy(seq.events):
+    for e in seq.copy().events:
         pos = e.start / q
         if pos.denominator != 1 or not 0 <= pos < L:
             notes.append(f"an event at beat {float(e.start) + 1:g} is off the {name} grid or past the end: left out")

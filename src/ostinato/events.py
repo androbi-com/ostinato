@@ -11,12 +11,16 @@ import threading
 from dataclasses import dataclass, field
 
 MIX_KINDS = {"mix", "mute", "solo"}  # (the changes an event carries the values of: the page needs no other request)
+# ... and these: "notes" (a clip's notes retouched, Session.retouch: the event carries the track's notes), "steps"
+# (the sequencer's state: the event carries it). Anything else: the page reads its state again.
 
 
 @dataclass
 class Change:
     version: int = 0  # the session's log version (0: none)
     tracks: set[int] = field(default_factory=set)  # the tracks whose mix changed (MIX_KINDS)
+    notes: set[int] = field(default_factory=set)  # the tracks whose notes were retouched ("notes")
+    steps: bool = False  # the sequencer's state changed ("steps")
     other: bool = False  # something else changed: the page asks for its state again
     closing: bool = False  # the device server stops: the stream ends
 
@@ -24,6 +28,10 @@ class Change:
         self.version = max(self.version, version)
         if kind in MIX_KINDS and track is not None:
             self.tracks.add(track)
+        elif kind == "notes" and track is not None:
+            self.notes.add(track)
+        elif kind == "steps":
+            self.steps = True
         else:
             self.other = True
 

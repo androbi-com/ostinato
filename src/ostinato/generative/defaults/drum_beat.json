@@ -1,0 +1,28 @@
+{
+  "_doc": "drum_beat: replaces a drum pattern with a preset beat, repeated to fill the pattern (its length and grid stay). Add your own presets: here, or from the page (Save as preset: the track's beat).",
+  "preset": "four on the floor",
+  "_preset": "The name of one in the table below.",
+  "presets": {
+    "_open": true,
+    "four on the floor": "kick beats",
+    "straight 8ths": "kick x.......x....... | snare ....x.......x... | hat x.x.x.x.x.x.x.x.",
+    "rock": "kick x.....x.x.x..... | snare ....x.......x... | hat X.x.X.x.X.x.X.x.",
+    "straight 16ths": "kick x.......x.x..... | snare ....x.......x... | hat XoxoXoxoXoxoXoxo",
+    "half-time": "kick x.....x......... | snare ........x....... | hat x.x.x.x.x.x.x.x.",
+    "disco": "kick x...x...x...x... | snare ....x.......x... | hat x...x...x...x... | open hat ..x...x...x...x.",
+    "funk": "kick x.x.......x..x.. | snare ....x..o.o..x..o | hat XxXxXxXxXxXxXxXx",
+    "boom bap": "kick x......x..x..... | snare ....x.......x... | hat x.x.x.x.x.x.x.x.",
+    "shuffle": "1/8T: kick x.....x..... | snare ...x.....x.. | hat x.xx.xx.xx.x",
+    "reggae one drop": "kick ........x....... | rim ........x....... | hat x.x.x.x.x.x.x.x.",
+    "dembow": "kick x...x...x...x... | snare ...x..x....x..x. | hat x.x.x.x.x.x.x.x.",
+    "bossa nova": "kick x..xx..xx..xx..x | rim x..x..x...x..x.. | hat x.x.x.x.x.x.x.x.",
+    "samba": "kick x..xx..xx..xx..x | rim x.x..x.x.x..x.x. | hat xxxXxxxXxxxXxxxX",
+    "salsa": "claves ....x...x.......x.....x.....x... | cowbell X...x...x...x...X...x...x...x... | low conga ............x.x.............x.x. | kick ......x.....x.........x.....x..."
+  },
+  "_presets": "Name -> a beat: a lane per sound (kick, snare, hat, open hat, rim, clap, ride, cowbell, conga, low conga, claves... or a GM note), | between lanes; in a lane a character per step: x a hit, X an accent, o a ghost note, . nothing. Steps are sixteenths unless the beat starts with another length (\"1/8T: ...\"). \"beats\" instead of steps: every beat of the track's time signature. The beat repeats to fill the pattern.",
+  "_ui": {
+    "choices": {
+      "preset": ["@presets"]
+    }
+  }
+}

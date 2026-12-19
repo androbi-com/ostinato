@@ -8,8 +8,8 @@ import { clone, closePeek, fields, getPath, knobGrid, offIf, peekChoice, setPath
 import { NumberField, html } from "./html.js";
 import { drawRoll } from "./roll.js";
 import {
-  act, algoChoice, can, isVirtual, keepOptions, lastOptions, notesVersion, projectOp, rememberOptions,
-  setKey, state,
+  act, algoChoice, can, isVirtual, keepOptions, lastOptions, notesVersion, poll, projectOp, rememberOptions,
+  retouched, setKey, state,
 } from "./store.js";
 
 
@@ -196,7 +196,20 @@ export function Pattern({ t, st, data, clip }) {
         title="Time signature: bars of the staff and the steps (the notes do not change). auto: by the length; 6/8 is never guessed"
         onChange=${e => commitSig(e.target.value)}>
         <option value="auto">${sig === "auto" ? `auto (${data.meter.name})` : "auto"}</option>
-        ${st.signatures.map(x => html`<option key=${x} value=${x}>${x}</option>`)}</select>`}`;
+        ${st.signatures.map(x => html`<option key=${x} value=${x}>${x}</option>`)}</select>`}
+    <!-- a drum track: its layout (which sounds, in which order) and its map (which key each sound is sent as) -->
+    ${data.kind === "drums" && data.drum_layout && st.drums && html`
+      <span class="vsep"></span>
+      <span class="mix-label">Layout</span>
+      <select class="drum-layout" value=${data.drum_layout} aria-label=${`Drum layout of track ${t.track}`}
+        title="Which drum sounds the track shows and in which order (the first row at the bottom; the sequencer's sound knob goes up them)"
+        onChange=${e => act(`/api/ui/track/${t.track}/drums`, { layout: e.target.value }, "Drum layout")}>
+        ${st.drums.layouts.map(x => html`<option key=${x} value=${x}>${x}</option>`)}</select>
+      <span class="mix-label">Map</span>
+      <select class="drum-map" value=${data.drum_map} aria-label=${`Drum map of track ${t.track}`}
+        title="Which key (MIDI note) of the instrument each sound is sent as: General MIDI for a General MIDI synth or Live's kits; a pad controller's; My map (Settings → Drums)"
+        onChange=${e => act(`/api/ui/track/${t.track}/drums`, { map: e.target.value }, "Drum map")}>
+        ${st.drums.maps.map(x => html`<option key=${x} value=${x}>${x}</option>`)}</select>`}`;
 }
 
 // What the user just set, shown until the server's answer is in: a poll meanwhile must not put the old value back.
@@ -215,8 +228,16 @@ function usePending(value, send) {
 
 // ---------------------------------------------------------------- the notes
 // the piano roll, drawn again only when the notes or the width change
-export function Roll({ data }) {
+export function Roll({ data, band = null, onRow = null }) {
   const box = useRef(null);
+  const pick = useRef(onRow);
+  pick.current = onRow;
+  useEffect(() => {  // (a drum row's label clicked: its sound, see roll.js)
+    const el = box.current;
+    const click = e => { const r = e.target.closest && e.target.closest("[data-pitch]"); if (r && pick.current) pick.current(Number(r.dataset.pitch)); };
+    el.addEventListener("click", click);
+    return () => el.removeEventListener("click", click);
+  }, []);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {  // (the roll fits the card's width)
     const measure = () => box.current && setWidth(Math.round(box.current.clientWidth));
@@ -226,11 +247,12 @@ export function Roll({ data }) {
     return () => ob.disconnect();
   }, []);
   // draw it, or clear it when there is nothing to draw
-  const drawn = !!(data && !data.error && data.events && data.events.length);
+  // (a drum track in the sequencer: its rows, even with no hits yet)
+  const drawn = !!(data && !data.error && data.events && (data.events.length || (band && data.kind === "drums" && data.layout)));
   useLayoutEffect(() => {
     if (!drawn) box.current.replaceChildren();
-    else if (width) box.current.replaceChildren(drawRoll(data, width - 32));  // (the padding)
-  }, [data, width, drawn]);
+    else if (width) box.current.replaceChildren(drawRoll(data, width - 32, band));  // (the padding)
+  }, [data, width, drawn, band && band.from, band && band.to, band && band.row]);
   // what to say instead of a roll
   const text = !data ? "" : data.error ? data.error : drawn ? "" : "No notes in the pattern.";
   return html`<div class="roll" ref=${box}></div>${text && html`<div class="empty">${text}</div>`}`;
@@ -240,7 +262,9 @@ export function Roll({ data }) {
 export function Staff({ track, clip }) {
   const box = useRef(null);
   const [note, setNote] = useState("drawing…");
-  const src = `/api/ui/track/${track}/staff.svg?v=${notesVersion.value}${clip != null ? `&clip=${clip}` : ""}`;
+  const r = retouched.value;  // (its notes retouched since: drawn again)
+  const again = r && r.track === track && r.clip === clip ? `.${r.version}` : "";
+  const src = `/api/ui/track/${track}/staff.svg?v=${notesVersion.value}${again}${clip != null ? `&clip=${clip}` : ""}`;
   useEffect(() => {
     let current = true;
     const img = new Image();
@@ -471,11 +495,12 @@ function GenOptions({ t, st, algo, data, post, clip, selector = null, edits: edi
   const changedElsewhere = useRef([]);  // (the options a controller changed: the next form shows the choice's list)
   const sel = t.selection && t.selection.algorithm === algo.name ? t.selection.options || {} : null;
   const sid = encodeURIComponent(`generators:${algo.name}`);
+  const [setupRev, setSetupRev] = useState(0);  // (the setup changed here, e.g. a drum preset saved: again)
   useEffect(() => {
     let live = true;
     api(`/api/ui/setups/${sid}`).then(su => live && setSetup(su)).catch(e => live && setError(e.message));
     return () => { live = false; };
-  }, [sid]);
+  }, [sid, setupRev]);
   // the form, with the last options on this track over the setup's values
   useLayoutEffect(() => {
     if (!setup) return;
@@ -548,6 +573,32 @@ function GenOptions({ t, st, algo, data, post, clip, selector = null, edits: edi
       toast(`${spaced(algo.name)}: saved as the default` + (r.notes.length ? ` (notes: ${r.notes.join("; ")})` : ""));
     } catch (e) { toast(`Not saved: ${e.message}`, true); }
   };
+  // drum beat's presets: the clip's beat kept as one (a name taken: replace it, once confirmed), or the one chosen
+  // deleted; then the form again, on the preset saved (after a delete: the default)
+  const presets = algo.name === "drum_beat" && setup ? Object.keys(setup.values.presets || {}) : null;
+  const presetOp = async body => {
+    try {
+      const r = await api(`/api/ui/track/${t.track}/drum_preset`, "POST", { ...body, ...(clip ? { clip: clip.id } : {}) });
+      toast(r.text);
+      await api(`/api/ui/track/${t.track}/selection`, "POST", { algorithm: algo.name, options: { preset: r.preset } });
+      rememberOptions(t.track, algo.name, { preset: r.preset });
+      await poll(true);
+      setSetupRev(n => n + 1);
+    } catch (e) { toast(`Preset: ${e.message}`, true); }
+  };
+  const savePreset = () => {
+    const name = (prompt("Keep this clip's beat as a preset, named:", "") || "").trim();
+    if (!name) return;
+    const taken = presets.includes(name);
+    if (taken && !confirm(`Replace the preset "${name}" with this clip's beat?`)) return;
+    presetOp({ op: "save", name, replace: taken });
+  };
+  const deletePreset = () => {
+    const name = draft.current && draft.current.preset;
+    if (!name || !presets.includes(name)) return;
+    if (!confirm(`Delete the preset "${name}"? (Settings → Algorithms → drum beat has the presets)`)) return;
+    presetOp({ op: "delete", name });
+  };
   const blocked = !!(plan && plan.error);
   const misfit = plan && plan.fits === false;
   const apply = html`
@@ -563,6 +614,10 @@ function GenOptions({ t, st, algo, data, post, clip, selector = null, edits: edi
       ${misfit && plan.lengths && plan.lengths.map(x => html`<button key=${x.steps} class="ghost small" onClick=${() => generate(x.steps)}
         title=${`Make the pattern ${x.steps} steps long, then apply (one Undo reverts both)`}>${x.text}</button>`)}
       <span class="gen-edits">${editButtons}
+        ${presets && html`<button class="ghost small" onClick=${savePreset}
+            title="Keep this clip's beat as a preset (a name taken: replaces that preset)">Save as preset…</button>
+          <button class="ghost small" disabled=${presets.length < 2} onClick=${deletePreset}
+            title="Delete the preset chosen (Settings → Algorithms → drum beat: all of them, to edit)">Delete preset</button>`}
         ${asks && html`<button class="ghost small" disabled=${!setup} onClick=${save}
           title="Keep these choices as the algorithm's defaults (Settings tab → Algorithms)">Save as default</button>`}</span>
     </div>

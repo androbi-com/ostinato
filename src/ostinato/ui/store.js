@@ -7,6 +7,9 @@ export const state = signal(null);       // the last /api/ui/state reply
 export const serverError = signal("");   // why the last poll failed ("": it did not)
 export const trackData = signal({});     // track number -> its /api/ui/track reply, or { error }
 export const notesVersion = signal(0);   // the log version the notes were loaded at (the staff images')
+// the last notes retouched (Session.retouch: pitch, velocity, level; the events where they were), as the server's
+// event brought them: {track, clip (its id), starts, notes, version}. A clip shown puts them into its notes (applyNotes)
+export const retouched = signal(null);
 
 // the user's choices on this page, by track number
 export const algoChoice = signal({});
@@ -49,8 +52,43 @@ export function listen() {
     let d;
     try { d = JSON.parse(e.data); } catch (err) { return; }
     if (d.mix) patchMix(d.mix);
+    if (d.notes) patchNotes(d.notes, d.version);
+    if ("steps" in d) patchState({ steps: d.steps });
     if (d.other) poll();
   };
+}
+
+function patchState(part) {
+  if (state.value) state.value = { ...state.value, ...part };
+}
+
+// a clip's notes put into its data (a track's, as /api/ui/track gives it), when the patch is for its events (the
+// same, in time order); null: it is not (the data is to be loaded again)
+export function applyNotes(d, p) {
+  const same = d && d.events && d.events.length === p.starts.length && d.events.every((e, i) => e.start === p.starts[i]);
+  return same ? { ...d, events: d.events.map((e, i) => ({ ...e, notes: p.notes[i] })) } : null;
+}
+
+// a clip's notes retouched (their pitch, velocity, level: the events stay where they are): put into the track's
+// data (where its events are not those the patch is for: loaded again), and told to the clip shown (retouched)
+function patchNotes(notes, version) {
+  const td = { ...trackData.value };
+  for (const [t, p] of Object.entries(notes)) {
+    const d = applyNotes(td[t], p);
+    if (d) td[t] = d;
+    else api(`/api/ui/track/${t}`).then(r => setKey(trackData, t, r)).catch(() => {});
+    retouched.value = { ...p, track: Number(t), version };
+  }
+  trackData.value = td;
+  // (the notes as of this version are here: a poll finding the log there does not load them again)
+  if (state.value && version) loadedFor = notesKey({ ...state.value, notes_version: version });
+  const st = state.value;  // (the clip's undo: one step more at a gesture's first change)
+  if (st && st.project) {
+    state.value = { ...st, project: { ...st.project, tracks: st.project.tracks.map(t => {
+      const p = notes[t.track];
+      return p ? { ...t, clips: t.clips.map(c => (c.id === p.clip ? { ...c, undo: p.undo } : c)) } : t;
+    }) } };
+  }
 }
 
 function patchMix(mix) {

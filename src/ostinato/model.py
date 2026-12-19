@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
+from dataclasses import replace as _dc_replace
 from fractions import Fraction
 from typing import Any, Literal
 
@@ -308,7 +309,7 @@ class Sequence:
     meter: Meter | None = field(default=None, compare=False)  # how it is counted (the session's: not the device's)
 
     def sorted(self) -> "Sequence":
-        s = copy.deepcopy(self)
+        s = self.copy()
         s.events.sort(key=lambda e: (e.start, -len(e.notes)))
         return s
 
@@ -317,7 +318,35 @@ class Sequence:
         return sorted((e for e in self.events if e.notes and not e.muted), key=lambda e: e.start)
 
     def copy(self) -> "Sequence":
-        return copy.deepcopy(self)
+        """A deep copy, made by hand: deepcopy took tens of ms on a long clip (a knob turn makes several)."""
+        return Sequence(self.kind, self.length, [_copy_event(e) for e in self.events],
+                        None if self.grid is None else _dc_replace(self.grid), self.meter)
+
+
+def retouched(old: Sequence, new: Sequence) -> bool:
+    """Whether `new` differs from `old` only in its notes' pitch, velocity or level: the same events (where, how long,
+    their marks and offsets; compared in time order), as many notes each, a step's pitches still all different. Such a
+    change keeps all a write checks and adapts (the grid, the steps, the notes a step, their lengths, the timing): it
+    can be made on its own, at once (Session.retouch)."""
+    if old.kind != new.kind or old.length != new.length or old.grid != new.grid or len(old.events) != len(new.events):
+        return False
+    by_time = lambda s: sorted(s.events, key=lambda e: e.start)
+    for a, b in zip(by_time(old), by_time(new)):
+        if (a.start, a.length, a.accent, a.slide, a.muted, a.offset, a.extras) != \
+                (b.start, b.length, b.accent, b.slide, b.muted, b.offset, b.extras) or len(a.notes) != len(b.notes):
+            return False
+        if any(m.ratchet != n.ratchet for m, n in zip(a.notes, b.notes)):
+            return False
+        if len({n.pitch for n in b.notes}) != len(b.notes) or not all(0 <= n.pitch <= 127 for n in b.notes):
+            return False
+        if any(n.velocity is not None and not 1 <= n.velocity <= 127 for n in b.notes):
+            return False
+    return True
+
+
+def _copy_event(e: Event) -> Event:
+    return Event(e.start, e.length, [Note(n.pitch, n.velocity, n.level, n.ratchet) for n in e.notes], e.accent,
+                 e.slide, e.muted, e.offset, copy.deepcopy(e.extras) if e.extras else {})
 
 
 @dataclass

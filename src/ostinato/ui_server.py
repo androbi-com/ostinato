@@ -93,25 +93,41 @@ _NEEDS_LOGIN = b"""<!doctype html><meta charset="utf-8"><title>Ostinato</title>
 
 # ---------------------------------------------------------------------- the API
 
-DRUM_ROWS = 8
 GATHER_S = 0.03  # an event: what changed within this time (a knob turned quickly: one event, not one per tick)
 PING_S = 15.0  # an event stream with nothing to tell: a comment this often
 
 
-def drum_rows(lanes: list[dict], used: list[int], other) -> list[dict]:
-    """The drum rows a track shows: with fewer than DRUM_ROWS sounds in use, DRUM_ROWS rows in the lanes' order
-    around them (the used ones and their neighbours); with more, or when they lie too far apart in that order to fit,
-    only the used ones. A sound of the pattern that is in no lane (on no key of a drum map) comes last (other(pitch)).
-    """
-    at = {x["pitch"]: i for i, x in enumerate(lanes)}
-    inside = sorted(at[p] for p in used if p in at)
-    outside = [other(p) for p in used if p not in at]
-    size = DRUM_ROWS - len(outside)
-    if len(used) < DRUM_ROWS and (not inside or inside[-1] - inside[0] < size):
-        first = inside[0] if inside else 0
-        start = max(0, min(first, len(lanes) - size))  # (from the first used one; at the end: back as far as needed)
-        return lanes[start:start + size] + outside
-    return [lanes[i] for i in inside] + outside
+def _note_namer(session, track: int, seq, rows: list[dict] | None):
+    """A note's name as the page shows it: a drum voice with its pad's name (the map's), else in the track's key."""
+    from .music import drums as D
+    from .music import scales as SC
+
+    if seq.kind != "drums":
+        return SC.namer(session.key(track))
+    by = {r["pitch"]: r for r in rows or []}
+
+    def drum_label(p: int) -> str:
+        r = by.get(p)
+        if r is None:
+            return D.name(p)
+        return f"{r['name']} · {r['label']}" if r.get("label") else r["name"]
+    return drum_label
+
+
+def _notes_json(seq, name) -> list[list[dict]]:
+    """The events' notes, the events in time order (as _seq_json's "events")."""
+    return [[{"pitch": n.pitch, "name": name(n.pitch), "velocity": n.velocity, "level": n.level, "ratchet": n.ratchet}
+             for n in e.notes] for e in sorted(seq.events, key=lambda e: e.start)]
+
+
+def notes_patch(session, track: int) -> dict:
+    """A retouched clip's notes, for the page to put into the events it has ("notes" events: Session.retouch). The
+    events are the same (where, how long): "starts" lets the page make sure; where they differ it loads the track."""
+    seq = session.read(track)
+    rows = session.drum_rows(track, seq) if seq.kind == "drums" else None
+    return {"starts": [float(e.start) for e in sorted(seq.events, key=lambda e: e.start)],
+            "notes": _notes_json(seq, _note_namer(session, track, seq, rows)),
+            "clip": session.project.track(track).active, "undo": session.undo_depth(track)}
 
 
 def _seq_json(session, track: int) -> dict:
@@ -122,34 +138,26 @@ def _seq_json(session, track: int) -> dict:
     seq = session.read(track)
     key = session.key(track) if seq.kind != "drums" else None
     nm = SC.namer(key)
-    names = None
-    if session.backend.writer is not None and seq.kind == "drums":
-        names = session.backend.writer.limits(track).drum_voices
+    rows = None
+    if seq.kind == "drums":  # (its layout's sounds, then the pattern's others: with the map's keys' names)
+        rows = session.drum_rows(track, seq)
+        for r in rows:
+            r["played"] = r["key"] is not None
     step = seq.grid.step if seq.grid else None
+    name = _note_namer(session, track, seq, rows)
+    order = sorted(seq.events, key=lambda e: e.start)
     evs = []
-    for e in sorted(seq.events, key=lambda e: e.start):
+    for e, notes in zip(order, _notes_json(seq, name)):
         evs.append({
             "start": float(e.start), "length": float(e.length),
             "step": int(e.start / step) if step else None, "steps": float(e.length / step) if step else None,
-            "notes": [{"pitch": n.pitch, "name": (names or {}).get(n.pitch, D.name(n.pitch)) if seq.kind == "drums"
-                       else nm(n.pitch), "velocity": n.velocity, "level": n.level, "ratchet": n.ratchet}
-                      for n in e.notes],
+            "notes": notes,
             "accent": e.accent, "slide": e.slide, "muted": e.muted, "offset": float(e.offset),
             "extras": {k: v for d in device_data(e).values() for k, v in d.items()},  # (shown: the device's own)
         })
     used = sorted({n["pitch"] for e in evs for n in e["notes"]})
-    if seq.kind == "drums":
-        lanes = getattr(session.backend, "drum_lanes", lambda t: None)(track)
-        if lanes is not None:  # (a drum map: its sounds in key order, with the keys' names)
-            for e in evs:
-                for n in e["notes"]:
-                    x = next((y for y in lanes if y["pitch"] == n["pitch"]), None)
-                    n["name"] = f"{n['name']} · {x['label']}" if x and x["label"] else n["name"]
-            lanes = [{**x, "played": True} for x in lanes]
-        else:  # (the device's drum voices, by note)
-            lanes = [{"pitch": p, "name": v} for p, v in sorted((names or {}).items())]
-        voices = drum_rows(lanes, used, lambda p: {"pitch": p, "name": (names or {}).get(p, D.name(p)),
-                                                   **({"played": False} if any("played" in x for x in lanes) else {})})
+    if seq.kind == "drums":  # (all its layout's rows, then the pattern's others)
+        voices = rows
     else:
         voices = [{"pitch": v, "name": nm(v)} for v in used]
     m = seq.meter
@@ -163,6 +171,8 @@ def _seq_json(session, track: int) -> dict:
             "key": SC.key_name(key) if key and key.scale != "chromatic" else None,
             "key_note": key.note if key else None,
             "voices": voices,
+            **({"layout": rows, "drum_layout": session.drum_layout(track), "drum_map": session.drum_map(track)}
+               if rows is not None else {}),
             "events": evs}
 
 
@@ -178,10 +188,11 @@ def hub_of(manager):
 
 def _setup_classes(manager) -> list:
     from . import generative as G
+    from .drumkit import DrumSetup
     from .settings import Settings
     from .surfaces.hub import controller_classes
 
-    out = [Settings] + [G.REGISTRY[n] for n in G.names()] + controller_classes()
+    out = [Settings, DrumSetup] + [G.REGISTRY[n] for n in G.names()] + controller_classes()
     if manager.backend is not None:
         out += manager.backend.setups()
     return out
@@ -271,9 +282,18 @@ def register(mcp, manager) -> None:
                          "level": _mix_json(s.track_level(t)), "pan": _mix_json(s.track_pan(t))}
                 for t in tracks if t in have}
 
+    def notes_values(tracks: list[int]) -> dict:
+        """The retouched tracks' notes (notes_patch)."""
+        s = manager.session
+        if s is None or s.not_ready():
+            return {}
+        have = {t.track for t in s.tracks()}
+        return {str(t): notes_patch(s, t) for t in tracks if t in have}
+
     @mcp.custom_route("/api/ui/events", methods=["GET"])
     async def events(request: Request):
-        # Server-Sent Events: {"version", "other": the page asks for its state again, "mix": {track: values}}, as
+        # Server-Sent Events: {"version", "other": the page asks for its state again, "mix": {track: values},
+        # "notes": {track: notes_patch}, "steps": the sequencer's state (None: off)}, as
         # soon as something changed (what came within GATHER_S: one event)
         import asyncio
 
@@ -300,6 +320,13 @@ def register(mcp, manager) -> None:
                             data["mix"] = await run(mix_values, sorted(c.tracks))
                         except Exception:
                             data["other"] = True
+                    if c.notes and not c.other:  # (a full read comes anyway: it loads the notes)
+                        try:
+                            data["notes"] = await run(notes_values, sorted(c.notes))
+                        except Exception:
+                            data["other"] = True
+                    if c.steps and not c.other:
+                        data["steps"] = await run(hub_of(manager).steps_state, False)
                     yield f"data: {json.dumps(data)}\n\n"
             finally:
                 EVENTS.unsubscribe(sub)
@@ -399,6 +426,8 @@ def register(mcp, manager) -> None:
                         if groove["mode"] == "pool":  # (per track: the measured presets that go onto it)
                             for row in groove["lengths"]:
                                 row["measured"] = s.measured_for(row["track"])
+                    from . import drumkit as DK
+
                     sk = s.shared_key()
                     keys = {"shared": {"root": sk.root, "scale": sk.scale, "name": SC.key_name(sk)},
                             "roots": list(SC.NOTE_NAMES), "scales": list(SC.SCALES)}
@@ -406,6 +435,8 @@ def register(mcp, manager) -> None:
                     link = {"link": s.link, "why": s.link_why,
                             "consent": s.consent() if s.link == "confirm" else None}
                     return {"active_track": hub.choices.active, "choices_version": hub.choices.version,
+                            "steps": hub.steps_state(playing=False),
+                            "drums": {"layouts": list(DK.layouts()), "maps": DK.map_names()},
                             "project": s.project_info(), "tracks": tracks, "keys": keys, "groove": groove, "link": link, "algorithms": algos,
                             "tempo": s.tempo(), "tempo_note": s.tempo_note(),
                             "tempo_range": {"min": r[0], "max": r[1], "step": r[2]} if r else None}
@@ -511,6 +542,32 @@ def register(mcp, manager) -> None:
         except (KeyError, ValueError, TypeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
+    @mcp.custom_route("/api/ui/track/{track}/drum_preset", methods=["POST"])
+    async def drum_preset(request: Request):
+        # drum_beat's presets: {op: "save", name, replace, clip} keeps the clip's beat as a preset (a name taken: 409
+        # unless replace); {op: "delete", name} deletes one
+        s, err = session_or_error()
+        if err:
+            return err
+        from .generative import drum_beat as DB
+
+        d = await body(request)
+        try:
+            t = track_arg(request, s)
+            name = str(d.get("name") or "")
+            if d.get("op") == "delete":
+                text = await run(DB.delete_preset, name)
+            else:
+                clip = clip_of(d.get("clip"))
+                beat = await run(lambda: on_clip(s, t, clip, lambda: DB.capture(s.read(t))))
+                text = await run(DB.save_preset, name, beat, bool(d.get("replace")))
+            # (the preset to show now: the one saved, or after a delete the default)
+            return JSONResponse({"text": text, "preset": DB.DrumBeat.load_config().values["preset"]})
+        except FileExistsError as e:
+            return JSONResponse({"error": str(e), "exists": True}, status_code=409)
+        except (KeyError, ValueError, TypeError) as e:
+            return JSONResponse({"error": str(e).strip("'\"")}, status_code=400)
+
     @mcp.custom_route("/api/ui/track/{track}/selection", methods=["POST"])
     async def selection(request: Request):
         # the track's algorithm and its options before a run, as chosen on the page ({algorithm, options}); kept on
@@ -541,6 +598,34 @@ def register(mcp, manager) -> None:
             ch.set_active(t if d.get("active", True) else (None if ch.active == t else ch.active))
             return JSONResponse({"active_track": ch.active})
         except (KeyError, ValueError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    @mcp.custom_route("/api/ui/steps/{op}", methods=["POST"])
+    async def steps(request: Request):
+        # the sequencer (the active track's clip as an analog sequencer, as on a controller): "mode" {on, track, page,
+        # page_delta}; "press" {i (0-7 on the page), shift}; "turn" {i, what: "pitch" / "velocity", delta}; "sound" {delta or pitch} (a drum track's sound shown)
+        s, err = session_or_error()
+        if err:
+            return err
+        d = await body(request)
+        h = hub_of(manager)
+        op = request.path_params["op"]
+        try:
+            if op == "mode":
+                await run(h.steps_set, d.get("on"), d.get("page"), int(d.get("page_delta", 0)), d.get("track"))
+            elif op == "press":
+                await run(h.steps_press, int(d["i"]), bool(d.get("shift")), "ui")
+            elif op == "turn":
+                if d.get("what") not in ("pitch", "velocity", "volume"):
+                    raise ValueError("what: pitch, velocity or volume (a drum track's sound: all its hits)")
+                await run(h.steps_turn, int(d["i"]), d["what"], int(d["delta"]), "ui")
+            elif op == "sound":  # (a drum track: the sound shown, {delta} on or {pitch})
+                await run(h.steps_sound, int(d.get("delta", 0)), None if d.get("pitch") is None else int(d["pitch"]))
+            else:
+                return JSONResponse({"error": f"no {op}"}, status_code=404)
+            # (the controllers and the other pages are told by the hub: steps_changed)
+            return JSONResponse({"steps": await run(h.steps_state, False), "message": h.message})
+        except (KeyError, ValueError, TypeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
     @mcp.custom_route("/api/ui/controllers", methods=["GET"])
@@ -826,6 +911,21 @@ def register(mcp, manager) -> None:
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse({"text": what + "".join(f" ({n})" for n in notes)})
 
+    @mcp.custom_route("/api/ui/track/{track}/drums", methods=["POST"])
+    async def drums(request: Request):
+        """A drum track's {"layout"} and / or {"map"} ("default": the drums settings')."""
+        s, err = session_or_error()
+        if err:
+            return err
+        d = await body(request)
+        try:
+            t = track_arg(request, s)
+            text = await run(s.set_drums, t, d.get("layout"), d.get("map"), "ui")
+        except (ValueError, KeyError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        hub_of(manager).call(lambda: None)  # (the controllers: the sequencer's sounds)
+        return JSONResponse({"text": text})
+
     @mcp.custom_route("/api/ui/track/{track}/signature", methods=["POST"])
     async def signature(request: Request):
         """{"signature": "auto" | "6/8" ...}"""
@@ -1106,6 +1206,13 @@ def register(mcp, manager) -> None:
                 await run(manager.follow_settings)
             except Exception as e:
                 conf.notes.append(f"the device: {e}")
+        from .drumkit import DrumSetup
+
+        if cls is DrumSetup and manager.session is not None:  # (the drum tracks' map may have changed: sent again)
+            try:
+                await run(manager.session.resend_drums)
+            except Exception as e:
+                conf.notes.append(f"the drum tracks: {e}")
         applied = getattr(manager.backend, "setup_changed", None)  # (a backend that uses its settings at once)
         if applied is not None:
             try:
