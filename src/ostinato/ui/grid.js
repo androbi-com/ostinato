@@ -8,7 +8,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { signal } from "@preact/signals";
 import { api, toast } from "./api.js";
 import { html } from "./html.js";
-import { act, can, notesVersion, state } from "./store.js";
+import { act, applyNotes, can, listening, notesVersion, poll, projectOp, retouched, state } from "./store.js";
+import { Sequencer } from "./steps.js";
 import { Algorithms, DeviceNotice, KeyFields, MAX_TRACKS, Mix, moveTrack, Pattern, removeTrack, Roll, SoundSelect, Staff } from "./clip.js";
 
 const SIZE = 8;  // (rows and columns shown at a time)
@@ -28,7 +29,6 @@ function editedId(project, st) {
 // the grid's levels and pans shown (M S R always are)
 const mixOpen = signal((() => { try { return localStorage.getItem("ostinato.gridMix") !== "0"; } catch (e) { return true; } })());  // the clip open in the dialog: { track, id, scene }
 
-const projectOp = (op, body, label) => act(`/api/ui/project/${op}`, body, label);
 const trackSeq = (track, action, body, label) => projectOp("track_sequence", { track, action, ...body }, label);
 const cellOp = (scene, track, action, body, label) => projectOp("cell", { scene, track, action, ...body }, label);
 // the row under the last scene: a clip there makes it a new scene
@@ -359,9 +359,28 @@ function ClipPanel({ project, st, track, id }) {
     api(`/api/ui/track/${track}?clip=${id}`).then(r => live && setData(r)).catch(e => live && setData({ error: e.message }));
     return () => { live = false; };
   }, [track, id, v]);
+  // ... and its notes retouched (a sequencer's knob): put in as the server's event brought them
+  const r = retouched.value;
+  useEffect(() => {
+    if (!r || r.track !== track || r.clip !== id) return;
+    const d = applyNotes(data, r);  // (its events not those of the patch: loaded again)
+    if (d) setData(d);
+    else api(`/api/ui/track/${track}?clip=${id}`).then(setData).catch(() => {});
+  }, [r]);
   if (!clip || !t) return null;
   const plays = !pt.stopped && pt.active_id === clip.id;
   const known = data && !data.error;
+  // the sequencer: the active track's active clip as steps (shared with a controller); its 8 steps marked in the roll
+  const sq = st.steps;
+  const mine = pt.active_id === clip.id;
+  // (a clip it cannot show, e.g. with chords: says why, the algorithms stay; a drum track: a sound at a time)
+  const seqHere = !!sq && sq.track === t.track && mine;
+  const stepping = seqHere && !sq.why;
+  const band = stepping ? { from: sq.first, to: sq.first + sq.elements.length, row: sq.drums ? sq.sound : null } : null;
+  // (a drum row's label clicked: the sequencer's sound; the event brings it, nothing is read again)
+  const pickSound = pitch => api("/api/ui/steps/sound", "POST", { pitch })
+    .then(() => { if (!listening.value) poll(); }).catch(e => toast(`Sound: ${e.message}`, true));
+  const seqToggle = () => act("/api/ui/steps/mode", seqHere ? { on: false } : { on: true, track: t.track }, "Sequencer");
   return html`
       <div class="clip-dialog-pattern">
         <strong class="clip-title" title=${`Track ${t.track}: ${t.instrument || t.name}`}>${clip.name}</strong>
@@ -373,10 +392,17 @@ function ClipPanel({ project, st, track, id }) {
         <div class="seg" role="group" aria-label=${`The notes of ${clip.name} as`}>
           <button aria-pressed=${view === "roll"} onClick=${() => setView("roll")}>Steps</button>
           <button aria-pressed=${view === "staff"} onClick=${() => setView("staff")}>Staff</button></div>
+        ${html`<button class="ghost small seq-toggle" aria-pressed=${seqHere} disabled=${!mine}
+          title=${!mine ? "The sequencer works on the clip the track has active"
+            : seqHere ? "Leave the sequencer"
+            : t.kind === "drums" ? "The clip as a drum machine's steps, a sound at a time: a knob for the sound, one for each step's level, a button for a hit, a pause or a continuation (also on the Launch Control 3). Makes the track active"
+            : "The clip as an analog sequencer: a knob for each step's pitch and level, a button for a note, a pause or a continuation (also on the Launch Control 3). Makes the track active"}
+          onClick=${seqToggle}>Sequencer</button>`}
       </div>
-      ${known && html`<${Algorithms} t=${t} st=${st} data=${data} clip=${clip} />`}
+      ${seqHere && html`<${Sequencer} steps=${sq} data=${data} />`}
+      ${known && !stepping && html`<${Algorithms} t=${t} st=${st} data=${data} clip=${clip} />`}
       <div class="clip-dialog-notes">
-        ${view === "staff" ? html`<${Staff} track=${t.track} clip=${clip.id} />` : html`<${Roll} data=${plays || !data || data.error ? data : { ...data, unlit: true }} />`}
+        ${view === "staff" ? html`<${Staff} track=${t.track} clip=${clip.id} />` : html`<${Roll} band=${band} onRow=${stepping && sq.drums ? pickSound : null} data=${plays || !data || data.error ? data : { ...data, unlit: true }} />`}
       </div>`;
 }
 

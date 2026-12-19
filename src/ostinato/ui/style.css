@@ -91,6 +91,7 @@ input[type="range"] { accent-color: var(--accent); width: 160px; vertical-align:
   color: var(--muted); margin-bottom: 16px; }
 .notice p { margin: 0 0 10px; }
 .notice p:last-child { margin: 0; }
+.notice .device-choice { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* ---- track cards */
 .track {
@@ -419,6 +420,28 @@ button.play.on { color: var(--accent); border-color: var(--accent); }
 .drag-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .drag-box input { position: relative; width: 4em; border: 0; background: transparent; text-align: center; font: inherit; }
 
+/* one of several choices as an endless knob, the names sliding under it (form.js choiceKnob) */
+.choice-knob { display: flex; flex-direction: column; align-items: center; gap: 1px; width: 100%; min-width: 120px; }
+.ck-knob { cursor: ns-resize; user-select: none; touch-action: none; border-radius: 50%; outline: none; line-height: 0; }
+.ck-knob:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+.ck-knob svg { overflow: visible; }
+.ck-tick { fill: var(--muted); opacity: .45; transition: fill .15s, opacity .15s; }
+.ck-tick.on { fill: var(--accent); opacity: 1; }
+.ck-knob:hover .ck-tick:not(.on) { opacity: .75; }
+.ck-cap { fill: var(--panel); stroke: var(--beat); stroke-width: 1.2; transition: stroke .15s; }
+.ck-ptr { stroke: var(--ink); stroke-width: 2.6; stroke-linecap: round; }
+.ck-rot { transform-origin: 20px 20px; transition: transform .22s cubic-bezier(.3, 1.6, .5, 1); }
+.ck-knob:hover .ck-cap, .ck-knob.turning .ck-cap, .choice-knob.peeked .ck-cap { stroke: var(--accent); }
+.choice-knob.peeked .ck-cap { stroke-width: 2.4; }
+.ck-rail { position: relative; width: 100%; height: 20px; overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 25%, #000 75%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 25%, #000 75%, transparent); }
+.ck-strip { position: absolute; left: 0; top: 0; display: flex; gap: 12px; white-space: nowrap;
+  transition: transform .25s cubic-bezier(.2, .9, .3, 1); }
+.ck-strip.still { transition: none; }
+.ck-strip span { font-size: 12px; line-height: 20px; color: var(--muted); cursor: pointer; }
+.ck-strip span.on { color: var(--ink); font-weight: 600; font-size: 13px; }
+
 /* ---- the grid: tracks as columns, scenes as rows (grid.js) */
 .grid-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
   padding: 12px 14px; margin: 0 0 14px; }
@@ -502,6 +525,16 @@ dialog.save-as .hint { color: var(--muted); font-size: 12px; margin: 6px 0; }
 dialog.save-as .hint.warn { color: var(--warn); }
 dialog.save-as .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 
+/* ---- Ableton Live connected, waiting for the user's confirmation (header.js) */
+dialog.link-dialog { width: min(560px, 94vw); }
+dialog.link-dialog p { font-size: 14px; line-height: 1.45; margin: 0 0 10px; }
+dialog.link-dialog ul.hint { padding-left: 18px; }
+dialog.link-dialog .dialog-buttons { flex-wrap: wrap; }
+button.danger { border-radius: 8px; padding: 6px 12px; cursor: pointer; font-weight: 600; border: 1px solid transparent;
+  background: var(--warn); color: #fff; }
+button.tag { border: none; cursor: pointer; }
+.device button.small { margin-left: 8px; }
+
 /* chosen while nothing plays: it plays when the playback starts (grid.js) */
 .cell.ready .cell-play { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ok) 45%, transparent); }
 .scene-start.ready { border-style: dashed; border-color: var(--ok); }
@@ -555,8 +588,31 @@ dialog.save-as .dialog-buttons { display: flex; justify-content: flex-end; gap: 
 .gen-compact .gen-edits { margin-left: auto; display: flex; gap: 6px; }
 .gen-compact .gen-fields { column-gap: 10px; }
 .gen-compact .gen-fields select, .gen-compact .gen-fields input:not([type="checkbox"]):not([type="radio"]) { max-width: 150px; }
+/* the options at their knobs: a line of their own under Apply, groups of 4 places of a fixed width (a longer choice
+   is cut, never moving the next option), numbered as the controller's knobs */
+.gen-compact .gen-fields { order: 5; flex: 1 1 100%; align-items: flex-start; gap: 8px 18px; }
+.knob-group { display: grid; grid-template-columns: repeat(4, 160px); gap: 6px 10px; padding-left: 10px;
+  border-left: 2px solid var(--line); }
+.gen-compact .gen-fields .field.knob { flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; }
+.gen-compact .gen-fields .knob select, .gen-compact .gen-fields .knob input:not([type="checkbox"]):not([type="radio"]),
+.gen-compact .gen-fields .knob [role=spinbutton] { width: 100%; max-width: none; box-sizing: border-box; }
+.gen-compact .gen-fields .knob select { text-overflow: ellipsis; }
+.gen-fields .knob > label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.knob-n { text-transform: none; font-variant-numeric: tabular-nums;
+  font-weight: 600; color: var(--ink); }
+.knob.empty { opacity: .35; }
+/* a choice changed on a controller: its list open under it for a moment (to look at, not to click) */
+.gen-fields .knob .ctl { position: relative; }
+.peek { position: absolute; top: 100%; left: 0; right: 0; z-index: 30; max-height: 230px; overflow-y: auto;
+  margin-top: 2px; padding: 4px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: var(--shadow); font-size: 13px; pointer-events: none; }
+.peek-item { padding: 3px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.peek-item.on { background: var(--accent); color: var(--accent-ink); }
+.gen-fields .field.off { opacity: .4; }
+.knob-extra { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-left: 10px; }
 .gen-compact-foot { padding-left: 0; gap: 8px; min-height: 26px; margin-top: 2px; }
 .gen-compact-foot .gen-plan { margin: 0; flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gen-compact-foot .gen-plan.error { white-space: normal; }  /* (an error is read whole) */
 .gen-compact-foot .group { display: flex; align-items: center; gap: 6px; }
 /* the clip in the Edit view */
 .cell.edited .cell-play { outline: 2px solid var(--ink); outline-offset: 1px; }
@@ -580,3 +636,54 @@ dialog.save-as .dialog-buttons { display: flex; justify-content: flex-end; gap: 
 .main-menu-panel .mm-none { padding: 2px 10px 6px; }
 .main-menu-panel .mm-key { display: flex; gap: 6px; padding: 4px 10px 8px; }
 #notices .notice { margin: 10px 24px 0; }
+
+/* ---- the sequencer: the active clip's steps as on the Launch Control 3 (steps.js), a piece of hardware in any theme */
+button.seq-toggle { background: transparent; color: var(--ink); }
+button.seq-toggle[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.sq { margin: 8px 0 10px; padding: 10px 14px 12px; border-radius: 10px; background: #1b1c1e; color: #d7d8da; }
+.sq-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: 13px; }
+.sq-head .spacer { flex: 1; }
+.sq-pos, .sq-root { color: #8b8d91; font-variant-numeric: tabular-nums; }
+.sq-why { color: #f0a080; }
+.sq button { font: inherit; }
+.sq-page, .sq-shift { min-width: 34px; height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid #3a3c40;
+  background: #2a2b2e; color: #d7d8da; cursor: pointer; }
+.sq-page:disabled { opacity: .35; cursor: default; }
+.sq-shift.on { background: #d7d8da; color: #1b1c1e; border-color: #d7d8da; }
+.sq .ghost { color: #d7d8da; border-color: #3a3c40; }
+.sq-grid { display: grid; grid-template-columns: repeat(8, minmax(56px, 1fr)); gap: 6px 8px; justify-items: center; }
+/* (over their steps in the piano roll: a column per step, as wide as the step) */
+.sq-grid.aligned { grid-template-columns: repeat(8, var(--cell)); justify-content: start; column-gap: 0; }
+.sq-grid.aligned .sq-knob { padding: 2px 0; }
+.sq-grid.aligned .sq-knob svg { width: min(40px, calc(var(--cell) - 6px)); height: min(40px, calc(var(--cell) - 6px)); }
+.sq-grid.aligned .sq-pad { width: min(44px, calc(var(--cell) - 6px)); }
+.sq-knob { display: flex; flex-direction: column; align-items: center; gap: 1px; cursor: ns-resize; user-select: none;
+  touch-action: none; border-radius: 8px; outline: none; padding: 2px 4px; }
+.sq-knob:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+.sq-knob.off { cursor: default; opacity: .45; }
+.sq-track { fill: none; stroke: #2f3135; stroke-width: 3.5; stroke-linecap: round; }
+.sq-fill { fill: none; stroke-width: 3.5; stroke-linecap: round; }
+.sq-knob.pitch .sq-fill { stroke: #35c4d8; }
+.sq-knob.level .sq-fill { stroke: #4cd06a; }
+.sq-knob.sound .sq-fill { stroke: #d65cd6; }
+.sq-head .sq-knob.sound { padding: 0; flex-direction: row; gap: 6px; }
+.sq-knob.blank { visibility: hidden; }
+.sq-cap { fill: #2b2c30; stroke: #0c0c0d; stroke-width: 1; }
+.sq-knob:hover:not(.off) .sq-cap { stroke: #6b6e74; }
+.sq-ptr { stroke: #e9eaec; stroke-width: 2.4; stroke-linecap: round; }
+.sq-val { font: 11px/1.2 var(--mono); color: #c8c9cc; min-height: 13px; white-space: nowrap; }
+.sq-cell { display: flex; flex-direction: column; align-items: center; gap: 3px; margin-top: 4px; }
+.sq-pad { width: 44px; height: 30px; border-radius: 6px; border: 1px solid #0c0c0d; background: #2a2b2e; cursor: pointer;
+  transition: background .06s, box-shadow .06s; }
+.sq-pad:disabled { opacity: .3; cursor: default; }
+.sq-pad:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sq-pad.note.lv1 { background: #3d6cff; } .sq-pad.note.lv2 { background: #26c6da; } .sq-pad.note.lv3 { background: #3ccf5e; }
+.sq-pad.note.lv4 { background: #f2d43a; } .sq-pad.note.lv5 { background: #ff8a2a; }
+.sq-pad.note { box-shadow: 0 0 8px rgba(255, 255, 255, .18); }
+.sq-pad.hold.lv1 { background: #22366e; } .sq-pad.hold.lv2 { background: #1b5960; } .sq-pad.hold.lv3 { background: #22612f; }
+.sq-pad.hold.lv4 { background: #6b5f20; } .sq-pad.hold.lv5 { background: #6e4219; }
+.sq-pad.now { background: #f4f4f4 !important; box-shadow: 0 0 10px rgba(255, 255, 255, .7); }
+.sq-n { font: 11px var(--mono); color: #8b8d91; }
+/* (a drum row in the sequencer: a click on its label makes it the sound shown) */
+.roll text.roll-row { cursor: pointer; }
+.roll text.roll-row:hover { fill: var(--accent); text-decoration: underline; }

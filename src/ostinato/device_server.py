@@ -44,9 +44,13 @@ DEFAULT_PORT = 5317
 
 INSTRUCTIONS = """\
 Ostinato: an Ableton-inspired session player for experimenting with generative algorithms, through the ostinato
-device server. Its project (tracks, clips, scenes) plays on the virtual device, a sequencer inside this computer.
+device server. Its project (tracks, clips, scenes) plays on the device the settings choose: the virtual device, a
+sequencer inside this computer, or Ableton Live (ostinato_connect switches).
 Start with ostinato_status: it says whether the device runs, and gives an overview (tracks are numbered from 1).
 ostinato_disconnect closes the device (the project stays); ostinato_connect starts it again.
+The device server starts with no device and an empty project (kept as a new project once it is changed): the user
+chooses the device (ask them, then ostinato_connect(device=...)). Ableton Live is written to only once the user
+confirms it (ostinato_connect(confirm=True)).
 """
 
 
@@ -94,15 +98,20 @@ class DeviceManager:
         self._stop = threading.Event()
         self._last_session = None  # (the next one takes over its log)
         self._tool_names: list[str] = []
+        self._seen_device = None  # the setting "device" as last acted on (follow_settings: only a change of it)
+        self.fresh = False  # no device chosen yet since the device server started
 
     # ---- the device server's life
     def start(self) -> None:
-        self._idle()
-        try:
-            self.use_virtual()
-        except Exception:
-            log.exception("the virtual device could not be started")
-            self.closed = True
+        """At the device server's start: no device, an empty project (in its folder once it is changed). The user
+        chooses the device (the page, or ostinato_connect): it is given this project (Ableton Live only once the
+        user confirms it)."""
+        from . import settings as S
+
+        self._seen_device = S.get("device")
+        self._idle(empty=True)
+        self.closed = True
+        self.fresh = True
 
     def stop(self) -> None:
         self._stop.set()
@@ -139,17 +148,20 @@ class DeviceManager:
             self._use_tools(session)
             self._end(*old)
 
-    def _idle(self) -> None:
-        """No device (any more)."""
+    def _idle(self, empty: bool = False) -> None:
+        """No device (any more). empty: the first time, with an empty project (Session's empty)."""
         from .backends import virtual_class
         from .session import Session
 
         with self._lock:
             old = (self.backend, self.session)
             self.backend = self.backend_cls = self.session = None
+            from .events import EVENTS
+
+            EVENTS.changed()  # (the page: no device now)
             cls = virtual_class()
             if cls is not None:
-                idle = Session(cls(), previous=self._last_session)  # (never started: its tools say so)
+                idle = Session(cls(), previous=self._last_session, empty=empty)  # (never started: its tools say so)
                 self._use_tools(idle)
                 idle.close()
             self._end(*old)
@@ -189,27 +201,69 @@ class DeviceManager:
 
         backend, cls, session = self.backend, self.backend_cls, self.session
         if backend is not None and session is not None:
+            wait = ("\n\nNOT LINKED YET: " + session.confirm_text()) if session.link == "confirm" else ""
             return (f"{cls.title}: {backend.connection.status().get('firmware') or cls.firmware}.\n\n"
-                    + backend.connection.overview() + tools.status_lines(session))
+                    + backend.connection.overview() + tools.status_lines(session) + wait)
+        if self.fresh:
+            return ("No device is connected yet (the project in use is empty). Ask the user which device plays it: "
+                    "ostinato_connect(device=\"virtual\") (General MIDI sounds on this computer) or "
+                    "ostinato_connect(device=\"ableton live\"); or they choose it on the page.")
         return "The device is closed (its patterns are kept): ostinato_connect starts it."
 
-    def connect(self, port: str | None = None) -> str:
-        """Start the device, or connect it again."""
-        return self.use_virtual()
+    def connect(self, device: str | None = None) -> str:
+        """Start the device the settings choose (device: choose this one first, "virtual" / "ableton live"), or
+        connect it again."""
+        from . import settings as S
+        from .backends import configured_class
+
+        if device is not None:
+            device = device.strip().lower()
+            if device not in S.DEVICES:
+                raise ValueError(f"no device {device!r} (devices: {', '.join(S.DEVICES)})")
+            if S.Settings.load_config().values["device"] != device:
+                S.Settings.save({**S.Settings.load_config().values, "device": device})
+        with self._lock:
+            self.closed = self.fresh = False
+            self._seen_device = S.get("device")
+            cls = configured_class()
+            if cls is None:
+                raise RuntimeError("no device is available")
+            if self.backend_cls is not cls:
+                try:
+                    self._load(cls)
+                except Exception:
+                    self.closed = self.backend is None
+                    raise
+            out = self.backend.connection.connect()
+            s = self.session
+            if s is not None and s.link == "confirm":
+                out += "\n\n" + s.confirm_text()
+            return out
+
+    def follow_settings(self) -> None:
+        """The settings were saved: where they choose another device than before, that one (other settings
+        saved are no choice of a device: the one in use stays)."""
+        from . import settings as S
+        from .backends import configured_class
+
+        with self._lock:
+            if S.get("device") == self._seen_device:
+                return
+            if not self.closed and self.backend_cls is not None and configured_class() is not self.backend_cls:
+                self.connect()
+            self._seen_device = S.get("device")
 
     def use_virtual(self) -> str:
         """Work with the virtual device from now on."""
-        from .backends import virtual_class
+        return self.connect("virtual")
 
+    def confirm(self) -> str:
+        """The user confirmed that the device (Ableton Live's set) is given Ostinato's project."""
         with self._lock:
-            self.closed = False
-            if self.is_virtual():
-                return self.backend.connection.connect()
-            cls = virtual_class()
-            if cls is None:
-                raise RuntimeError("the virtual device is not available")
-            self._load(cls)
-            return self.backend.connection.connect()
+            s = self.session
+            if s is None:
+                return "The device is closed: ostinato_connect starts it."
+            return "\n".join(s.confirm_link())
 
     def disconnect(self) -> str:
         with self._lock:
@@ -223,7 +277,9 @@ class DeviceManager:
         backend, cls = self.backend, self.backend_cls
         d = {"backend": cls.name if cls else None,
              "capabilities": backend.capabilities() if backend else [],
-             "closed": self.closed, "virtual": bool(cls and cls.virtual), "tools_version": self.tools_version}
+             "closed": self.closed, "fresh": self.fresh, "virtual": bool(cls and cls.virtual),
+             "started": cls is not None,
+             "tools_version": self.tools_version}
         if backend is not None:
             d.update(backend.connection.status())
         else:
@@ -249,16 +305,28 @@ def build_mcp(manager_ref: dict):
         return await run(manager_ref["m"].status_text)
 
     @mcp.tool()
-    async def ostinato_connect() -> str:
-        """Start the device (the virtual device, a sequencer inside this computer that plays with General MIDI sounds,
-        or sends the notes to an instrument of yours: as many tracks as the project has, melodic or drums, up to 1024
-        steps each), or start it again. All other tools then work on it."""
+    async def ostinato_connect(device: str | None = None, confirm: bool = False) -> str:
+        """Start the device, or start it again. All other tools then work on it.
+        device: choose it first (kept in the settings): "virtual" (a sequencer inside this computer that plays with
+        General MIDI sounds, or sends the notes to an instrument of yours: as many tracks as the project has, melodic
+        or drums, up to 1024 steps each) or "ableton live" (Ableton Live plays the project with its own tracks and
+        instruments, through Ostinato's Remote Script: Live's n-th MIDI track, its first clip slot). Without it: the
+        device the settings choose.
+        Ableton Live is not written to until the user confirms it: this answers what Live's set has and what would
+        be replaced. Tell the user; only after they agree, call again with confirm=True (Ostinato's project is then
+        written into Live's set, and the set is marked as that project's)."""
         def use():
             try:
-                return manager_ref["m"].connect()
+                m = manager_ref["m"]
+                if confirm and device is None and m.session is not None and m.session.link == "confirm":
+                    return m.confirm()
+                out = m.connect(device)
+                if confirm:
+                    out += "\n\n" + m.confirm()
+                return out
             except Exception as e:
-                log.exception("the virtual device")
-                return f"The virtual device could not be started: {e}"
+                log.exception("the device")
+                return f"The device could not be started: {e}"
         return await run(use)
 
     @mcp.tool()
@@ -325,6 +393,9 @@ def run(port: int) -> int:
     async def api_shutdown(request: Request):
         srv = holder.get("server")
         if srv is not None:
+            from .events import EVENTS
+
+            EVENTS.close()  # (the pages' event streams end: else the server waits for them)
             srv.should_exit = True
         return JSONResponse({"stopping": True})
 
@@ -338,7 +409,8 @@ def run(port: int) -> int:
             enable_dns_rebinding_protection=True, allowed_hosts=hosts,
             allowed_origins=[f"http://{h}" for h in hosts]))
     app = ui_server.Gate(app, token, port)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on",
+                                           timeout_graceful_shutdown=3))  # (Ctrl+C: open event streams not waited for)
     holder["server"] = server
 
     manager.start()
@@ -359,7 +431,7 @@ def run(port: int) -> int:
     print(f"ostinato device server on {url}  (Ctrl+C or `ostinato-device stop` to stop)", flush=True)
     print(f"setup folder: {path.parent}", flush=True)
     print(f"browser UI: `ostinato-device ui` (or open {url}/ui/login?key=...)", flush=True)
-    print("virtual device (General MIDI)", flush=True)
+    print(f"device: {manager.backend_cls.title if manager.backend_cls else 'none'}", flush=True)
     try:
         server.run()
         if not server.started:
@@ -459,9 +531,11 @@ def status() -> int:
         return 1
     since = time.strftime("%H:%M", time.localtime(s.get("since", 0)))
     if s.get("connected"):
-        dev = f"virtual device ({s.get('port')})"
+        dev = f"{'virtual device' if s.get('virtual') else s.get('firmware')} ({s.get('port')})"
     elif s.get("backend"):
         dev = f"device not connected ({s.get('sync')})"
+    elif s.get("fresh"):
+        dev = "no device yet (choose one on the page, or ostinato_connect)"
     else:
         dev = "the device is closed (ostinato_connect starts it)"
     ver = s.get("version")

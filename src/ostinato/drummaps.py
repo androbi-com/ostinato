@@ -1,11 +1,12 @@
-"""Drum maps for an external sound: which drum voice each MIDI note (key) plays, and ready-made ones (presets).
+"""Drum maps: which drum voice each MIDI note (key) of an instrument plays, and ready-made ones (presets). A drum
+track's map (drumkit.py) turns the voices its patterns hold (General MIDI notes, gm.DRUMS) into the keys sent to the
+device, whatever the device: the virtual one's sound, an external instrument, Ableton Live; and the keys an edit on the
+device brings back into voices.
 
-A map is {note: voice name}; a voice on no key is not played. The patterns hold General MIDI notes (gm.DRUMS); the
-player gets {General MIDI note: note sent, -1: not sent}.
-
-The presets are in defaults/drummaps.json (and a drummaps.json of the user's next to the virtual device's settings,
-which adds presets or replaces those of the same name): name; cols (pads to a row, the first row at the bottom; 0: a
-piano); keys in pad order, each a note, an optional label (the pad's name: A01, Slot 1) and an optional voice.
+A map is {note: voice name}. The presets are in defaults/drummaps.json (and a drummaps.json of the user's in the setup
+folder, which adds presets or replaces those of the same name; the one next to the virtual device's settings, of
+before, too): name; cols (pads to a row, the first row at the bottom; 0: a piano); keys in pad order, each a note, an
+optional label (the pad's name: A01, Slot 1) and an optional voice.
 
 Shipped: General MIDI; "MPC classic (bank A)", the note map of the classic MPCs (Pad Note Map preset "Classic MPC"),
 which uses General MIDI's drum notes; "MPC chromatic C1 (bank A)", the same sounds on the same pads, the pads sending
@@ -19,17 +20,24 @@ import json
 import logging
 from pathlib import Path
 
-from . import gm
+from .backends.virtual_gm import gm
 
-log = logging.getLogger("ostinato.virtual")
+log = logging.getLogger("ostinato.drums")
 
 DEFAULT = "General MIDI"
 SHIPPED = Path(__file__).resolve().parent / "defaults" / "drummaps.json"
-_cache: dict = {}
+_loaded: dict = {}  # (the presets as loaded from the files of one setup folder: load(), reload())
 
 
 def user_path() -> Path:
-    from ...config import backend_dir
+    from .config import config_dir
+
+    return config_dir() / "drummaps.json"
+
+
+def old_user_path() -> Path:
+    """Where the user's presets were when only the virtual device had drum maps (still read)."""
+    from .config import backend_dir
 
     return backend_dir("virtual_gm") / "drummaps.json"
 
@@ -76,23 +84,32 @@ def _read(path: Path, problems: list[str]) -> list[dict]:
 
 
 def load() -> tuple[dict[str, dict], list[str]]:
-    """The presets, by name (the shipped ones, then the user's), and what was wrong in the files."""
-    paths = (SHIPPED, user_path())
-    stamp = tuple((str(q), q.stat().st_mtime if q.exists() else None) for q in paths)
-    if _cache.get("stamp") != stamp:
-        problems: list[str] = []
-        presets: dict[str, dict] = {}
-        for q in paths:
-            for x in _read(q, problems):
-                name = x.pop("name")
-                same = next((n for n in presets if n.lower() == name.lower()), None)  # (replaced, whatever the case)
-                presets[same or name] = x
-        if DEFAULT not in presets:
-            presets = {DEFAULT: {"keys": dict(gm.DRUMS), "labels": {}, "pads": [], "cols": 0}, **presets}
-        for msg in problems:
-            log.warning("drum map presets: %s", msg)
-        _cache.update(stamp=stamp, presets=presets, problems=problems)
-    return _cache["presets"], _cache["problems"]
+    """The presets, by name (the shipped ones, then the user's), and what was wrong in the files: as loaded (the
+    first time, or after reload()) from the setup folder in use."""
+    from .config import config_dir
+
+    if _loaded.get("dir") != config_dir():
+        reload()
+    return _loaded["presets"], _loaded["problems"]
+
+
+def reload() -> None:
+    """Read the preset files again (the drums settings page is opened, or Ostinato changed them)."""
+    from .config import config_dir
+
+    problems: list[str] = []
+    presets: dict[str, dict] = {}
+    for q in (SHIPPED, old_user_path(), user_path()):
+        for x in _read(q, problems):
+            name = x.pop("name")
+            same = next((n for n in presets if n.lower() == name.lower()), None)  # (replaced, whatever the case)
+            presets[same or name] = x
+    if DEFAULT not in presets:
+        presets = {DEFAULT: {"keys": dict(gm.DRUMS), "labels": {}, "pads": [], "cols": 0}, **presets}
+    for msg in problems:
+        log.warning("drum map presets: %s", msg)
+    _loaded.clear()
+    _loaded.update(dir=config_dir(), presets=presets, problems=problems)
 
 
 def presets() -> dict[str, dict]:

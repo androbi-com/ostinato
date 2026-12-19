@@ -54,7 +54,7 @@ class View:
     bank: int  # the first track of the bank (1-based)
     active: int | None
     algorithm: str | None
-    params: list[Param] = field(default_factory=list)
+    params: list[Param | None] = field(default_factory=list)  # the option at each knob (16; None: none there)
     values: list = field(default_factory=list)  # (the params' values)
     playing: bool | None = None
     undo: int = 0
@@ -62,6 +62,7 @@ class View:
     scenes: list[str] = field(default_factory=list)  # the project's first 8 (what "scene N" starts)
     scene: str | None = None  # the one started last
     cued: str | None = None  # the one that starts at the switch
+    steps: dict | None = None  # the step mode (Hub.steps_state; None: off)
 
 
 class Controller(Setup):

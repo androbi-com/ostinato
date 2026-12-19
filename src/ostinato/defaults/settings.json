@@ -1,5 +1,7 @@
 {
   "_doc": "Ostinato's own settings. An environment variable (named with each setting) or a command-line option of ostinato-device wins over this file. Keys starting with _ are comments.",
+  "device": "virtual",
+  "_device": "What plays Ostinato's project: the virtual device (General MIDI sounds, or an instrument of yours over MIDI), or Ableton Live (its tracks and instruments, through Ostinato's Remote Script; see Settings, Ableton Live). Used at once. (OSTINATO_DEVICE)",
   "projects_folder": "",
   "_projects_folder": "Where the projects are kept (a folder per project, its sequences inside); empty: Ostinato in your Documents folder. (OSTINATO_PROJECTS_DIR)",
   "staff_names": false,
@@ -15,8 +17,9 @@
   "log_level": "INFO",
   "_log_level": "How much the device server writes to its log. From the next start of the device server. (OSTINATO_LOG)",
   "_ui": {
-    "labels": {"sequence_switch": {"pattern": "the end of the pattern", "bar": "the next bar", "beat": "the next beat", "now": "now"}},
+    "labels": {"device": {"virtual": "the virtual device", "ableton live": "Ableton Live"}, "sequence_switch": {"pattern": "the end of the pattern", "bar": "the next bar", "beat": "the next beat", "now": "now"}},
     "choices": {
+      "device": ["virtual", "ableton live"],
       "log_level": ["DEBUG", "INFO", "WARNING", "ERROR"],
       "sequence_switch": ["pattern", "bar", "beat", "now"]
     }

@@ -103,9 +103,10 @@ class Tray:
             if self.proc is not None and self.proc.poll() is not None:
                 return "off", "Ostinato stopped (see the log)"
             return "off", "Starting Ostinato..."
-        if s.get("virtual"):
-            return "ok" if s.get("connected") else "wait", "Virtual device"
-        return "wait", "The virtual device is closed"
+        if s.get("started", s.get("virtual")):
+            name = "Virtual device" if s.get("virtual") else (s.get("firmware") or "Device")
+            return "ok" if s.get("connected") else "wait", name if s.get("connected") else f"{name}: {s.get('sync')}"
+        return "wait", "No device yet: choose one on the page" if s.get("fresh") else "The device is closed"
 
     def status_text(self, _item=None) -> str:
         return self.state()[1]
@@ -125,7 +126,7 @@ class Tray:
             webbrowser.open(ui_url(info))
 
     def virtual(self, _item=None) -> bool:
-        return bool(self.status and self.status.get("virtual"))
+        return bool(self.status and self.status.get("started", self.status.get("virtual")))
 
     def use_virtual(self, *_):
         threading.Thread(target=self._post, args=("/api/ui/virtual",), daemon=True).start()
@@ -194,9 +195,9 @@ class Tray:
             Item("Open Ostinato", self.open_page, default=True, enabled=self.running),
             Item(self.status_text, None, enabled=False),
             Menu.SEPARATOR,
-            Item("Start the virtual device", self.use_virtual,
+            Item("Start the device", self.use_virtual,
                  visible=lambda _: self.running() and not self.virtual()),
-            Item("Close the virtual device", self.close_virtual, visible=lambda _: self.running() and self.virtual()),
+            Item("Close the device", self.close_virtual, visible=lambda _: self.running() and self.virtual()),
             Item("Open the settings folder", self.open_folder),
             Item("Show the log", self.open_log),
             Menu.SEPARATOR,

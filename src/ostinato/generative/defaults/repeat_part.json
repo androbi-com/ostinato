@@ -1,0 +1,117 @@
+{
+  "_doc": "repeat_part: a part of the track's own melody (repeat_from..repeat_to) played again at repeat_at, adapted to the chords there (of another track, or of a progression): each note keeps its role on its chord, the rhythm and the shape are kept, as closely as fidelity says. Copy this file to your setup folder and change any value; keys starting with _ are comments.",
+  "harmony": "auto",
+  "_harmony": "Where the chords come from: \"auto\" (the first other track with chords), a track number, one of chord_progression's progressions by name (ii-V7-I, I-V-vi-IV, 12-bar blues...), or \"custom\" (the roman numerals in progression).",
+  "progression": "I vi IV V7",
+  "_progression": "With harmony \"custom\": the progression in roman numerals (\"I vi IV V7\"); its chords fill the pattern's length.",
+  "repeat_from": 1,
+  "_repeat_from": "The part's first step (1 is the first).",
+  "repeat_to": 16,
+  "_repeat_to": "Its last step.",
+  "repeat_at": 0,
+  "_repeat_at": "Where it plays again: its first step there (0: right after the part). The notes there are replaced; the pattern grows if it must (the plan offers the length).",
+  "fidelity": 0.8,
+  "_fidelity": "How closely the repeat follows the part: 1, each note plays its role (chord tone, step from it) on the new chord exactly; lower, it may move to fit and sing better, keeping the rhythm and the shape.",
+  "style": "singable",
+  "_style": "How freely the repeat may move where it departs from the part: \"smooth\" (mostly steps), \"singable\", \"wide\" (leaps welcome).",
+  "method": "sample",
+  "_method": "\"sample\": a new melody every run (seed: repeatable); \"best\": the most likely melody, the same every run.",
+  "variety": 1.0,
+  "_variety": "Below 1: calmer (the likely moves more likely); above 1: bolder.",
+  "weights": {
+    "chord_tone": 1.0,
+    "scale_tone_strong": 0.08,
+    "scale_tone_weak": 0.4,
+    "outside": 0.01,
+    "center_pull": 0.5
+  },
+  "_weights": "How a note fits its place, where the repeat departs from the part: a chord tone; a scale tone on a beat (strong) or between beats (weak); a note outside the key (center_pull: not used here).",
+  "scale_source": "auto",
+  "_scale_source": "Where the key comes from: \"own\" (the track's), \"auto\" (its own, or borrowed from the first other track with a scale), or a track number.",
+  "seed": null,
+  "_seed": "null: a different repeat every run (method sample); a number: repeatable.",
+  "_ui": {
+    "choices": {
+      "harmony": [
+        "auto",
+        "#track",
+        "#progression",
+        "custom"
+      ],
+      "style": [
+        "smooth",
+        "singable",
+        "wide"
+      ],
+      "method": [
+        "sample",
+        "best"
+      ],
+      "scale_source": [
+        "auto",
+        "own",
+        "#track"
+      ]
+    },
+    "show_if": {
+      "progression": {
+        "harmony": "custom"
+      }
+    },
+    "ranges": {
+      "repeat_from": [
+        1,
+        1024,
+        1
+      ],
+      "repeat_to": [
+        1,
+        1024,
+        1
+      ],
+      "repeat_at": [
+        0,
+        1024,
+        1
+      ],
+      "fidelity": [
+        0,
+        1,
+        0.05
+      ],
+      "variety": [
+        0.25,
+        4,
+        0.05
+      ],
+      "weights.chord_tone": [
+        0,
+        1,
+        0.01
+      ],
+      "weights.scale_tone_strong": [
+        0,
+        1,
+        0.01
+      ],
+      "weights.scale_tone_weak": [
+        0,
+        1,
+        0.01
+      ],
+      "weights.outside": [
+        0,
+        1,
+        0.01
+      ],
+      "weights.center_pull": [
+        0,
+        4,
+        0.05
+      ]
+    },
+    "placeholders": {
+      "repeat_at": "0: right after the part"
+    }
+  }
+}

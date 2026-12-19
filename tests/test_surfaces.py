@@ -9,7 +9,7 @@ from ostinato.surfaces import launch_control_3 as L
 from ostinato.surfaces.base import parse_spec, relative, spec_of
 from ostinato.surfaces.hub import Choices, Hub
 from ostinato.surfaces.mapped import Mapped
-from ostinato.surfaces.params import Param, describe
+from ostinato.surfaces.params import Param, describe, layout
 
 
 # ---------------------------------------------------------------------- params
@@ -30,9 +30,33 @@ def test_describe_follows_the_form():
     schema = {"mode": "a", "deep": {"x": 1, "y": 0.5}, "seed": None, "names": ["p"],
               "_ui": {"choices": {"mode": ["a", "b"], "follow": ["#track"]}, "ranges": {"deep.*": [0, 10, 1]},
                       "show_if": {"deep.y": {"mode": "b"}}, "placeholders": {"seed": "empty: random"}}}
-    ps = describe(schema, ("mode", "deep", "names"), {"mode": "a", "deep": {"x": 1, "y": 0.5}})
-    assert [p.path for p in ps] == ["mode", "deep.x"]  # (y hidden by mode a; a list: the page only)
-    assert describe(schema, ("deep",), {"mode": "b", "deep": {}})[1].path == "deep.y"
+    slots = layout(schema, ("mode", "deep", "names"))
+    assert slots[:3] == ["mode", "deep.x", "deep.y"] and slots[3:] == [None] * 13  # (a list: the page only)
+    ps = describe(schema, slots, {"mode": "a", "deep": {"x": 1, "y": 0.5}})
+    assert [p.path for p in ps[:3]] == ["mode", "deep.x", "deep.y"] and ps[3] is None
+    assert ps[2].off == "only with mode b" and not ps[1].off  # (y: there all the same, out of use with mode a)
+    assert not describe(schema, slots, {"mode": "b", "deep": {}})[2].off
+    assert layout(schema, ("mode", "deep"), ("deep.y", None, "mode"))[:4] == ["deep.y", None, "mode", None]
+
+
+def test_knobs_stay_put(rig):
+    # an option's knob is the same whatever the others' values: bass line's approach stays on knob 3
+    hub, s = rig
+    for rhythm in ("style", "follow kick"):
+        hub.choices.set_options(1, "bass_line", {"rhythm": rhythm})
+        params, _, _ = hub.options(1, "bass_line")
+        assert [p.path if p else None for p in params[:9]] == ["harmony", "style", "approach", "register", "rhythm",
+                                                               "guide", "match", "extra_notes", "repeat"]
+        assert bool(params[5].off) == (rhythm == "style")
+    hub.choices.set_active(1)
+    hub.choices.choose(1, "bass_line")
+    hub.choices.set_options(1, "bass_line", {"rhythm": "style"})
+    hub.turn_param(5, 1)  # (guide: out of use with the style's own rhythm)
+    assert hub.message.startswith("guide: only with rhythm") and hub.options(1, "bass_line")[1][5] == "auto"
+    hub.turn_param(12, 1)
+    assert hub.message == "knob 13: nothing on it"
+    names = hub.options(1, "bass_line")[0][0].choices  # (harmony: the progressions by name, then custom)
+    assert names[0] == "auto" and "ii-V7-I" in names and names[-1] == "custom"
 
 
 def test_messages():
@@ -58,6 +82,7 @@ def rig(cfgdir):
     s = Session(b)
     hub = Hub(Manager(s), Choices(cfgdir / "choices.json"))
     yield hub, s
+    s.save_pending()  # (a knob's save still to come: not into the next test's folder)
     b.stop()
 
 
@@ -73,6 +98,10 @@ def lc3(hub):
 def feed(hub, d, *msgs):
     for m in msgs:
         d.receive(list(m))
+    while not hub._q.empty():  # (what the hub's thread would run: e.g. the knobs' turns, gathered)
+        item = hub._q.get()
+        if item:
+            item[0](*item[1])
     hub._show()
 
 
@@ -81,7 +110,7 @@ def test_lc3_mixer(rig):
     d = lc3(hub)
     assert [0x9F, 0x0C, 0x7F] in d.out and [0xB6, 0x45, 0x7F] in d.out and [0xB6, 0x48, 0x7F] in d.out
     pan, level = s.track_pan(1).value, s.track_level(2).value
-    feed(hub, d, [0xBF, 77, 65], [0xBF, 86, 62])  # (upper row: pan of track 1; lower row: level of track 2)
+    feed(hub, d, [0xBF, 85, 65], [0xBF, 78, 62])  # (second row of CCs: pan of track 1; first row: level of track 2)
     assert s.track_pan(1).value == pan + 2 and s.track_level(2).value == level - 2
     feed(hub, d, [0xB0, 37, 127])
     assert s.track_muted(1)
@@ -103,10 +132,10 @@ def test_lc3_control_mode_and_actions(rig):
     algo = hub.algorithm(1)
     params, values, _ = hub.options(1, algo)
     assert params
-    feed(hub, d, [0xBF, 78, 65])  # (encoder 2: the first option)
+    feed(hub, d, [0xBF, 77, 65])  # (encoder 1: the first option)
     p, v = hub.options(1, algo)[0][0], hub.options(1, algo)[1][0]
     assert v == p.stepped(values[0], 1) and hub.choices.options(1, algo)  # (kept for the track)
-    assert any(m[:9] == L.HDR + [0x06, L.ROW1[0], 1] for m in d.out)  # (encoder 1's display: the algorithm)
+    assert any(m[:9] == L.HDR + [0x06, L.ROW1[0], 1] for m in d.out)  # (encoder 1's display: its option)
     feed(hub, d, [0xB0, 37, 127])  # (Generate)
     assert s.undo_depth(1) == 1
     feed(hub, d, [0xB0, 39, 127])  # (Clear: needs Shift)
@@ -114,9 +143,11 @@ def test_lc3_control_mode_and_actions(rig):
     feed(hub, d, [0xB0, 38, 127])  # (Undo)
     assert s.undo_depth(1) == 0
     algos = hub.algorithms(1)
-    feed(hub, d, [0xBF, 77, 65])  # (encoder 1: the next algorithm)
+    feed(hub, d, [0xB0, 107, 127])  # (Page down: the next algorithm)
     assert hub.algorithm(1) == algos[algos.index(algo) + 1]
-    feed(hub, d, [0xBF, 77, 1])  # (far back: the first, no wrap)
+    feed(hub, d, *[[0xB0, 106, 127]] * (len(algos) + 2))  # (Page up, far back: the first, no wrap)
+    assert hub.algorithm(1) == algos[0]
+    feed(hub, d, [0xB6, 0x1E, 1], [0xB0, 107, 127])  # (in Mixer mode, Page is the bank again)
     assert hub.algorithm(1) == algos[0]
 
 
@@ -188,3 +219,61 @@ def test_actions_of_before_are_scenes():
     cfg = Controller.check({"control_buttons": {"1": "sequence 2", "2": "undo"}, "mapping": {"sequence 1": "cc 1/20"},
                             "enabled": True}, [])
     assert cfg == {"control_buttons": {"1": "scene 2", "2": "undo"}, "mapping": {"scene 1": "cc 1/20"}, "enabled": True}
+
+
+def test_lc3_turns_gathered(rig, monkeypatch):
+    hub, s = rig
+    d = lc3(hub)
+    level = s.track_level(1).value
+    calls = []
+    real = s.set_track_level
+    monkeypatch.setattr(s, "set_track_level", lambda *a, **k: (calls.append(a), real(*a, **k))[1])
+    feed(hub, d, *[[0xBF, 77, 65]] * 10)  # (ten ticks of track 1's level knob while the device is busy)
+    assert len(calls) == 1 and s.track_level(1).value == level + 10
+
+
+def test_lc3_absolute_knob_no_jump(rig):
+    # the controller sends absolute values (its own, e.g. 1 for a new track's knob): a step, never a jump
+    hub, s = rig
+    d = lc3(hub)
+    n = s.add_track("melodic")
+    feed(hub, d)
+    level = s.track_level(n).value
+    cc = L.LEVEL_ROW[n - 1]
+    x = round((level - s.track_level(n).min) * 127 / (s.track_level(n).max - s.track_level(n).min))
+    assert [0xBF, cc, x] in d.out  # (the knob is told where the track is)
+    feed(hub, d, [0xBF, cc, x - 1])
+    assert s.track_level(n).value == level - 1
+    d.knob.clear()  # (a controller that kept its own value: the first message only sets where it is)
+    feed(hub, d, [0xBF, cc, 1], [0xBF, cc, 0])
+    assert s.track_level(n).value == level - 2
+
+
+def test_lc3_function_page_track(rig):
+    # as in Live: Function cycles the buttons (mute -> solo -> active track -> mute), Track < > the active track
+    hub, s = rig
+    d = lc3(hub)
+    feed(hub, d, [0xB0, 66, 127], [0xB0, 66, 0])
+    assert d.buttons == "solo"
+    feed(hub, d, [0xB0, 38, 127])
+    assert s.track_soloed(2)
+    feed(hub, d, [0xB0, 66, 127], [0xB0, 37, 127])
+    assert d.buttons == "active" and hub.choices.active == 1
+    feed(hub, d, [0xB0, 102, 127])  # (Track >)
+    assert hub.choices.active == 2
+    feed(hub, d, [0xB0, 103, 127])  # (Track <)
+    assert hub.choices.active == 1
+    feed(hub, d, [0xB0, 66, 127])
+    assert d.buttons == "mute"
+
+
+def test_lc3_title_follows_function(rig):
+    # the stationary display names the buttons' function, and is triggered so the new title is drawn
+    hub, s = rig
+    d = lc3(hub)
+    feed(hub, d)
+    d.out.clear()
+    feed(hub, d, [0xB0, 66, 127])
+    title = L.HDR + [0x06, L.STATIONARY, 0] + L.text("Mix 1-8 solo") + [0xF7]
+    assert title in d.out
+    assert d.out.index(L.HDR + [0x04, L.STATIONARY, 0x7F, 0xF7]) > d.out.index(title)

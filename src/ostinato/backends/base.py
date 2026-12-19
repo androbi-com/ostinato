@@ -9,16 +9,20 @@ part names, without `writer` the writing tools are not offered at all.
 | connection    | Connection       | connect / disconnect / status (always present)             |
 | tracks        | Tracks           | the tracks, with their kind                                |
 | writer        | SequenceWriter   | write a Sequence (within the device's WriteLimits)         |
+| reader        | SequenceReader   | a track's sequence as edited on the device ("sequence")    |
 | instruments   | InstrumentInfo   | a track's sound name                                       |
 | tempo         | TempoInfo        | tempo and time signature                                   |
 | tempo_control | TempoControl     | set the tempo                                              |
+| keys          | KeyControl       | a key of the device's own (Live 12's scale), read and set  |
 | changes       | ChangeFeed       | notices of edits made on the device                        |
 | mixer         | TrackMixer       | read / set a track's mute state, level and pan             |
 | sounds        | SoundSelector    | the sounds a track can take (presets, kits) and set one    |
 | transport     | TransportControl | play / stop, and whether it plays                          |
 
 The device plays each of Ostinato's tracks on its track of the same number: it is given their kinds
-(`set_track_kinds`) before the sequence is written. Extra tools only one backend has come from `extra_tools()`.
+(`set_track_kinds`) before the sequence is written. A device that can be edited itself (Ableton Live) says so with a
+"sequence" event for the track, and `reader` gives what it has then. Extra tools only one backend has come from
+`extra_tools()`.
 (Capabilities a hardware device had once, and how it was found on the MIDI ports: see DeviceFM-1.md.)
 """
 from __future__ import annotations
@@ -47,6 +51,10 @@ class SequenceWriter(Protocol):
     def write(self, track: int, seq: Sequence, label: str = "") -> WriteReport: ...  # the whole track's sequence
 
 
+class SequenceReader(Protocol):
+    def read(self, track: int) -> Sequence | None: ...  # as the device has it now (grooves in); None: it has none
+
+
 class InstrumentInfo(Protocol):
     def instrument(self, track: int) -> str | None: ...
 
@@ -60,6 +68,13 @@ class TempoControl(Protocol):
     def tempo_range(self) -> tuple[float, float, float] | None: ...  # (min, max, step) in BPM; None: cannot be set now
     def set_tempo(self, bpm: float) -> float: ...  # (within the range) -> the tempo as the device took it
     def tempo_note(self) -> str | None: ...  # why the tempo may not be heard (e.g. an external clock), or None
+
+
+class KeyControl(Protocol):
+    def available(self) -> bool: ...  # whether the device has a key now (Live 12; not Live 11)
+    def device_key(self) -> tuple[int, str] | None: ...  # its key as Ostinato's (root, scale); None: not one of them
+    def device_key_text(self) -> str: ...  # the device's, in its own words
+    def set_device_key(self, root: int, scale: str) -> None: ...  # ("chromatic": none); ValueError: it cannot
 
 
 class ChangeFeed(Protocol):
@@ -102,9 +117,11 @@ class Backend:
     connection: Connection
     tracks: Tracks | None = None
     writer: SequenceWriter | None = None
+    reader: SequenceReader | None = None
     instruments: InstrumentInfo | None = None
     tempo: TempoInfo | None = None
     tempo_control: TempoControl | None = None
+    keys: KeyControl | None = None
     changes: ChangeFeed | None = None
     mixer: TrackMixer | None = None
     sounds: SoundSelector | None = None
@@ -118,8 +135,8 @@ class Backend:
         raise NotImplementedError
 
     def capabilities(self) -> list[str]:
-        return [n for n in ("tracks", "writer", "instruments", "tempo", "tempo_control", "changes", "mixer", "sounds",
-                            "transport") if getattr(self, n) is not None]
+        return [n for n in ("tracks", "writer", "reader", "instruments", "tempo", "tempo_control", "keys", "changes",
+                            "mixer", "sounds", "transport") if getattr(self, n) is not None]
 
     def setups(self) -> list:
         """The backend's own JSON setups (ostinato.setup.Setup subclasses), for settings forms."""

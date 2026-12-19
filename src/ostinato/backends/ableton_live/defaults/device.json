@@ -1,0 +1,28 @@
+{
+  "_doc": "Ableton Live as Ostinato's device: Ostinato's track n plays on Live's n-th MIDI track, in its first clip slot (the first scene's row). Keys starting with _ are comments.",
+  "port": 9888,
+  "_port": "The port Ostinato's Remote Script listens on, inside Live (on this computer only). Live must read the script again after a change (start Live again).",
+  "create_tracks": true,
+  "_create_tracks": "Add MIDI tracks to Live's set where it has fewer than Ostinato's project.",
+  "favorites": {
+    "_open": true,
+    "_empty_ok": true,
+    "Instruments": "instruments",
+    "Drums": "drums"
+  },
+  "_favorites": "The instruments a track's sound can be chosen from (the track's sound menu): a name, and where it is in Live's browser: instruments/Operator, drums/909 Core Kit, user_library/Presets/Instruments/My Pad, plugins/VST3/Vendor/Synth... (folders as the browser shows them; a file's extension may be left out). A plug-in can be followed by | and one of its programs, as Live lists them in the plug-in's title bar: plugins/VST/Synth | Warm Bass. Choosing one loads it in Live in place of the track's instrument (its effects stay). A folder (or an instrument) brings everything inside it: \"instruments\" is all of Live's instruments with their presets, \"drums\" its kits; the track's sound menu shows them folder by folder. Drum-folder items are offered to drum tracks only.",
+  "instrument_guide": {
+    "_open": true,
+    "_empty_ok": true,
+    "_texts": true
+  },
+  "_instrument_guide": "What to load for a generic instrument, whatever the style: a name (\"Bongos (traditional)\", \"Nylon guitar, lead\"), and where it is in Live's browser, written as a favorite: plugins/VST3/Vendor/Percussion | Bongos Natural. Or an object: {\"path\": ..., \"aliases\": [\"bongo\", \"bongos\"], \"notes\": \"high drum on C3\", \"kind\": \"drums\" or \"melodic\"}. Claude looks an instrument up here (ostinato_instrument_guide) before choosing one, and can add to it (ostinato_instrument_guide_set). Every entry is also in the track's sound menu, as \"Instrument guide\".",
+  "transpose": {
+    "_open": true,
+    "_empty_ok": true,
+    "_texts": true
+  },
+  "_transpose": "Instruments that sound an octave (or so) away from the notes they get, e.g. a bass plug-in that plays as bass is written, an octave below: a part of the instrument's name as Live shows it on the track (\"MODO BASS\"), and the semitones Ostinato's notes are moved on their way to it (+12: an octave up; -12: down). Ostinato keeps the notes as they sound: its algorithms, staffs and exports are not moved; an edit made in Live comes back moved back.",
+  "user_library": "",
+  "_user_library": "Live's User Library folder, where the Remote Script is installed; empty: Live's default (Documents/Ableton/User Library; on a Mac Music/Ableton/User Library)."
+}

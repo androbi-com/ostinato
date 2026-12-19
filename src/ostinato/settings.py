@@ -14,6 +14,7 @@ from .setup import Setup
 
 # setting -> the environment variable that wins over it
 ENV = {
+    "device": "OSTINATO_DEVICE",
     "projects_folder": "OSTINATO_PROJECTS_DIR",
     "staff_names": "OSTINATO_STAFF_NAMES",
     "chord_symbols": "OSTINATO_CHORD_SYMBOLS",
@@ -24,6 +25,7 @@ ENV = {
 }
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 SWITCH_AT = ("pattern", "bar", "beat", "now")
+DEVICES = ("virtual", "ableton live")
 
 
 class Settings(Setup):
@@ -42,6 +44,10 @@ class Settings(Setup):
         if cfg["log_level"] not in LOG_LEVELS:
             notes.append(f"log_level: one of {', '.join(LOG_LEVELS)}; using {d['log_level']}")
             cfg["log_level"] = d["log_level"]
+        cfg["device"] = cfg["device"].strip().lower()
+        if cfg["device"] not in DEVICES:
+            notes.append(f"device: one of {', '.join(DEVICES)}; using {d['device']}")
+            cfg["device"] = d["device"]
         if cfg["sequence_switch"] not in SWITCH_AT:
             notes.append(f"sequence_switch: one of {', '.join(SWITCH_AT)}; using {d['sequence_switch']}")
             cfg["sequence_switch"] = d["sequence_switch"]

@@ -25,7 +25,7 @@ from ...setup import Setup
 from ...states import seq_from_dict, seq_to_dict
 from ..base import Backend
 from ...music import scales as SC
-from . import drummaps as DM
+from ... import drummaps as DM
 from . import gm
 from .link import PlayerGone, PlayerLink
 
@@ -50,9 +50,6 @@ class DeviceSetup(Setup):
             notes.append("drum_channel: a channel is 1-16; using 10")
             cfg["drum_channel"] = 10
         cfg["more_outputs"] = [x.strip() for x in cfg["more_outputs"] if isinstance(x, str) and x.strip()]
-        keys = DM.check(cfg["drum_keys"], notes)
-        cfg["drum_keys"] = DM.as_setting(keys)
-        cfg["drum_preset"] = DM.which(keys, cfg["drum_preset"])  # (the preset they come from: its labels, pads)
         if not 0 <= cfg["latency_ms"] <= 500:
             notes.append("latency_ms: 0-500")
             cfg["latency_ms"] = max(0, min(500, int(cfg["latency_ms"])))
@@ -71,14 +68,26 @@ class DeviceSetup(Setup):
 
     @classmethod
     def _migrate(cls) -> None:
-        """An older drum map (voice -> note) in the user's file becomes the drum keys (note -> voice); the channels of
-        the four tracks of before, the drum channel (track 4's)."""
+        """An older drum map (voice -> note) in the user's file becomes the drum keys (note -> voice: drumkit's
+        DrumSetup takes them from here, as My map); the channels of the four tracks of before, the drum channel (track
+        4's)."""
         import json
 
         path = cls.user_path()
         try:
             d = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            return
+        if isinstance(d, dict) and "drum_keys" in d and "drum_map" not in d:  # (the drums settings' now: My map)
+            from ...drumkit import DrumSetup
+
+            DrumSetup.migrate_from_device()
+            for k in ("drum_keys", "_drum_keys", "drum_preset", "_drum_preset"):
+                d.pop(k, None)
+            try:
+                path.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+            except OSError as e:
+                log.warning("%s: %s", path, e)
             return
         if isinstance(d, dict) and isinstance(d.get("channels"), dict):
             ch = d.pop("channels").get("track_4")
@@ -105,10 +114,13 @@ class DeviceSetup(Setup):
             path.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
         except OSError as e:
             log.warning("%s: %s", path, e)
+            return
+        if "drum_keys" in d:
+            cls._migrate()  # (and on: the drum keys to the drums settings)
 
     @classmethod
     def describe(cls) -> dict:
-        """With the choices there are now: this computer's MIDI ports; the drum maps' presets and voices."""
+        """With the choices there are now: this computer's MIDI ports."""
         from ...midi import base_name, list_ports
 
         d = super().describe()
@@ -122,65 +134,14 @@ class DeviceSetup(Setup):
         choices["output"] = list(dict.fromkeys(["auto", "none", *ports, d["values"]["output"]]))
         choices["more_outputs"] = list(dict.fromkeys([*ports, *d["values"]["more_outputs"]]))
         choices["clock_input"] = list(dict.fromkeys(["", *ins, d["values"]["clock_input"]]))
-        ui = d["schema"]["_ui"]
-        ui["presets"] = {"drum_keys": {name: {"keys": DM.as_setting(p["keys"]),
-                                              "labels": {str(n): x for n, x in p["labels"].items()},
-                                              "pads": list(p["pads"]), "cols": p["cols"]}
-                                       for name, p in DM.presets().items()}}
-        ui["voices"] = {"drum_keys": [v for _, v in sorted(gm.DRUMS.items())]}
-        d["notes"] = d["notes"] + [f"drum map presets: {p}" for p in DM.load()[1]]
         return d
-
-
-def drum_map(preset: str | None = None, assign: dict | None = None) -> str:
-    """Read or change the drum keys of the settings: load a preset, then give keys their voices.
-    -> the map in words (and what could not be done)."""
-    c = DeviceSetup.load_config().values
-    base = c["drum_preset"]
-    keys = {int(n): v for n, v in c["drum_keys"].items()}
-    notes: list[str] = []
-    ps = DM.presets()
-    if preset:
-        want = preset.strip().lower()
-        name = next((p for p in ps if p.lower() == want), None) or \
-            next((p for p in ps if want in p.lower()), None)
-        if name is None:
-            raise ValueError(f"no preset {preset!r} (presets: {', '.join(ps)})")
-        base, keys = name, dict(ps[name]["keys"])
-    labels = ps.get(base, {}).get("labels", {})
-    for spec, voice in (assign or {}).items():
-        try:
-            n = DM.parse_key(spec, labels)
-            v = DM.parse_voice(voice) if voice and str(voice).strip() not in ("-", "—", "none", "off") else None
-        except ValueError as e:
-            notes.append(str(e))
-            continue
-        keys = {k: x for k, x in keys.items() if k != n and x != v}  # (a voice on one key at most)
-        if v:
-            keys[n] = v
-    if preset or assign:
-        conf = DeviceSetup.save({**c, "drum_keys": DM.as_setting(keys), "drum_preset": base})
-        notes += conf.notes
-        c = conf.values
-        base, keys = c["drum_preset"], {int(n): v for n, v in c["drum_keys"].items()}
-    p = ps.get(base, {})
-    shown = sorted(set(keys) | set(p.get("labels", {})))
-    name = lambda n: f"{SC.note_name(n)} ({n})"
-    lines = [f"Drum keys from preset {base!r}" + (", changed" if DM.edited(keys, base) else "")
-             + f": {len(keys)} of {len(gm.DRUMS)} drum voices on keys (a voice on no key is not played)."]
-    for n in shown:
-        lab = p.get("labels", {}).get(n)
-        lines.append(f"  {name(n)}" + (f" {lab}" if lab else "") + f": {keys.get(n, '-')}")
-    if c["sound"] != "external":
-        lines.append("(The drum keys are used with an external sound; the sound is General MIDI now.)")
-    return "\n".join(lines + [f"Note: {x}" for x in notes])
 
 
 def player_config(c: dict) -> dict:
     """The settings, as the player takes them."""
     return {"output": c["output"], "outputs": list(c["more_outputs"]), "sound": c["sound"],
             "drum_channel": c["drum_channel"] - 1, "mix_cc": c["mix_cc"],
-            "drum_map": DM.to_player({int(n): v for n, v in c["drum_keys"].items()}),
+            "drum_map": {},  # (a drum track's map: the session's, drumkit.py, before the notes come here)
             "clock": c["clock"], "clock_input": c["clock_input"], "latency_ms": c["latency_ms"]}
 
 
@@ -666,45 +627,6 @@ a grid (1/16 by default), a step up to 4 notes started together (16 drum hits)."
     def audition(self, note: int, channel: int, velocity: int = 100) -> str | None:
         """A note to listen to, e.g. from the drum map in the settings."""
         return self.dev.audition(note, channel, velocity)
-
-    def drum_lanes(self, track: int) -> list[dict] | None:
-        """With an external sound, the drum track's sounds as the drum map has them: [{pitch (the voice's General
-        MIDI note, as the patterns hold it), name, key (the note sent), label (the key's pad or slot name)}], in key
-        order. None: no drum map in use (General MIDI sound, or not the drum track)."""
-        if not self.dev.is_drums(track) or not self.dev.external:
-            return None
-        c = DeviceSetup.load_config().values
-        labels = DM.presets().get(c["drum_preset"], {}).get("labels", {})
-        return [{"pitch": gm.NOTES[v], "name": v, "key": int(n), "label": labels.get(int(n))}
-                for n, v in sorted(c["drum_keys"].items(), key=lambda kv: int(kv[0]))]
-
-    def extra_tools(self) -> list[tuple[Callable, dict]]:
-        import anyio
-        from mcp.types import ToolAnnotations
-
-        backend = self
-
-        async def ostinato_drum_map(preset: str | None = None, assign: dict[str, str] | None = None) -> str:
-            """The virtual device's drum keys for an external sound (a DAW's drum rack or sampler, an MPC): which drum
-            voice of the drum track each key (MIDI note) of the instrument plays. Without arguments: the map.
-            preset: load one first: "General MIDI", "MPC classic (bank A)", "MPC chromatic C1 (bank A)", "Live
-            Impulse (C3-C4)" (its 8 slots start empty: ask the user what each slot holds).
-            assign: {key: voice}; key = a MIDI note (36), a note name (C2; 60 = C4, Ableton calls it C3) or a key's
-            name in the preset ("A01", "Slot 1"); voice = a drum voice ("KICK", "muted conga", "hi-hat") or "" to
-            leave the key empty. A voice is on one key at most. Saved in the settings and used at once."""
-            def run():
-                text = drum_map(preset, assign)
-                if (preset or assign) and backend.dev.connected:
-                    backend.dev.sync_output()
-                    backend.dev.emit(DeviceEvent("parameter", None, "drum keys set"))
-                return text
-            try:
-                return await anyio.to_thread.run_sync(run)
-            except ValueError as e:
-                return f"Not changed: {e}"
-
-        return [(ostinato_drum_map, {"name": "ostinato_drum_map", "annotations": ToolAnnotations(
-            readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)})]
 
     def setup_changed(self, cls) -> None:
         """The settings were saved: the sound and clock from now on."""

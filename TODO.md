@@ -1,5 +1,4 @@
 # TODO
 
-- [x] Move `random_initializer` to the top of the algorithm list.
-- [x] Add an `initialize_fotf` algorithm, only for drum tracks: creates a simple four on the floor with BD.
-- [x] Set C major as the default scale of the virtual device.
+- [ ] When Ableton Live is not ready and the Try .. again button is shown, if I push it, the error message should be cleared, a "trying again" message should be shown during a second or so and then the error message can be shown again if Ableton is still unavailable
+- [ ] After closing a device session with the button "Close" I should automatically get redirected to the Session view, so I can connect again

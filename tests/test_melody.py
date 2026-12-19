@@ -164,7 +164,7 @@ def test_plan(cfgdir):
     assert p["fits"] and p["text"].startswith("over track 2 (Dm7/C-G7/B-Cmaj7/B): 16 notes, eighths; ends: tonic")
     p = plan(steps=16, tracks={2: chords("I-IV-V-I", 64)})  # (the chords last 64 steps: offer 64)
     assert not p["fits"] and [x["steps"] for x in p["lengths"]] == [64] and "its chords 64 steps long" in p["text"]
-    p = plan({"harmony": "progression"}, tracks={})
+    p = plan({"harmony": "ii-V7-I"}, tracks={})
     assert p["fits"] and p["lengths"] == [] and "the progression ii-V7-I" in p["text"]
     assert "about" in plan({"rhythm": "mixed"})["text"]
     assert plan(tracks={})["error"].startswith("no other track has chords")
@@ -200,7 +200,20 @@ def test_run_on_the_device(device):
     assert s.undo(2) == "chord_melody" and s.read(2).events == before
 
 
-# ---------------------------------------------------------------- mode "repeat part"
+def test_harmony_names_a_progression(cfgdir):
+    cls = G.get("chord_melody")
+    assert cls.load_config({"harmony": "progression", "progression": "I-IV-V-I"}).values["harmony"] == "I-IV-V-I"
+    v = cls.load_config({"harmony": "progression", "progression": "ii V7 I"}).values  # (as before: numerals)
+    assert (v["harmony"], v["progression"]) == ("custom", "ii V7 I")
+    v = cls.load_config({"harmony": "I vi IV V7"}).values  # (numerals as the harmony: custom)
+    assert (v["harmony"], v["progression"]) == ("custom", "I vi IV V7")
+    choices = cls.defaults()["_ui"]["choices"]["harmony"]
+    assert choices[:2] == ["auto", "#track"] and "12-bar blues" in choices and choices[-1] == "custom"
+    res, _ = run({"harmony": "I-IV-V-I"}, tracks={})
+    assert "the progression I-IV-V-I" in res.summary[0]
+
+
+# ---------------------------------------------------------------- repeat_part
 
 def tune(steps=32):
     """A melody over I-vi-ii-V7 (half notes): its first half to repeat over ii-V7."""
@@ -223,7 +236,8 @@ def test_adapt_maps_roles():
 
 
 def repeat(opts=None, seq=None, tracks=None, seed=1):
-    g, _ = make(dict({"mode": "repeat part"}, **(opts or {})))
+    cls = G.get("repeat_part")
+    g = cls(cls.load_config(opts).values)
     c = ctx(seq=seq if seq is not None else tune(), tracks=tracks or {2: chords("I-vi-ii-V7")}, seed=seed)
     return g.apply(c), g.plan(c)
 
@@ -277,7 +291,7 @@ def test_repeat_through_the_session(device):
                                                "quarter"})
     s.engine.run_once(2, "chord_melody", {"method": "best"})
     before = s.read(2).events
-    r = s.engine.run_once(2, "chord_melody", {"mode": "repeat part", "repeat_from": 1, "repeat_to": 8})
+    r = s.engine.run_once(2, "repeat_part", {"repeat_from": 1, "repeat_to": 8})
     assert r["written"] and r["changes"][0].startswith("repeat steps 1-8 at 9-16")
     assert s.read(2).events[:4] == before[:4]
-    assert s.undo(2) == "chord_melody" and s.read(2).events == before
+    assert s.undo(2) == "repeat_part" and s.read(2).events == before

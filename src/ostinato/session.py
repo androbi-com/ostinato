@@ -95,24 +95,32 @@ def _mix_target(cur: MixValue, spec, relative: bool, what: str) -> int:
     raise ValueError(f"not a level: {spec!r} (e.g. -12dB, 75%, off; relative: +3dB, -10%)")
 
 
+MIX_KINDS = {"mix", "mute", "solo", "tempo", "transport", "parameter"}  # (log entries that leave the notes alone)
+
 class Session:
-    def __init__(self, backend, previous: "Session | None" = None):
+    def __init__(self, backend, previous: "Session | None" = None, empty: bool = False):
         """previous: the session of the device used before: its log goes on (so does its numbering, which the page
-        and ostinato_changes follow), and the state loaded from a file stays loaded. Undo does not."""
+        and ostinato_changes follow), and the state loaded from a file stays loaded. Undo does not.
+        empty (without previous): start with an empty project, not in its folder until it is changed (the device
+        server's start), instead of the project used last."""
         self.backend = backend
         self.history: dict[int, list[tuple[str, Sequence]]] = {}  # a sequence's id -> its undo (newest last)
         self._aside: set[int] = set()  # tracks edited on a clip they do not play (on_clip): kept off the device
         self.log_entries: deque[LogEntry] = deque(maxlen=500)
         self.version = 0
+        self.notes_version = 0  # (the log's version, not moved by what leaves the notes as they are: the page's notes)
         if previous is not None:
             with previous._log_lock:
                 self.log_entries.extend(previous.log_entries)
                 self.version = previous.version
         self._lock = threading.RLock()  # writes and undo history
+        self._save_timer: threading.Timer | None = None  # (a write that is saved a moment later: write(soon=True))
+        self._gesture: tuple | None = None  # (track, a gesture's key, its undo step): retouch's one undo step
         self._log_lock = threading.Lock()  # the log only: the device's threads log while holding its own lock
         import queue
 
         self._device_jobs: queue.Queue = queue.Queue()  # (the device's notices, taken on our own thread)
+        self._built = threading.Event()  # (notices wait for the session to be whole: a device may connect meanwhile)
         threading.Thread(target=self._device_worker, name="session-device", daemon=True).start()
         if backend.changes is not None:
             backend.changes.subscribe(self._on_device)
@@ -122,7 +130,19 @@ class Session:
 
         # the project in use (kept over a change of device; on the first start, what the virtual device kept before
         # it was a player, if anything, else empty: ostinato.projects), and the link to the device
-        self.project = previous.project if previous is not None else Project.load()
+        if previous is not None:
+            self.project = previous.project
+        elif empty:
+            self.project = self._empty_project()
+            self.project.unsaved = True
+            from . import projects as PJ
+
+            self.project.name = PJ.unique_project_name("Untitled")
+            self.project.created_at = time.strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            self.project = Project.load()
+        if self.project.unsaved:  # (what is set up here is no change of the user's: see the end)
+            self.project.pristine = None
         if self.project.name_clips_once():
             self.project.save()
         first = self.project.fresh
@@ -148,18 +168,57 @@ class Session:
                 self.loaded = self._scene_state(self.project.scene)
             except ValueError as e:
                 log.warning("the project's current scene: %s", e)
+        if self.project.unsaved:  # (making a session is no change of the project's: it is kept once it is changed)
+            self.project.normalize()
+            self.project.pristine = self.project.to_dict()
+        self._built.set()
 
     def close(self) -> None:
         """Another device is used from now on."""
+        self.save_pending()
         self._device_jobs.put(None)
         if self.engine is not None:
             self.engine.close()
+
+    SAVE_SOON_S = 0.5
+
+    def _save_soon(self) -> None:
+        """The project saved once the writes stop for a moment (a knob turned: a write per tick; a save took tens of
+        ms). The project of now: saved even if another is opened meanwhile (save_pending first)."""
+        p = self.project
+        with self._lock:
+            if self._save_timer is not None:
+                self._save_timer.cancel()
+            t = threading.Timer(self.SAVE_SOON_S, self._save_later, (p,))
+            t.daemon = True
+            self._save_timer = t
+            t.start()
+
+    def _save_later(self, p) -> None:
+        with self._lock:
+            if self._save_timer is not None and self._save_timer is threading.current_thread():
+                self._save_timer = None
+            p.save()
+
+    def save_pending(self) -> None:
+        """A save still to come: now (the device closes, another project is opened)."""
+        with self._lock:
+            t, self._save_timer = self._save_timer, None
+            if t is not None:
+                t.cancel()
+                self.project.save()
 
     # ---------------------------------------------------------- the log
     def log(self, kind: str, track: int | None, text: str, detail: dict | None = None, source: str = "server") -> None:
         with self._log_lock:
             self.version += 1
+            if kind not in MIX_KINDS:
+                self.notes_version = self.version
             self.log_entries.append(LogEntry(self.version, time.time(), kind, track, text, source, detail or {}))
+            version = self.version
+        from .events import EVENTS
+
+        EVENTS.changed(kind, track, version)  # (the page is told at once)
 
     def _on_device(self, ev: DeviceEvent) -> None:
         """A notice from the device (on its own thread, which may hold the device's lock: what it asks of the
@@ -168,6 +227,7 @@ class Session:
         self._device_jobs.put(ev)
 
     def _device_worker(self) -> None:
+        self._built.wait()
         while True:
             ev = self._device_jobs.get()
             if ev is None:
@@ -184,8 +244,114 @@ class Session:
         try:
             if ev.kind == "reload" or (ev.kind == "connection" and ev.text == "ready"):
                 self.attach()
+            elif self.link != "on" or (not ev.track and ev.kind != "parameter"):
+                return
+            elif ev.kind == "sequence" and self.backend.reader is not None:
+                self._take_edit(ev.track)
+            elif ev.kind == "mix" and self.backend.mixer is not None:
+                self._take_mix(ev.track)
+            elif ev.kind == "sound" and self.backend.instruments is not None:
+                self._take_sound(ev.track)
+            elif ev.kind == "parameter" and not ev.track and "scale" in (ev.detail or {}):
+                self._take_key()
+            elif ev.kind == "parameter" and not ev.track and "tempo" in (ev.detail or {}):
+                bpm = self.backend.tempo.tempo() if self.backend.tempo is not None else None
+                if bpm and abs(bpm - self.project.tempo) > 1e-6:
+                    with self._lock:
+                        self.project.tempo = float(bpm)
+                        self.project.save()
         except Exception:
             log.exception("the device's notice")
+
+    def _take_key(self) -> None:
+        """The device's key changed there (Live's scale): the project's key, when it is one of Ostinato's scales. Scale
+        Mode turned off in Live leaves the key be (only highlighting may be what was turned off)."""
+        from . import keys as KY
+
+        k = self.backend.keys
+        if k is None or not k.available():
+            return
+        dk = k.device_key()
+        if dk is None:
+            self.log("key", None, f"Live's scale {k.device_key_text()} is not one of Ostinato's: the project's key "
+                                  f"stays {KY.text(self.keys.shared)}", source="device")
+            return
+        if dk[1] == "chromatic" or dk == self.keys.shared:
+            return
+        with self._lock:
+            changed = self.keys.set_shared(dk)
+        if changed:
+            self.log("key", None, f"the project's key: {KY.text(dk)} (Live's scale)", source="device")
+
+    def _push_key(self) -> None:
+        """The project's key onto the device's own (Live's scale), where it differs: "chromatic" turns Scale Mode
+        off. A clip's own key is Ostinato's only (Live has one scale for the set)."""
+        from . import keys as KY
+
+        k = self.backend.keys
+        if k is None or not k.available():
+            return
+        want, dk = self.keys.shared, k.device_key()
+        if dk == want or (dk is not None and dk[1] == want[1] == "chromatic"):
+            return
+        try:
+            k.set_device_key(*want)
+        except (ValueError, RuntimeError) as e:
+            self.log("link", None, f"the key {KY.text(want)} not set in Live: {e}")
+
+    def _take_edit(self, track: int) -> None:
+        """The track's sequence was edited on the device (Ableton Live's clip): into the clip it plays, as a write (the
+        groove taken off; Ostinato's undo puts it back). A device that lost it is given it again."""
+        with self._lock:
+            if track not in self._on_device_tracks() or track in self._aside:
+                return
+            t = self.project.track(track)
+            dev = self.backend.reader.read(track)
+            if dev is None:
+                self._replay_tracks([track])
+                return
+            if t.stopped:  # (it plays an empty pattern: nothing of Ostinato's to change)
+                self.log("write", track, "an edit on the device to a stopped track was not taken", source="device")
+                return
+            seq = self._shifted(self._from_dev(track, dev), self._rendered.get(track), -1)
+            seq.meter = None
+            self.write(track, seq, "edited on the device", source="device")
+
+    def _take_mix(self, track: int) -> None:
+        """The track's mute, level or pan changed on the device: into the project (solo is the device's own)."""
+        m = self.backend.mixer
+        with self._lock:
+            if track not in self._on_device_tracks():
+                return
+            t = self.project.track(track)
+            muted, level = bool(m.muted(track)), m.level(track)
+            pan = m.pan(track)
+            db = self._to_level(level) if not level.inactive else t.level_db
+            p = self._to_pan(pan) if pan is not None and not pan.inactive else t.pan
+            if (muted, db, p) == (t.muted, t.level_db, t.pan):
+                return
+            t.muted, t.level_db, t.pan = muted, db, p
+            self.project.save()
+
+    def _take_sound(self, track: int) -> None:
+        """The track's instrument changed on the device (Ableton Live): one of the device's sounds (a favorite) becomes
+        the track's sound; another instrument leaves the track without one, so that Ostinato does not load the old one
+        again (a sound the device does not offer, e.g. a General MIDI one, is kept for its own device)."""
+        with self._lock:
+            if track not in self._on_device_tracks():
+                return
+            t = self.project.track(track)
+            now = self.backend.instruments.instrument(track)
+            hit = self._offered(track, now) if now else None
+            if hit is not None:
+                if t.sound == hit[1]:
+                    return
+                t.sound_group, t.sound = hit
+            elif t.sound and self._offered(track, t.sound):
+                t.sound = t.sound_group = None
+            else:
+                return
+            self.project.save()
 
     def events_since(self, version: int) -> list[LogEntry]:
         with self._log_lock:
@@ -333,6 +499,69 @@ class Session:
             out[t.track] = FIT.fits(t.seq, self.limits(t.track))
         return out
 
+    # A device that holds work of its own (Ableton Live: its set) is written to only once the user has confirmed it,
+    # for each connection ("confirm": Connection.consent says what the device has; confirm_link gives it).
+    def consent(self) -> dict | None:
+        """What the device has, while it waits for the user's confirmation before it is written to (None: it does
+        not wait)."""
+        f = getattr(self.backend.connection, "consent", None)
+        if f is None or self.backend.connection.not_ready():
+            return None
+        c = f(self.project_identity())
+        if c is not None and c.get("relation") == "other":  # (that project, if Ostinato has it: to open instead)
+            from . import projects as PJ
+
+            other = (c.get("marker") or {}).get("project")
+            c["open"] = other if other in PJ.list_projects() else None
+        return c
+
+    def _wait_for_consent(self) -> bool:
+        """The link waits for the user's confirmation, if the device asks for it. -> whether it does."""
+        c = self.consent()
+        if c is None:
+            return False
+        self.link, self.link_why = "confirm", c.get("why") or "the device waits for your confirmation"
+        set_kinds = getattr(self.backend, "set_track_kinds", None)
+        if set_kinds is not None:  # (what the device is to play, so far as it is told without writing anything)
+            set_kinds(self.track_kinds())
+        return True
+
+    def project_identity(self) -> dict:
+        return {"project": self.project.name, "created_at": self.project.created_at}
+
+    def confirm_text(self) -> str:
+        """While the link waits for the user's confirmation: what the device has, and what confirming does."""
+        c = self.consent()
+        if c is None:
+            return ""
+        return (c.get("text") or c.get("why") or "") + (
+            f"\n\nConfirming writes Ostinato's project {self.project.name!r} into it. Ask the user first: "
+            "ostinato_connect(confirm=True) once they agree; ostinato_disconnect (or the virtual device) leaves it "
+            "alone.")
+
+    def confirm_link(self, source: str = "server") -> list[str]:
+        """The user confirmed: the device (Ableton Live's set) is given Ostinato's project, in place of what it has,
+        and is linked from now on (until it connects again, or another project is opened). -> what was done."""
+        give = getattr(self.backend.connection, "give_consent", None)
+        if give is None or self.consent() is None:
+            why = self.backend.connection.not_ready()
+            if why:
+                raise ValueError(f"the device is not ready: {why}")
+            return ["nothing to confirm: " + ("linked already" if self.link == "on" else f"the link is {self.link}")]
+        with self._lock:
+            if self.project.unsaved:  # (a set now belongs to it: it is kept)
+                self.project.save(force=True)
+            give(self.project_identity())
+            out = [f"{getattr(self.backend, 'title', 'the device')}: confirmed for the project "
+                   f"{self.project.name!r}", self._replay()]
+        self.log("link", None, out[0], source=source)
+        return out
+
+    def _withdraw_consent(self) -> None:
+        w = getattr(self.backend.connection, "withdraw_consent", None)
+        if w is not None:
+            w()
+
     def attach(self) -> str:
         """(Re)consider the link to the device: on where it can be, else why it waits. -> the link."""
         b = self.backend
@@ -342,6 +571,8 @@ class Session:
                 self.link_why = "this device cannot be written to"
             elif b.connection.not_ready():
                 self.link, self.link_why = "waits", b.connection.not_ready()
+            elif self._wait_for_consent():
+                pass
             elif any(self.fit_report().values()):
                 bad = {t: w for t, w in self.fit_report().items() if w}
                 self.link, self.link_why = "waits", "Ostinato's sequence does not fit the device: " + "; ".join(
@@ -370,7 +601,7 @@ class Session:
             if t.track not in on:
                 continue
             want = self._wanted(t.track, grids) if self.groove_supported() else None
-            b.writer.write(t.track, self._shifted(t.device_seq(), want, 1), "Ostinato's sequence")
+            b.writer.write(t.track, self._to_dev(t.track, self._shifted(t.device_seq(), want, 1)), "Ostinato's sequence")
             self._rendered[t.track] = want
         self._push_settings()
         self._save_grooves()
@@ -385,7 +616,8 @@ class Session:
                 continue
             try:
                 if b.sounds is not None and t.sound and b.instruments is not None \
-                        and not self._sound_fixed(t.track) and b.instruments.instrument(t.track) != t.sound:
+                        and not self._sound_fixed(t.track) and self._offered(t.track, t.sound) \
+                        and b.instruments.instrument(t.track) != t.sound:
                     b.sounds.set_sound(t.track, t.sound, t.sound_group)
             except (ValueError, RuntimeError) as e:
                 self.log("link", t.track, f"sound {t.sound!r} not on the device: {e}")
@@ -407,6 +639,7 @@ class Session:
             want = max(r[0], min(r[1], self.project.tempo))
             if b.tempo.tempo() != want:
                 c.set_tempo(want)
+        self._push_key()
 
     # ---- the mix: Ostinato's (a level in dB, a pan -100..100), and a device's own scales
     @staticmethod
@@ -658,6 +891,8 @@ class Session:
             k = KY.parse(cur[0] if root is None else root, cur[1] if scale is None else scale)
             changed = self.keys.set_shared(k)
             what = f"the project's key: {KY.text(k)}"
+        if changed and self.link == "on":
+            self._push_key()  # (Live: its scale too)
         if changed:
             self.log("key", None, what, source=source)
         return what, []
@@ -672,11 +907,23 @@ class Session:
     def instrument(self, track: int) -> str | None:
         """The track's sound by name: Ostinato's sequence's, or else what the device has."""
         t = self.project.track(track)
-        if t.sound and not self._sound_fixed(track):
+        if t.sound and not self._sound_fixed(track) and (self.backend.sounds is None or self._offered(track, t.sound)):
             return t.sound
         if self.backend.instruments is None or track not in self._on_device_tracks():
             return None
         return self.backend.instruments.instrument(track)
+
+    def _offered(self, track: int, name: str) -> tuple[str, str] | None:
+        """(group, name) of a sound this device offers the track, by name; None: not one of its sounds (e.g. a General
+        MIDI sound of the virtual device's while Ableton Live is the device: kept for when it is again)."""
+        if self.backend.sounds is None or not name:
+            return None
+        try:
+            choices = self.backend.sounds.sounds(track)
+        except (ValueError, RuntimeError):
+            return None
+        key = name.strip().lower()
+        return next(((g, n) for g, n in choices if n.lower() == key), None)
 
     def _sound_fixed(self, track: int) -> str | None:
         """Why the device's sound is not chosen from here (e.g. an external instrument), else None."""
@@ -895,6 +1142,81 @@ class Session:
         except OSError as e:
             log.warning("saving %s: %s", path, e)
 
+    # ---------------------------------------------------------- drum layouts and maps (drumkit.py)
+    def drum_layout(self, track: int) -> str:
+        from . import drumkit as DK
+
+        t = self.project.track(track)
+        return t.drum_layout if t.drum_layout in DK.layouts() else DK.settings()["layout"]
+
+    def drum_map(self, track: int) -> str:
+        from . import drumkit as DK
+
+        t = self.project.track(track)
+        return t.drum_map if t.drum_map in DK.map_names() else DK.settings()["map"]
+
+    def drum_rows(self, track: int, seq: Sequence | None = None) -> list[dict]:
+        """A drum track's sounds in order, the first at the bottom (drumkit.rows): its layout's, then its pattern's
+        others."""
+        from . import drumkit as DK
+
+        seq = seq or self.read(track)
+        used = sorted({n.pitch for e in seq.events for n in e.notes})
+        return DK.rows(self.drum_layout(track), self.drum_map(track), used)
+
+    def set_drums(self, track: int, layout: str | None = None, map: str | None = None,
+                  source: str = "server") -> str:
+        """A drum track's layout and / or map ("" or "default": the drums settings'); a map: the track sent again."""
+        from . import drumkit as DK
+
+        with self._lock:
+            t = self.project.track(track)
+            if t.kind != "drums":
+                raise ValueError(f"track {track} is not a drum track")
+            said = []
+            if layout is not None:
+                if layout in ("", "default"):
+                    t.drum_layout = None
+                elif layout in DK.layouts():
+                    t.drum_layout = layout
+                else:
+                    raise ValueError(f"no drum layout {layout!r} (there are: {', '.join(DK.layouts())})")
+                said.append(f"layout {self.drum_layout(track)}")
+            if map is not None:
+                if map in ("", "default"):
+                    t.drum_map = None
+                elif map in DK.map_names():
+                    t.drum_map = map
+                else:
+                    raise ValueError(f"no drum map {map!r} (there are: {', '.join(DK.map_names())})")
+                said.append(f"map {self.drum_map(track)}")
+            self.project.save()
+            if map is not None:
+                self._replay_tracks([track])
+            text = f"track {track}: drum " + ", ".join(said)
+            self.log("drums", track, text, source=source)
+            return text
+
+    def resend_drums(self) -> str:
+        """The drum tracks onto the device again (the drums settings changed: a map may be another now)."""
+        with self._lock:
+            return self._replay_tracks([t.track for t in self.project.tracks if t.kind == "drums"])
+
+    def _to_dev(self, track: int, seq: Sequence) -> Sequence:
+        """What goes to the device: a drum track's voices as its map's keys."""
+        from . import drumkit as DK
+
+        if seq.kind != "drums" and self.project.track(track).kind != "drums":
+            return seq
+        return DK.to_device(seq, self.drum_map(track))
+
+    def _from_dev(self, track: int, seq: Sequence) -> Sequence:
+        from . import drumkit as DK
+
+        if self.project.track(track).kind != "drums":
+            return seq
+        return DK.from_device(seq, self.drum_map(track))
+
     @staticmethod
     def _shifted(seq: Sequence, groove: Groove | None, sign: int) -> Sequence:
         """The sequence with the groove's lag added (sign 1) or taken off (-1) its events' offsets."""
@@ -1015,7 +1337,7 @@ class Session:
                     self._rendered[t] = want  # (the same timing: only the preset's name may differ)
                     continue
                 base = self.project.track(t).device_seq()
-                self.backend.writer.write(t, self._shifted(base, want, 1), "groove")
+                self.backend.writer.write(t, self._to_dev(t, self._shifted(base, want, 1)), "groove")
                 self._rendered[t] = want
                 changed = True
             self._grids_seen = {t: (g.steps, g.step) if g else None for t, g in self._live_grids().items()}
@@ -1628,6 +1950,8 @@ class Session:
             raise NotSupported("this device cannot be started / stopped from here")
         if how not in ("play", "stop", "toggle"):
             raise ValueError(f"not play / stop / toggle: {how!r}")
+        if self.link == "confirm":  # (it would play what the device has, not the project)
+            raise ValueError(f"not linked yet: {self.link_why}")
         now = t.set_playing(how)
         self.log("transport", None, "playing" if now else "stopped")
         return now
@@ -1680,7 +2004,8 @@ class Session:
 
     # ---------------------------------------------------------- writing, undo
     def write(self, track: int, seq: Sequence, label: str, source: str = "server", key: Key | None = None,
-              record: bool = True) -> WriteReport:
+              record: bool = True, soon: bool = False) -> WriteReport:
+        """soon: the project saved a moment later (one of many writes in a row: a knob turned)."""
         with self._lock:
             drum = self.track_info(track).kind == "drums"
             seq, adapted = FIT.fit(seq, self.limits(track), drum)
@@ -1704,10 +2029,13 @@ class Session:
             report = WriteReport(FIT.changed(old, seq), adapted, length_changed=seq.grid.steps != old.grid.steps,
                                  grid_changed=seq.grid.step != old.grid.step)
             self.project.track(track).seq = seq
-            self.project.save()
+            if soon:
+                self._save_soon()
+            else:
+                self.project.save()
             if self.link == "on" and track in self._on_device_tracks() and not self.project.track(track).stopped \
                     and not aside:
-                dev = self.backend.writer.write(track, self._shifted(seq, want, 1), label)
+                dev = self.backend.writer.write(track, self._to_dev(track, self._shifted(seq, want, 1)), label)
                 report.notes += [n for n in dev.notes if n not in report.notes]
                 self._rendered[track] = want
             if grooved or (self._rendered.get(track) is not None and not aside):
@@ -1719,6 +2047,36 @@ class Session:
         self.log("write", track, f"{label}: {report.changed} step(s)/event(s) changed", {"notes": report.notes},
                  source=source)
         return report
+
+    def retouch(self, track: int, seq: Sequence, label: str, source: str = "server",
+                gesture: object | None = None) -> None:
+        """A change of the clip's notes only (their pitch, velocity, level: model.retouched), made at once: none of
+        a write's checks and adaptations apply to it (the grid, the steps, the notes a step, the lengths, the
+        groove's timing stay as they are). The project is saved a moment later; the device gets the clip with the
+        groove it plays; the page is told which track's notes changed ("notes": the event carries them).
+        gesture: retouches with the same key one after the other (a knob turned) are one undo step.
+        ValueError: anything else changed (use write)."""
+        from .model import retouched
+
+        with self._lock:
+            old = self.project.track(track).seq
+            if not retouched(old, seq):
+                raise ValueError("more than the notes' pitch, velocity or level changed: a write")
+            last = self.last_undo(track)
+            same = gesture is not None and self._gesture is not None and self._gesture[:2] == (track, gesture) \
+                and last is not None and self._gesture[2] is last
+            if not same:
+                h = self.history.setdefault(self._undo_key(track), [])
+                h.append((label, old))
+                del h[:-MAX_UNDO]
+            self.project.track(track).seq = seq
+            self._gesture = (track, gesture, self.last_undo(track)) if gesture is not None else None
+            self._save_soon()
+            if self.link == "on" and track in self._on_device_tracks() and not self.project.track(track).stopped \
+                    and track not in self._aside:
+                self.backend.writer.write(track, self._to_dev(track, self._shifted(seq, self._rendered.get(track), 1)),
+                                          label)
+        self.log("notes", track, label, source=source)
 
     def undo(self, track: int) -> str | None:
         """Put back what the last write to the track replaced. -> its label, or None (nothing to undo)."""
@@ -1782,6 +2140,11 @@ class Session:
 
     def undo_depth(self, track: int) -> int:
         return len(self.history.get(self._undo_key(track), []))
+
+    def last_undo(self, track: int) -> object | None:
+        """The track's last undo step (only to compare: is it still the same one?)."""
+        h = self.history.get(self._undo_key(track))
+        return h[-1] if h else None
 
     def _undo_key(self, track: int) -> int:
         """Undo is a sequence's own: the id of the track's active one."""
@@ -1876,7 +2239,10 @@ class Session:
         from . import projects as PJ
 
         p = self.project
-        return {"name": p.name or PJ.current(), "sequence": p.scene, "sequences": p.scene_names(),
+        name = p.name or PJ.current()
+        last = PJ.last()
+        return {"name": name, "unsaved": p.unsaved, "last": last if last != name else None,
+                "sequence": p.scene, "sequences": p.scene_names(),
                 # the tracks play clips of several scenes (not just the current one's)
                 "mixed": bool(p.scene and p.has_scene(p.scene) and p.playing_differs(p.scene)),
                 "cued": self.cued(), "projects": PJ.list_projects(), "folder": str(PJ.projects_dir()),
@@ -1985,6 +2351,19 @@ class Session:
         """An empty project (one melodic track with the plainest sound, one scene, no key); it becomes the project
         in use (the one left is kept)."""
         from . import projects as PJ
+
+        self.save_pending()
+        p = self._empty_project()
+        name = PJ.create(name or PJ.unique_project_name(), p)
+        self.keep_current()
+        PJ.set_current(name)
+        out = [f"new project {name!r}"] + self._open(PJ.load(name), source)
+        with self._lock:
+            self.history = {}  # (another project: no undo into the one left)
+        return out
+
+    def _empty_project(self):
+        """An empty project: one melodic track with the plainest sound the device offers, one scene, no key."""
         from .project import Project
 
         p = Project.default()
@@ -1993,13 +2372,7 @@ class Session:
         hit = self._plain_sound("melodic")
         if hit:
             p.tracks[0].sound_group, p.tracks[0].sound = hit
-        name = PJ.create(name or PJ.unique_project_name(), p)
-        self.keep_current()
-        PJ.set_current(name)
-        out = [f"new project {name!r}"] + self._open(PJ.load(name), source)
-        with self._lock:
-            self.history = {}  # (another project: no undo into the one left)
-        return out
+        return p
 
     def save_project_as(self, name: str | None = None, scenes: list[str] | None = None,
                         source: str = "server") -> list[str]:
@@ -2023,7 +2396,7 @@ class Session:
         self.keep_current()
         PJ.set_current(name)
         out = [f"project {left!r} saved as {name!r}" + (f" ({len(p.scenes)} scene(s))" if scenes is not None else "")]
-        out += self._open(PJ.load(name), source)
+        out += self._open(PJ.load(name), source, same_work=True)
         with self._lock:
             self.history = {}  # (another project: no undo into the one left)
         for n in sorted(silent, reverse=True):  # (the tracks no scene plays)
@@ -2038,6 +2411,7 @@ class Session:
         """Another project: it becomes the project in use, its tracks playing what they played when it was left."""
         from . import projects as PJ
 
+        self.save_pending()
         name = PJ.check_name(name)
         if name not in PJ.list_projects():
             raise PJ.ProjectError(f"no project {name!r}")
@@ -2051,14 +2425,23 @@ class Session:
             self.history = {}  # (another project: no undo into the one left)
         return out
 
-    def _open(self, p, source: str = "server") -> list[str]:
+    def _open(self, p, source: str = "server", same_work: bool = False) -> list[str]:
         """A project becomes the one in use: its tracks, sounds, mix, tempo, keys and grooves; then played on the
-        device as far as it fits. -> what was done."""
+        device as far as it fits. A device that waits for the user's confirmation (Ableton Live: its set belongs to
+        the project left) waits for it again, unless same_work (a copy of the project left: the set is given to it).
+        -> what was done."""
         from .keys import KeyStore
 
         out = []
         with self._lock:
+            relink = same_work and self.link == "on"
+            if not relink:
+                self._withdraw_consent()
             self.project = p
+            if relink:
+                give = getattr(self.backend.connection, "give_consent", None)
+                if give is not None:
+                    give(self.project_identity())
             if p.name_clips_once():
                 p.save()
             self._signatures = self._load_signatures()
@@ -2162,7 +2545,7 @@ class Session:
         grids = self._raw_grids()
         for n in tracks:
             want = self._wanted(n, grids) if self.groove_supported() else None
-            self.backend.writer.write(n, self._shifted(self.project.track(n).device_seq(), want, 1),
+            self.backend.writer.write(n, self._to_dev(n, self._shifted(self.project.track(n).device_seq(), want, 1)),
                                       "another clip")
             self._rendered[n] = want
         self._save_grooves()
@@ -2449,6 +2832,8 @@ class Session:
         if self.backend.connection.not_ready():
             self.attach()
             return f"the device is not ready ({self.link_why}); it gets the sequence when it is"
+        if self._wait_for_consent():
+            return f"not written to the device: {self.link_why}"
         if bad:
             self.link, self.link_why = "waits", "Ostinato's sequence does not fit the device: " + "; ".join(
                 f"track {t}: {w}" for t, w in bad.items())

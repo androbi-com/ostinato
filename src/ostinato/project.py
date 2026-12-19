@@ -76,6 +76,8 @@ class TrackState:
     muted: bool = False
     id: int = 0  # fixed (scenes refer to it)
     stopped: bool = False  # it plays none of its sequences (the active one is still the one the tools edit)
+    drum_layout: str | None = None  # a drum track's layout and map (drumkit.py); None: the drums settings'
+    drum_map: str | None = None
 
     @property
     def name(self) -> str:
@@ -140,7 +142,9 @@ class TrackState:
         return {"id": self.id, "track": self.track, "kind": self.kind, "sound": self.sound,
                 "sound_group": self.sound_group, "level_db": self.level_db, "pan": self.pan, "muted": self.muted,
                 "active": self.active, "sequences": [c.to_dict() for c in self.clips],
-                **({"stopped": True} if self.stopped else {})}
+                **({"stopped": True} if self.stopped else {}),
+                **({"drum_layout": self.drum_layout} if self.drum_layout else {}),
+                **({"drum_map": self.drum_map} if self.drum_map else {})}
 
     @classmethod
     def from_dict(cls, d: dict) -> "TrackState":
@@ -152,7 +156,9 @@ class TrackState:
             active = clips[0].id
         return cls(int(d["track"]), str(d.get("kind") or "melodic"), clips, active, d.get("sound"),
                    d.get("sound_group"), clamp_db(d.get("level_db", 0.0)),max(-100, min(100, int(d.get("pan") or 0))),
-                   bool(d.get("muted")), int(d.get("id") or 0), bool(d.get("stopped")))
+                   bool(d.get("muted")), int(d.get("id") or 0), bool(d.get("stopped")),
+                   d.get("drum_layout") if isinstance(d.get("drum_layout"), str) else None,
+                   d.get("drum_map") if isinstance(d.get("drum_map"), str) else None)
 
 
 @dataclass
@@ -194,6 +200,10 @@ class Project:
     name: str | None = field(default=None, compare=False)  # its folder (None: the project in use)
     fresh: bool = field(default=False, compare=False)  # made from nothing just now (the first start)
     converted: list[str] = field(default_factory=list, compare=False)  # made from a project of before: what to know
+    # not in its folder yet (the empty project Ostinato starts with): written there, as a new project under `name`,
+    # once it differs from `pristine` (what it was when the session was made), or when it must be (save(force))
+    unsaved: bool = field(default=False, compare=False)
+    pristine: dict | None = field(default=None, compare=False, repr=False)
 
     def new_id(self) -> int:
         n = self.next_id
@@ -825,10 +835,26 @@ class Project:
             log.warning("the virtual device's patterns (%s): %s", path, e)
             return None
 
-    def save(self) -> None:
-        """Into its folder (the project in use, when it has no name yet)."""
+    def save(self, force: bool = False) -> None:
+        """Into its folder (the project in use, when it has no name yet). One not in its folder yet (unsaved) is
+        created there only once it was changed (or force)."""
         from . import projects as PJ
 
+        if self.unsaved:
+            self.normalize()
+            if not force and (self.pristine is None or self.to_dict() == self.pristine):
+                return  # (as it started: nothing to keep)
+            name = self.name if self.name and self.name.lower() not in {
+                n.lower() for n in PJ.list_projects()} else PJ.unique_project_name("Untitled")
+            try:
+                PJ.create(name, self)
+                PJ.set_current(name)
+            except (OSError, ValueError) as e:
+                log.warning("creating the project %r: %s", name, e)
+                return
+            self.unsaved, self.pristine = False, None
+            log.info("the new project %r is kept in its folder now", name)
+            return
         if self.name is None:
             self.name = PJ.current()
         self.normalize()

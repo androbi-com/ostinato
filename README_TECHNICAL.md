@@ -182,8 +182,8 @@ canonicalize script path"): `uv sync --reinstall`, or `uv run python -m pytest` 
   and **time signature**, the clip's key (the project's or its own), **Steps** / **Staff**; one line with **Apply**,
   the algorithm (grouped into *Create*, which replaces the notes, and *Vary*), the options it `asks` for (as they last
   ran on the track, kept by the browser per track and algorithm; else the Settings tab's), **Undo**, **Clear** (asks
-  first), **Save as default**; under it the plan of a run; then the notes as a step roll (or a drum grid: 8 rows holding the sounds in use, in the
-  drum map's order, or the used ones only when there are more or they lie too far apart; `ui_server.drum_rows`) or a
+  first), **Save as default**; under it the plan of a run; then the notes as a step roll (or a drum grid: all the rows of the track's drum layout, kick
+  at the bottom, then any other sound the pattern uses) or a
   staff, live: writes from Claude, a controller and generative runs show up within a second.
 - **Settings**: a form for every setup (Ostinato's, the algorithms, the controllers, the backend's own: the virtual
   device's sound, clock and drum keys), generated from the defaults files and their `_ui` hints (`ui/form.js`, which
@@ -207,7 +207,8 @@ All named `ostinato_*`; tracks are numbered from 1, notes with 60 = C4.
 | Tool | Needs | What it does |
 | --- | --- | --- |
 | `ostinato_status`, `ostinato_connect`, `ostinato_disconnect`, `ostinato_list_midi_ports` | (the device server) | Status and overview (incl. playback); start / close the device; MIDI ports |
-| `ostinato_drum_map` | (the virtual device's own) | Its drum keys for an external sound: read, load a preset, give keys (by note, name or label such as "Slot 1") their voices |
+| `ostinato_drum_kit` | a drum track | Its drum layout (rows, the sequencer's sounds) and drum map (keys sent); the ones there are |
+| `ostinato_drum_map` | - | My map: read, load a preset, give keys (by note, name or label such as "Slot 1") their voices |
 | `ostinato_show_track`, `ostinato_show_all_tracks` | - | Text: `grid`, `list` (every detail), `roll` (piano roll); drums as a voice x step grid |
 | `ostinato_show_staff`, `ostinato_export_musicxml` | - | Notation as an image, with key and time signatures and the names of written chords (Am, G7, Ab/C; `chord_symbols`); the same score as MusicXML, the names as `<harmony>` chord symbols |
 | `ostinato_track_data` | - | A track's Sequence as structured data |
@@ -382,7 +383,7 @@ instead of `changes`; `push` sets syncopate's anticipation (an eighth or a sixte
 from (`GenContext.origin`), a push the next beat's; lengths short / mixed / held, ghost repeats. A coarser grid goes
 to 1/16 when `max_steps` allows (the engine writes the new length).
 
-**initialize_fotf** (drums) replaces the pattern with the bass drum on every beat of the track's time signature.
+**drum_beat** (drums) replaces the pattern with a preset beat (four on the floor, straight 8ths, disco, funk, bossa nova, samba, salsa..., and the user's own: a clip's beat saved as a preset, `POST /api/ui/track/{n}/drum_preset`), repeated to fill the pattern. Its old name `initialize_fotf` is an alias (`generative.ALIASES`).
 
 **chord_progression** replaces a sequence with a progression of roman numerals (`parse`) on the tonic of the track's
 key: each chord's tones by `voicing` (trimmed to `max_notes`), every close-position placement in the register
@@ -408,7 +409,7 @@ after Pachet, Roy & Barbieri 2011) over the key's notes in the register: transit
 first note a chord tone, the ending). The backward pass makes sampling exact and dead-end free; `best` is the
 Viterbi path; `Unsatisfiable` names the earliest position no melody can fill. `plan` gives the harmony's length to
 `fit_lengths` when it comes from a track.
-Mode "repeat part" copies a part's rhythm to another place: `adapt` maps each note's role on its chord (the chord
+`repeat_part` (a subclass of `chord_melody`, the same chords and key) copies a part's rhythm to another place: `adapt` maps each note's role on its chord (the chord
 function, or scale steps from the nearest chord tone) onto the chord there; the chain's phi is a Gaussian around those
 goals (hard at fidelity 1) times the fit weights to the power 1 - fidelity, its per-position transitions a Gaussian
 around the original's intervals.
@@ -429,7 +430,9 @@ around the original's intervals.
 Control surfaces for the page's knobs and buttons.
 - `params.py`: an algorithm's options before a run (its `asks`) as turnable params, by the same `_ui` rules as the
   page's form (choices, `#track`, `@table`, ranges by path or `a.*`, labels, `show_if`). Lists, tables and texts are
-  left to the page. A setting that may be empty (`null`) with a range gets one notch below the range: empty (the page
+  left to the page. `layout`: the option at each of 16 knobs, fixed whatever the values (the algorithm's `knobs`, else
+  its turnable `asks` in order; the page numbers its options by it, in groups of 4); an option `show_if` rules out
+  stays at its knob with `off` saying when it would matter (a turn there only says so). A setting that may be empty (`null`) with a range gets one notch below the range: empty (the page
   shows the same notch on its slider, named by the placeholder).
 - `hub.py`: `Choices` keeps per track the algorithm chosen and, per algorithm, the options set for it, and the active
   track (one at a time), in `<setup folder>/choices.json`. The page reads them from `/api/ui/state` (`tracks[].selection`,
@@ -444,11 +447,33 @@ Control surfaces for the page's knobs and buttons.
   Learn fills (`POST /api/ui/controllers/learn {controller, action}`: the next control touched; `/api/ui/controllers`:
   state, bindings, the last messages).
 - `launch_control_3.py`: Novation Launch Control 3 (programmer's guide v1.1) on its DAW port: DAW mode on start
-  (`9F 0C 7F`), off on stop; both encoder rows relative (CC 77-92, 64 = still). Mixer mode (CC 30 = 1): row 1 pan,
-  row 2 level of the bank's tracks, buttons 37-44 mute / solo / active (Shift + button: active). Control mode
-  (CC 30 = 2): encoder 1 the active track's algorithm, encoders 2-16 its params 1-15, buttons = `control_buttons`. Screen: the stationary display (title +
+  (`9F 0C 7F`), off on stop; both encoder rows asked to be relative (CC 77-92, 64 = still); absolute ones (CC 13-28,
+  what a Launch Control 3 sent all the same) count as a step from the last value, and the encoders are sent the mix's
+  value (`BF cc value`: they pick it up), so a knob never jumps. Mixer mode (CC 30 = 1): row 1 (CC 13-20) level, row 2
+  pan of the bank's tracks, buttons 37-44 mute / solo / active (Function: cycles them; Shift + button: active).
+  Control mode (CC 30 = 2): encoders 1-16 the active track's knobs 1-16 (an empty one dark, one out of use dim), Page up/down its algorithm
+  (`algorithm_prev` / `algorithm_next`), buttons = `control_buttons`. The stationary display is triggered
+  (`04 35 7F`) after its text changes, else the old text stays. Screen: the stationary display (title +
   8 names), each encoder's temporary display (title, name, value), the overlay for an action's result; LEDs by
-  palette index. The side buttons' CCs are not in the guide: `side_buttons` is learned.
+  palette index. The side buttons' CCs are not in the guide; `side_buttons` has what a Launch Control 3 sent (ch 1):
+  Function CC 66 (`buttons_cycle`), Page up/down CC 106/107 (`bank_prev` / `bank_next`), Track < > CC 103/102
+  (`active_prev` / `active_next`); others are learned.
+- The sequencer (`steps.py`; `Hub.steps_*`): the active track's active clip as one element per grid step (a note, a
+  continuation, a pause), shared by the controllers and the page (`state.steps`; `POST /api/ui/steps/mode {on, track,
+  page, page_delta}`, `/press {i, shift}`, `/turn {i, what: pitch / velocity, delta}`). Only a clip of single,
+  non-overlapping notes on steps. The pitch knobs choose in the key's scale from an octave below to an octave above a
+  root kept while the mode is on (the one nearest the clip's notes); a knob's turns on one note are one undo step.
+  Launch Control 3: the action `sequencer` (default Shift + button 2 in Control mode, or a learned side button) puts it
+  in Control mode with the buttons as the page's 8 steps (lights by level, `level_colour`; +2 its dim colour for a
+  continuation), Page up/down the page; while it is on, the hub lights the step playing every `TICK_S`
+  (`tick_steps`, nothing else sent). Another mode reported (CC 30) leaves it.
+  A drum track is shown a lane at a time (`steps.lane`: one sound's hits, a hit sounding on into the next one cut
+  there; `steps.merge` puts the edited lane back, a hit joining another sound's event at the same start and length).
+  The sounds (`steps.SOUNDS`, a TR-909's order, then the clip's others) are chosen by the first upper knob
+  (`Hub.steps_sound`, kept per track; `POST /api/ui/steps/sound {delta | pitch}`); the second sets all the sound's
+  hits' level together (`steps.turn_lane`: the step shrinks so none passes 127 or 1; the loudest is shown,
+  `sound_level`; `/turn {what: volume}`; one knob's turns one undo step); the other upper knobs do nothing.
+  A level turned sets the note's level to normal, so what the knob shows is what plays.
 - Sequences: the actions `sequence 1`..`sequence 8` start the project's first eight (its order) with
   `Session.load_state`, as the page's Sequence list and its buttons 1-8 do. Launch Control 3 control mode: buttons 4-8
   sequences 1-5, Shift + 4-6 sequences 6-8 (`shift_buttons`: Shift + 1 save as default, Shift + 3 clear, Shift + 7/8
@@ -456,6 +481,56 @@ Control surfaces for the page's knobs and buttons.
 - `mapped.py`: any controller by its `mapping` (`pan N`, `level N`, `mute N`, `solo N`, `active N`, `algorithm`, `param N`,
   `shift`, the actions); knobs absolute or relative (`relative` 64-centred, `twos`, `sign`); `feedback` sends the
   bound buttons' lights. `mpc_one` is a preset of it (USB or "Akai Network - MIDI" ports).
+
+## Drum layouts and maps (`drumkit.py`, `drummaps.py`)
+
+A drum hit holds a voice, named by its General MIDI note (36 the kick). A drum track has two choices on that, kept in
+the project (`TrackState.drum_layout`, `drum_map`; None: the drums settings', `DrumSetup`, `settings_dir/drums.json`):
+- its **layout**: which voices it shows, in which order (the first at the bottom), each with a short name for a
+  controller's screen. `defaults/drumlayouts.json` (909 kit, 808 kit, Latin) and the user's `drumlayouts.json` in the
+  setup folder (adds, or replaces by name); `General MIDI (all)` is made in code. `Session.drum_rows(track)`: the
+  layout's rows, then the pattern's other voices, each with the map's key and pad label. They are the page's rows
+  (`layout` and `voices` in the track's data, in and out of the sequencer) and the
+  sequencer's sounds in the same order (the knob goes up and down them; a row's label clicked chooses it).
+- its **map**: which key each voice is sent as. The presets are `defaults/drummaps.json` (General MIDI, MPC classic and
+  chromatic C1 bank A, Live Impulse with its 8 slots, which start empty; each a name, `cols`, keys in pad order with
+  note, label, voice) and the user's `drummaps.json` in the setup folder (or, of before, in `virtual_gm\`). "My map"
+  is the drums settings' `drum_keys` (note → voice, `drum_preset` the preset loaded: its labels and pads), edited with
+  the page's `drum-keys` widget (a piano or the preset's pads; a click plays the note: `audition`) or
+  `ostinato_drum_map`. The session applies the map on every write to the device and every read from it
+  (`_to_dev`, `_from_dev`: `drumkit.to_device` / `from_device`), whatever the device. A voice on no key goes on its own
+  note if no voice is there (so it comes back as itself), else it is not sent. A map changed: the drum tracks are sent
+  again (`Session.set_drums`, `resend_drums`; `POST /api/ui/track/{n}/drums {layout, map}`; `ostinato_drum_kit`).
+
+The drum configuration (layouts, maps with their tables voice → key and back, the drums settings) is loaded from its
+files into memory (`drumkit.reload`, `drummaps.reload`): at the first use, when Ostinato changes it
+(`DrumSetup.save` / `reset`), and when the settings page asks for the drums setup (`describe`: a file changed by hand
+is in use from then on). A write to a drum track reads no file.
+
+## Small changes and big ones: what the page is told
+
+A change is either small and atomic, carried by the event that tells the page (and the controllers) about it, or a
+change of the project the page reads its state for again.
+- **Retouch** (`Session.retouch`, `model.retouched`): only the notes' pitch, velocity or level change; the events
+  (where, how long, their marks, offsets), the grid and the number of notes stay. None of a write's checks and
+  adaptations (`fit`, lengths, the groove's tracks) apply: the clip is set, sent to the device with the groove it
+  plays (`_rendered`), saved half a second after the last change (`_save_soon`; `save_pending` when the device closes
+  or another project is opened), and logged as `notes`. A `gesture` key makes one knob's turns one undo step. The
+  sequencer's knobs are retouches (`Hub.steps_turn`; a drum sound's level: `steps.set_lane`, which keeps the events,
+  unlike `merge`).
+- **Sequencer state** (`Hub._steps_changed`): the sound, the page, a knob's value. Logged as `steps`; the controllers
+  are shown only the sequencer (`_show_steps`: each controller sends what changed). The mode on or off, or another
+  track: `choices`, everything shown again.
+- **Mix** (level, pan, mute, solo): as before, the event carries the values.
+- **Anything else** (a write, a step button, an algorithm, the project, tracks, the groove): the event says `other`,
+  the page reads `/api/ui/state` and the tracks' notes.
+
+The event stream (`events.py`, `/api/ui/events`) gathers what came within `GATHER_S` into one event: `mix` (the
+tracks' values), `notes` ({track: {starts, notes, clip, undo}}: the retouched tracks' notes, in time order), `steps`
+(`Hub.steps_state`), or `other`. The page puts `notes` into the track's data and the clip shown (`store.applyNotes`,
+`retouched`; where the events are not those of the patch, it loads the track), `steps` into its state; it reads
+nothing again. The sequencer's level knobs show where they are turned to at once (`StepKnob` `value`); a knob's ticks
+while its change is on its way are sent together when it is back, a controller's likewise (`steps_turn_later`).
 
 ## The virtual device (`backends/virtual_gm/`)
 
@@ -481,16 +556,9 @@ command), every pattern up to 1024 steps.
   another instrument that is plugged in. The Microsoft synth can be opened once, so it is held only while playing, and
   given back 3 s after the stop. An output that fails while playing is reported, and the clock goes on.
 - **External sound** (setting `sound`): notes only, no program changes. The channels are as above (the drum channel
-  is the setting `drum_channel`), and the drum tracks go through the drum keys (`drum_keys`: note → GM voice, each voice on one key at most;
-  `drummaps.py`). Its presets are in `defaults/drummaps.json`: General MIDI, MPC classic and MPC chromatic C1 (bank
-  A), Live Impulse with its 8 slots, which start empty; each a name, `cols` (pads to a row; 0: a piano) and its keys in
-  pad order (note, label, voice). A `drummaps.json` in `virtual_gm\` of the setup folder adds presets or replaces
-  those of the same name; what is wrong in a file is left out and shown as a note on the settings page. The player gets them turned around, as `drum_map` (GM note → note, -1: not sent; only what
-  differs from General MIDI). An older `drum_map` setting is taken over once. `drum_preset` is the preset the keys were
-  loaded from (they may have changed since): its labels (A01, Slot 1) and pad layout (`pads`, `cols`). The page edits
-  both with its `drum-keys` widget (a piano, or the preset's pads; a click plays the note: `audition`), Claude with
-  `ostinato_drum_map` (keys by note, name or label; voices by name, aliases such as hi-hat, or asked back when several
-  fit). CC 7/10 are sent only with `mix_cc` (off by default: a level made for General MIDI made a DAW's kit quiet). `auto` never picks an output for an external sound. The sound
+  is the setting `drum_channel`); the drum tracks arrive with their map's keys (the session's, below), so the
+  player's own `drum_map` stays empty. Its settings' `drum_keys` of before (and an older `drum_map`) are taken over once
+  by the drums settings, as My map (`DrumSetup.migrate_from_device`). CC 7/10 are sent only with `mix_cc` (off by default: a level made for General MIDI made a DAW's kit quiet). `auto` never picks an output for an external sound. The sound
   capability refuses, since sounds are chosen on the instrument.
 - **External clock** (setting `clock`, `clock_input`): the player opens the input (`open_input`, clock messages only)
   and follows it. Start begins at beat 0, Continue at the last song position, and the first clock after either is
@@ -542,7 +610,7 @@ uv run pytest                       # unit tests, the virtual device (silent), t
 | --- | --- |
 | `model.py` | The generic model |
 | `music/` | `scales.py`, `views.py` (text), `notation.py` (staffs), `notes_io.py` (JSON / MIDI in, fit), `meter.py` (time signatures), `drums.py` (GM voices), `harmony.py` (the chord at each step, names), `markov.py` (constrained Markov chains) |
-| `generative/` | `base.py`, `variation.py` (shared by the swappers), `melodic_swapper.py`, `rhythmic_swapper.py`, `rhythm_reshaper.py`, `transpose.py`, `initialize_fotf.py`, `chord_progression.py`, `chord_melody.py`, `art.py` (art_mutate / spice / dice), `engine.py` (runs), `defaults/` |
+| `generative/` | `base.py`, `variation.py` (shared by the swappers), `melodic_swapper.py`, `rhythmic_swapper.py`, `rhythm_reshaper.py`, `transpose.py`, `drum_beat.py`, `chord_progression.py`, `chord_melody.py`, `art.py` (art_mutate / spice / dice), `engine.py` (runs), `defaults/` |
 | `session.py`, `tools.py` | The session (undo, change log, engine, mix, sounds, playback, saved states); the generic tools by capability |
 | `states.py` | Saved-state files: format, Sequence <-> JSON, list / read / write / delete |
 | `setup.py`, `config.py` | JSON setups (defaults + yours, checked); the setup folder |

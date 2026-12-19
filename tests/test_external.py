@@ -209,35 +209,12 @@ def test_clock_input_missing():
 
 def test_settings_to_the_player(cfgdir):
     c = DeviceSetup.load_config().values
-    assert player_config(c) == PL.default_config()
-    assert c["drum_preset"] == "General MIDI" and c["drum_keys"]["36"] == "KICK"
-    keys = {k: v for k, v in c["drum_keys"].items() if k != "36"}  # (the kick from 36 to 24)
-    conf = DeviceSetup.save({**c, "sound": "external", "output": "auto", "clock": "external",
-                             "drum_channel": 17, "drum_keys": {**keys, "24": "KICK"}})
+    assert player_config(c) == PL.default_config() and "drum_keys" not in c  # (drum maps: drumkit.py's, for all)
+    conf = DeviceSetup.save({**c, "sound": "external", "output": "auto", "clock": "external", "drum_channel": 17})
     v = conf.values
     assert v["drum_channel"] == 10 and any("needs its MIDI port" in n for n in conf.notes)
     assert any("needs its MIDI input" in n for n in conf.notes)
-    assert v["drum_preset"] == "General MIDI"  # (changed, still from that preset)
-    assert player_config(v)["drum_map"] == {"36": 24}  # (only what differs from General MIDI)
-
-
-def test_drum_presets_and_keys(cfgdir):
-    from ostinato.backends.virtual_gm import drummaps as DM
-
-    mpc = DM.presets()["MPC classic (bank A)"]
-    assert mpc["keys"][37] == "RIM" and mpc["keys"][82] == "SHAKER" and mpc["labels"][36] == "A02" and len(mpc["keys"]) == 16
-    chrom = DM.presets()["MPC chromatic C1 (bank A)"]
-    assert chrom["keys"][36] == "RIM" and chrom["keys"][37] == "KICK" and chrom["labels"][51] == "A16"
-    # a voice on no key is not played; the patterns' General MIDI notes go to the pads
-    m = DM.to_player(chrom["keys"])
-    assert m["36"] == 37 and m["37"] == 36 and m["70"] == 39 and m["81"] == -1
-    conf = DeviceSetup.save({**DeviceSetup.load_config().values, "drum_keys": DM.as_setting(chrom["keys"])})
-    assert conf.values["drum_preset"] == "MPC chromatic C1 (bank A)"
-    notes = []  # (a voice twice, an unknown one, a note out of range: left out)
-    assert DM.check({"40": "KICK", "36": "KICK", "37": "BELL", "300": "RIM", "38": ""}, notes) == {36: "KICK"}
-    assert len(notes) == 3
-    ui = DeviceSetup.describe()["schema"]["_ui"]
-    assert list(ui["presets"]["drum_keys"])[0] == "General MIDI" and "KICK" in ui["voices"]["drum_keys"]
+    assert player_config(v)["drum_map"] == {}  # (the session sends the drum tracks' keys)
 
 
 def test_older_drum_map_is_taken_over(cfgdir):
@@ -247,8 +224,12 @@ def test_older_drum_map_is_taken_over(cfgdir):
     path = cfgdir / "virtual_gm" / "device.json"
     path.write_text(json.dumps({"output": "none", "drum_map": {"KICK": 24, "SNARE": 38, "HAT": -1, "RIM": 24}}))
     c = DeviceSetup.load_config()
-    assert c.values["drum_keys"] == {"24": "KICK", "38": "SNARE"} and not c.notes
-    assert "drum_map" not in json.loads(path.read_text())
+    assert not c.notes
+    d = json.loads(path.read_text())
+    assert "drum_map" not in d and "drum_keys" not in d  # (on to the drums settings, as My map)
+    from ostinato import drumkit as DK
+
+    assert DK.settings()["drum_keys"] == {"24": "KICK", "38": "SNARE"}
 
 
 def test_backend_with_external_sound(cfgdir):
@@ -291,87 +272,3 @@ def test_a_note_to_listen_to(ext, monkeypatch):
     p.handle("config", {"output": "none"})
     with pytest.raises(ValueError, match="no MIDI output"):
         p.handle("note", {"note": 36})
-
-
-def test_impulse_slots_told_one_by_one(cfgdir):
-    """Live's Impulse: its 8 slots on C3-C4 (Live's names), empty until the user says what each one is."""
-    from ostinato.backends.virtual_gm import drummaps as DM
-    from ostinato.backends.virtual_gm.backend import drum_map
-
-    imp = DM.presets()["Live Impulse (C3-C4)"]
-    assert imp["pads"] == [60, 62, 64, 65, 67, 69, 71, 72] and imp["labels"][60] == "Slot 1" and not imp["keys"]
-    text = drum_map("live impulse")
-    assert "'Live Impulse (C3-C4)'" in text and "C4 (60) Slot 1: -" in text and "0 of 47" in text
-    c = DeviceSetup.load_config()
-    assert c.values["drum_keys"] == {} and not c.notes  # (an empty map is kept: nothing played yet)
-    text = drum_map(assign={"Slot 1": "muted conga", "slot 2": "conga", "C5": "tambourine", "Slot 4": "tom"})
-    assert "Slot 1: MUTE CONGA" in text and "Slot 2: CONGA" in text and "C5 (72) Slot 8: TAMBOURINE" in text
-    assert "which one?" in text and ", changed" in text  # (tom: which of them; the rest is done)
-    text = drum_map(assign={"Slot 3": "muted conga"})  # (a voice on one key: it moves)
-    assert "Slot 1: -" in text and "Slot 3: MUTE CONGA" in text
-    v = DeviceSetup.load_config().values
-    assert v["drum_preset"] == "Live Impulse (C3-C4)" and v["drum_keys"] == {"62": "CONGA", "64": "MUTE CONGA",
-                                                                             "72": "TAMBOURINE"}
-    assert player_config(v)["drum_map"]["62"] == 64 and player_config(v)["drum_map"]["36"] == -1
-    with pytest.raises(ValueError, match="no preset"):
-        drum_map("nothing like it")
-
-
-def test_drum_presets_from_files(cfgdir):
-    """The shipped presets file, and one of the user's: it adds presets, replaces those of the same name; what is
-    wrong in it is left out and said."""
-    import json
-
-    from ostinato.backends.virtual_gm import drummaps as DM
-
-    shipped = json.loads(DM.SHIPPED.read_text(encoding="utf-8"))
-    assert [p["name"] for p in shipped["presets"]] == list(DM.presets())  # (all of them come from the file)
-    (cfgdir / "virtual_gm").mkdir(exist_ok=True)
-    DM.user_path().write_text(json.dumps({"presets": [
-        {"name": "my sampler", "cols": 2, "keys": [{"note": 48, "label": "P1", "voice": "KICK"},
-                                                   {"note": 49, "label": "P2"}]},
-        {"name": "general midi", "keys": [{"note": 36, "voice": "KICK"}]},
-        {"name": "broken", "keys": [{"note": 36, "voice": "BELL"}]}]}), encoding="utf-8")
-    ps, problems = DM.load()
-    assert ps["my sampler"] == {"keys": {48: "KICK"}, "labels": {48: "P1", 49: "P2"}, "pads": [48, 49], "cols": 2}
-    assert ps["General MIDI"]["keys"] == {36: "KICK"} and "broken" not in ps and "BELL" in problems[0]
-    assert "MPC classic (bank A)" in ps  # (the shipped ones stay)
-    assert any("BELL" in n for n in DeviceSetup.describe()["notes"])
-
-
-def test_drum_rows_follow_the_drum_map(cfgdir):
-    """With a drum map, the drum track's rows are its sounds in key order, with the keys' names; a sound of the pattern
-    on no key is shown as not played (the page's data and Claude's view)."""
-    from ostinato.backends.virtual_gm.backend import drum_map
-    from ostinato.ui_server import _seq_json
-
-    (cfgdir / "virtual_gm").mkdir()
-    (cfgdir / "virtual_gm" / "device.json").write_text('{"output": "none", "sound": "external"}')
-    drum_map("live impulse", {"Slot 1": "kick", "Slot 2": "snare", "Slot 7": "hi-hat"})
-    four_tracks()
-    b = VirtualBackend()
-    b.start()
-    try:
-        s = Session(b)
-        s.write(4, seq(ev(0, 36), ev(2, 42), ev(4, 38), ev(6, 46), kind="drums"), "beat")
-        d = _seq_json(s, 4)
-        assert [(v["name"], v.get("label"), v["played"]) for v in d["voices"]] == [
-            ("KICK", "Slot 1", True), ("SNARE", "Slot 2", True), ("HAT", "Slot 7", True), ("OPEN HAT", None, False)]
-        assert d["events"][0]["notes"][0]["name"] == "KICK · Slot 1"
-    finally:
-        b.stop()
-
-
-def test_drum_rows_eight_around_the_used_ones():
-    """Fewer than 8 sounds in use: 8 rows of the lanes' order holding them; more, or too far apart: the used ones."""
-    from ostinato.ui_server import drum_rows
-
-    lanes = [{"pitch": p} for p in range(35, 82)]  # (General MIDI's drum voices, by note)
-    rows = lambda used: [x["pitch"] for x in drum_rows(lanes, used, lambda p: {"pitch": p, "off": True})]
-    assert rows([36, 38, 42]) == list(range(36, 44))  # (from the first used one: kick, rim, snare ... hat)
-    assert rows([80, 81]) == list(range(74, 82))  # (at the end: back as far as needed)
-    assert rows([]) == list(range(35, 43))
-    assert rows([36, 42, 49]) == [36, 42, 49]  # (too far apart for 8 rows: only the used ones)
-    used = [35, 36, 37, 38, 39, 40, 41, 42, 43]
-    assert rows(used) == used  # (8 or more in use: all of them, no others)
-    assert rows([36, 38, 90]) == list(range(36, 43)) + [90]  # (one on no key: last, 7 rows of the lanes before it)

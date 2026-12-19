@@ -34,11 +34,21 @@ def start_daemon(cfg, port):
     p = subprocess.Popen([sys.executable, "-m", "ostinato.device_server", "--port", str(port)], env=env,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     t0 = time.monotonic()
+    chosen = False
     while time.monotonic() - t0 < 30:
         info = daemon.read_info()
         if info and info["port"] == port:
             try:
-                if daemon._api(info, "/api/status", timeout=1)["sync"] == "ready":  # (read completely)
+                st = daemon._api(info, "/api/status", timeout=1)
+                if not chosen:  # (no device at the start: the user chooses the virtual device)
+                    assert st["fresh"] and not st["connected"], st
+                    res = anyio.run(shim._forward, "ostinato_connect", {"device": "virtual"})
+                    assert not res.is_error, res.content[0].text
+                    chosen = True
+                elif st["sync"] == "ready":  # (read completely)
+                    # (it starts with an empty project: the four tracks' is opened, as the user would)
+                    res = anyio.run(shim._forward, "ostinato_open_project", {"name": "Project 1"})
+                    assert not res.is_error and "Project 1" in res.content[0].text, res.content[0].text
                     return p
             except (urllib.error.URLError, OSError):
                 pass
